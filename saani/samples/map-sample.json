@@ -1899,7 +1899,7 @@
    {
     "id": "git",
     "title": "Git",
-    "from": "the commits `refs #n` on `dev` that `main` does not have yet"
+    "from": "where the commits `refs #n` (or `Closes #n`) are: on `dev`, on `main`, or neither"
    },
    {
     "id": "labels",
@@ -1951,7 +1951,7 @@
      ],
      [
       "Git",
-      "no commit `refs #n` waiting on `dev`"
+      "no commit `refs #n` on `dev` or `main`"
      ],
      [
       "Labels",
@@ -1993,7 +1993,7 @@
      ],
      [
       "Git",
-      "no commit `refs #n` waiting on `dev`"
+      "no commit `refs #n` on `dev` or `main`"
      ],
      [
       "Labels",
@@ -2031,7 +2031,7 @@
      ],
      [
       "Git",
-      "no commit `refs #n` waiting on `dev`"
+      "no commit `refs #n` on `dev` or `main`"
      ],
      [
       "Labels",

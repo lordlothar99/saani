@@ -208,9 +208,9 @@ a signal does not matter, and a conditional cell gives both cases:
 
 | Place | Issue | Worktree and branch | Live checks | Waits for you | GitHub status | Git | Labels | Release pull request | Milestone | Saani's log |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Wayfarers' Tents (Backlog) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | no status, Backlog, Done or Not planned or Duplicate | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any (a repo without statuses: no milestone) | any |
-| The Granary (Todo) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | Todo, In progress or In review | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any (a repo without statuses: a milestone) | any |
-| Council Rock (Waiting for you) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | `help wanted` (your answer) or `owner-action` (your action) | any | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any | any |
+| Wayfarers' Tents (Backlog) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | no status, Backlog, Done or Not planned or Duplicate | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any (a repo without statuses: no milestone) | any |
+| The Granary (Todo) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | Todo, In progress or In review | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any (a repo without statuses: a milestone) | any |
+| Council Rock (Waiting for you) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | `help wanted` (your answer) or `owner-action` (your action) | any | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any | any |
 | The Workshops (In progress) | open | a worktree with commits not landed or edits not committed, an empty worktree (just started) or a Claude session on it (no worktree) | any | any | In progress, In review or no status | any | neither `in-dev` nor `in-main` | any | any | any |
 | Proving Ground (Testing) | any | tests running in its worktree (`saani test`), or the final check of `saani land` | any | any | any | any | any | any | any | any |
 | The Loading Yard (Ready to land) | any | a clean worktree whose landing tests are green for this very commit | any | any | any | any | any | any | any | any |
@@ -222,10 +222,14 @@ a signal does not matter, and a conditional cell gives both cases:
 
 Where each signal is read from: the issue's state and close reason; the worktrees, worker branches, test queue and Claude Code sessions
 of this PC; the issue's title and milestone (and the other issues of that milestone, for the live checks); the labels; GitHub's issue
-status and its category (not read on a repo without statuses, or with `[status] enabled = "off"`); git: the commits `refs #n` on the
-integration branch that production does not have yet (the same `git log` as `saani doctor`, after a quiet `git fetch` of both branches
-with the strips, at most every 2 minutes, so a merge done elsewhere is seen; offline, the local refs are read: the board reads only "on
-the integration branch, not yet on production", never "none" or "on production"); the open integration -> production pull request; `[deploy] command`;
+status and its category (not read on a repo without statuses, or with `[status] enabled = "off"`); git: where the commits `refs #n` (or
+`Closes #n`) of each issue are: "integration" when a commit waits on the integration branch (the `git log` production..integration, the
+same as `saani doctor`), else "production" when the production branch's whole history names it, else "none" (a quiet `git fetch` of both
+branches comes with the strips, at most every 2 minutes, so a merge done elsewhere is seen; offline, the local refs are read). Both `git
+log` are cached by the two branch heads: while neither moves, the board runs none again, only one `git rev-parse`. The signal is never
+"none" on a guess: when `git rev-parse` cannot name both branches, or a `git log` times out, the git signal is not read (an empty range
+is not a failure: the branches may be level). An issue labelled `in-main` that no commit names is not read either, not "none": a
+release merged by hand with a squash commit would not name its issues (`saani merge` makes a merge commit, which keeps them)); the open integration -> production pull request; `[deploy] command`;
 the milestone. Saani's log is not read yet: it comes with the structured log (#128).
 
 **The Archive (Released) is the release record** (#147), not a place of the resolver: it lists the project's GitHub releases, newest first

@@ -636,6 +636,7 @@ def test_the_state_names_the_closed_milestones_from_the_one_milestone_fetch(monk
     monkeypatch.setattr(fp, "milestone_rows", lambda: fetches.append(1) or [{"title": "v1.0.0", "state": "closed", "open_issues": 0, "closed_issues": 3},
                                                                            {"title": "v1.1.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
     monkeypatch.setattr(fp, "landed_refs", lambda: set())
+    monkeypatch.setattr(fp, "main_refs", lambda: None)
     monkeypatch.setattr(fp, "tasks", lambda: [])
     monkeypatch.setattr(fp, "landing", lambda: None)
     monkeypatch.setattr(fp, "agents", lambda: [])
@@ -1148,6 +1149,8 @@ def test_after_a_merge_the_board_fetches_before_it_reads_git_so_an_in_main_issue
             assert "main" in args and "dev" in args
             fetched.append(True)
             return ""
+        if args[:2] == ("git", "rev-parse"):
+            return f"{len(calls)}\nbbb"                          # the heads moved with the fetch: not the cache's
         if args[:2] == ("git", "log") and "origin/main..origin/dev" in args:
             return "" if fetched else "Cart: round the total (refs #5)"
         return "[]" if args[0] == "gh" else ""
@@ -1165,6 +1168,94 @@ def test_after_a_merge_the_board_fetches_before_it_reads_git_so_an_in_main_issue
     monkeypatch.setattr(fp, "fetch_branches", lambda: None)
     card = next(c for col in fp.state()["kanban"]["columns"] for c in col["cards"])
     assert (card["place"], card["confidence"], card["contradict"]) == ("depot", "probable", ["labels"])
+
+
+def fake_git(monkeypatch, heads, dev_only, on_main):
+    """A fake git that counts its calls: `heads` (a one-item list, changed by the test) is what rev-parse says, the logs are the commit
+    messages of production..integration and of production."""
+    counts = {"log": 0, "rev-parse": 0}
+    c = fp.cfg()
+
+    def run(*args, **kw):
+        counts[args[1]] = counts.get(args[1], 0) + 1
+        if args[1] == "rev-parse":
+            return heads[0]
+        assert args[1] == "log"
+        return dev_only if "origin/" + c.production + ".." + "origin/" + c.integration in args else on_main
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    return counts
+
+
+def test_the_git_signal_is_none_dev_or_main_from_the_commits_that_name_the_issue(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total (refs #2)\n\nCart: tax and shipping (refs #3, refs #4)",
+             "Cart: old thing (refs #5)\n\nCheckout\n\nCloses #6\n\nA first try (refs #2)")
+    landed, on_main = fp.landed_refs(), fp.main_refs()
+    assert landed == {2, 3, 4} and on_main == {5, 6, 2}
+    git = {n: fp.place_of({"number": n, "title": "t", "labels": []}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"] for n in range(1, 8)}
+    assert git == {1: "none", 2: "integration", 3: "integration", 4: "integration", 5: "production", 6: "production", 7: "none"}
+    # a commit that names several issues puts them all in the same place; some commits on dev still win over older ones on main
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed={1}, on_main=None, statuses_on=False)[0]["git"] == "integration"
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed=set(), on_main=None, statuses_on=False)[0]["git"] is None   # not read
+
+
+def test_the_git_logs_are_kept_while_neither_branch_head_moves(monkeypatch):
+    heads = ["aaa\nbbb"]
+    counts = fake_git(monkeypatch, heads, "Cart (refs #2)", "Old (refs #1)")
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2                                                   # a cache miss: one git log each
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2 and counts["rev-parse"] == 4                      # a cache hit: no new git log, one cheap rev-parse each
+    heads[0] = "aaa\nccc"                                                       # the integration branch moved
+    fp.landed_refs(), fp.main_refs()
+    assert counts["log"] == 4
+
+
+def git_of(n, landed, on_main, labels=()):
+    return fp.place_of({"number": n, "title": "t", "labels": list(labels)}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"]
+
+
+def test_git_that_cannot_name_the_branches_is_unread_never_none(monkeypatch):
+    """A branch missing on origin (rev-parse fails): both ranges are unread, whatever the log says; the integration range may be
+    legitimately empty (level branches) and is then read, not unread."""
+    counts = fake_git(monkeypatch, [""], "Cart (refs #2)", "Old (refs #1)")
+    assert fp.landed_refs() is None and fp.main_refs() is None and counts["log"] == 0
+    assert git_of(1, None, None) is None and git_of(1, set(), None) is None and git_of(1, None, {1}) is None
+    fake_git(monkeypatch, ["aaa\nbbb"], "", "Old (refs #1)")                    # level branches: an empty range is read
+    assert fp.landed_refs() == set() and git_of(1, set(), {1}) == "production" and git_of(3, set(), {1}) == "none"
+
+
+def test_a_log_that_times_out_leaves_the_git_unread_and_the_strips_alive(monkeypatch):
+    def run(*args, **kw):
+        if args[1] == "rev-parse":
+            return "aaa\nbbb"
+        raise fp.subprocess.TimeoutExpired("git", 60)
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    assert fp.landed_refs() is None and fp.main_refs() is None
+    monkeypatch.setattr(fp, "milestone_rows", lambda: [{"title": "v1.0.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
+    monkeypatch.setattr(fp, "fetch_branches", lambda: None)
+    monkeypatch.setattr(fp, "cached", lambda key, seconds, fn: {"board": [], "open": [], "closed": []} if key == "issues" else fn())
+    for name, value in (("tasks", []), ("agents", []), ("landing", None), ("pull_request", {"open": None})):
+        monkeypatch.setattr(fp, name, lambda *a, value=value: value)
+    monkeypatch.setattr(fp, "tests", lambda: {"runs": [], "tier1": []})
+    strips = fp.read_board()["strips"]
+    assert [m["title"] for m in strips["milestones"]] == ["v1.0.0"] and strips["landed"] is None and strips["on_main"] is None
+
+
+def test_closes_on_the_integration_range_is_a_commit_on_dev(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total\n\nCloses #8", "")
+    assert fp.landed_refs() == {8}
+
+
+def test_an_in_main_issue_that_production_does_not_name_is_unread_not_none(monkeypatch):
+    """A release merged by hand with a squash commit does not name its issues: they read "none" and `saani doctor` would show false
+    contradictions. Only an unlabelled issue is "none"."""
+    named = {5}
+    assert git_of(5, set(), named, ["in-main"]) == "production"
+    assert git_of(6, set(), named, ["in-main"]) is None
+    assert git_of(6, set(), named, ["in-dev"]) == "none" and git_of(6, set(), named) == "none"
+    assert git_of(6, {6}, named, ["in-main"]) == "integration"
 
 
 def test_a_failing_fetch_is_quiet(monkeypatch):
