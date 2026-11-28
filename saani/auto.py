@@ -375,22 +375,30 @@ def pick(today=None, only=None):
     return got
 
 
-def stale_note(head, landed, branch, integration):
-    """The warning for a main checkout on the integration branch that is not at origin/<integration> (behind it: a landing it did not
-    take), or None. A checkout on another branch is the owner's choice: no warning. Pure."""
-    if branch != integration or not head or not landed or head == landed:
+def stale_note(head, landed, branch, integration, behind, root):
+    """The warning for a main checkout on the integration branch that is behind origin/<integration> (`behind`: its HEAD is a strict
+    ancestor of it, a landing it did not take), or None. Ahead (a commit of its own) or diverged is not a stale checkout: no warning, and
+    neither on another branch (the owner's choice). Pure."""
+    if branch != integration or not head or not landed or head == landed or not behind:
         return None
-    return (f"warning: the main checkout is at {head[:8]}, origin/{integration} at {landed[:8]}: the code run from it is not the landed code "
-            f"(saani land fast-forwards it when it is clean; else git -C <main checkout> merge --ff-only origin/{integration})")
+    return (f"warning: the main checkout is at {head[:8]}, behind origin/{integration} at {landed[:8]}: the code run from it is not the "
+            f"landed code (saani land fast-forwards it when it is clean; else git -C \"{root}\" merge --ff-only origin/{integration})")
 
 
 def stale_checkout_warning():
-    """`stale_note` for the project's main checkout, from one `git rev-parse` (no fetch of its own: `pick` fetched already); None when
-    git cannot say (#138)."""
+    """`stale_note` for the project's main checkout, from one `git rev-parse` and, only when it is on the integration branch and not at
+    origin/<integration>, one `git merge-base --is-ancestor` (no fetch of its own: `pick` fetched already); None when git cannot say
+    (#138)."""
     c = cfg()
     r = core.git("rev-parse", "HEAD", f"origin/{c.integration}", "--abbrev-ref", "HEAD", cwd=c.root, check=False)
     lines = r.stdout.split() if r.returncode == 0 else []
-    return stale_note(*lines, c.integration) if len(lines) == 3 else None
+    if len(lines) != 3:
+        return None
+    head, landed, branch = lines
+    if branch != c.integration or head == landed:
+        return None
+    behind = core.git("merge-base", "--is-ancestor", head, landed, cwd=c.root, check=False).returncode == 0
+    return stale_note(head, landed, branch, c.integration, behind, c.root)
 
 
 WAIT_EVERY_MINUTES = 3    # `pick --wait` looks again this often (GitHub and git are read each time, no model)

@@ -39,8 +39,9 @@ Landing, step by step:
    new commits touch the branch's files, at most `push_attempts` times;
 7. the lock is released, the landing is recorded (build/saani-landings.jsonl of the main checkout), the worktree and its local branch
    are removed (--keep leaves them);
-8. the main checkout is fast-forwarded to the landed commit (`git merge --ff-only`) when it is on the integration branch, holds no change,
-   no file in the way and no commit of its own; otherwise it is left, with one line saying why.
+8. the main checkout is fast-forwarded to the landed commit (`git merge --ff-only --no-overwrite-ignore`) when it is on the integration
+   branch, holds no change, no untracked or ignored file in the way and no commit of its own; otherwise it is left, with one line saying
+   why (quietly when it already holds the landed commit).
 """
 import argparse
 import datetime
@@ -705,46 +706,78 @@ def cmd_land(args):
         try:
             fast_forward_main(home, target)
         except (Exception, SystemExit) as e:   # noqa: BLE001
-            print(f"the main checkout is not fast-forwarded ({e}): git -C {home} merge --ff-only origin/{c.integration}")
+            print(f"the main checkout is not fast-forwarded ({e}): git -C \"{home}\" merge --ff-only origin/{c.integration}")
     return 0
 
 
-def fast_forward_refusal(branch, integration, changes, in_the_way, own):
+def fast_forward_refusal(branch, integration, changes, in_the_way, own, status_error=None):
     """Why the main checkout is left as it is after a landing, or None when it may be fast-forwarded: it is on the integration branch,
-    holds no change (staged or not), no untracked or ignored file where the landed commits put one, and no commit of its own. Pure."""
+    `git status` could read it (`status_error` None), it holds no change (staged or not), no untracked or ignored file or folder where the
+    landed commits put a path, and no commit of its own. Pure."""
     if branch != integration:
         return f"it is on {'a detached HEAD' if branch in ('', 'HEAD') else branch}, not {integration}"
+    if status_error is not None:
+        return f"git status failed: {status_error or 'no message'}"
     if changes:
         return f"it has local changes ({len(changes)} file(s), e.g. {changes[0]})"
     if in_the_way:
-        return f"an untracked file is in the way ({in_the_way[0]})"
+        return f"an untracked or ignored file is in the way ({in_the_way[0]})"
     if own:
         return f"it has {own} commit(s) of its own, not on {integration}"
     return None
 
 
+def paths_in_the_way(home, name_status):
+    """The paths of the main checkout a fast-forward would overwrite: `name_status` is `git diff --name-status -z --no-renames HEAD
+    <target>` (a rename is a deletion and an addition, so a renamed-to path counts). An added path that exists on disk (a file, a folder
+    or a link: tracked ones were checked by `git status`, so it is untracked or ignored), or a parent of it that exists as something other
+    than a folder and that the landed commits do not delete (an added `logs/x.txt` over an ignored file `logs`)."""
+    parts = [p for p in name_status.split("\0") if p]
+    pairs = list(zip(parts[0::2], parts[1::2]))
+    added = [p for s, p in pairs if s.startswith("A")]
+    deleted = {p for s, p in pairs if s.startswith("D")}
+    out = []
+    for p in added:
+        if os.path.lexists(pathlib.Path(home, p)):
+            out.append(p)
+            continue
+        segments = p.split("/")
+        for i in range(1, len(segments)):
+            parent = "/".join(segments[:i])
+            where = pathlib.Path(home, parent)
+            if parent not in deleted and os.path.lexists(where) and (where.is_symlink() or not where.is_dir()):
+                out.append(parent)
+                break
+    return out
+
+
 def fast_forward_main(home, target):
     """After a landing: the main checkout `home` fast-forwarded to `target` (the commit just pushed into the integration branch), so the
-    code run from it (Saani's own, when Saani lands on itself) is the landed code (#138). Only `git merge --ff-only`, never a reset, a
-    rebase, a merge commit or a force; a checkout that holds the owner's work is left, with one line saying why. Returns True when moved."""
+    code run from it (Saani's own, when Saani lands on itself) is the landed code (#138). Only `git merge --ff-only --no-overwrite-ignore`,
+    never a reset, a rebase, a merge commit or a force; a checkout that holds the owner's work is left, with one line saying why. Quiet
+    when it already holds the landed commit. Returns True when moved."""
     c = cfg()
     if git("rev-parse", "HEAD", cwd=home) == target:
         return False
+    if git("merge-base", "--is-ancestor", target, "HEAD", cwd=home, check=False).returncode == 0:
+        return False                                  # it already holds the landed commit (a descendant): nothing to do
     branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=home)
-    changes, in_the_way, own = [], [], 0
+    changes, in_the_way, own, status_error = [], [], 0, None
     if branch == c.integration:
-        changes = [line[3:] for line in git("status", "--porcelain", "--untracked-files=no", cwd=home, check=False).stdout.splitlines()
-                   if line.strip()]
-        if not changes:
-            added = [p for p in git("diff", "--name-only", "-z", "--diff-filter=A", "HEAD", target, cwd=home).split("\0") if p]
-            in_the_way = [p for p in added if os.path.lexists(pathlib.Path(home, p))]
+        st = git("status", "--porcelain", "--untracked-files=no", cwd=home, check=False)
+        if st.returncode != 0:
+            status_error = (st.stderr or st.stdout or "").strip()[-300:]
+        else:
+            changes = [line[3:] for line in st.stdout.splitlines() if line.strip()]
+        if status_error is None and not changes:
+            in_the_way = paths_in_the_way(home, git("diff", "--name-status", "-z", "--no-renames", "HEAD", target, cwd=home))
             own = int(git("rev-list", "--count", f"{target}..HEAD", cwd=home) or 0)
-    why = fast_forward_refusal(branch, c.integration, changes, in_the_way, own)
+    why = fast_forward_refusal(branch, c.integration, changes, in_the_way, own, status_error)
     if why:
         print(f"the main checkout {home} is left as it is ({why}): it runs the code it holds until it is updated, "
-              f"e.g. git -C {home} merge --ff-only origin/{c.integration}")
+              f"e.g. git -C \"{home}\" merge --ff-only origin/{c.integration}")
         return False
-    moved = git("merge", "--ff-only", "-q", target, cwd=home, check=False)
+    moved = git("merge", "--ff-only", "--no-overwrite-ignore", "-q", target, cwd=home, check=False)
     if moved.returncode != 0:
         print(f"the main checkout {home} is left as it is (git merge --ff-only refused: {(moved.stderr or moved.stdout).strip()[-300:]})")
         return False

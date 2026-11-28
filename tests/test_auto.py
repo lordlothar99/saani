@@ -316,8 +316,9 @@ def test_pick_warns_when_the_main_checkout_is_not_at_the_landed_code(monkeypatch
         return subprocess.CompletedProcess(a, 0, stdout=out, stderr="")
     monkeypatch.setattr(core, "git", fake_git)
     got = auto.pick("2026-11-22")
-    assert "the main checkout is at aaaaaaaa, origin/dev at bbbbbbbb" in got["warning"]
+    assert "the main checkout is at aaaaaaaa, behind origin/dev at bbbbbbbb" in got["warning"]
     assert [a for a in calls if a[0] == "rev-parse"] == [("rev-parse", "HEAD", "origin/dev", "--abbrev-ref", "HEAD")]
+    assert [a for a in calls if a[0] == "merge-base"] == [("merge-base", "--is-ancestor", "a" * 40, "b" * 40)]
     assert not [a for a in calls if a[0] == "fetch"]
     args = type("A", (), {"wait": None, "only": None, "limit": None, "json": True})()
     assert auto.cmd_pick(args) == 0
@@ -325,12 +326,15 @@ def test_pick_warns_when_the_main_checkout_is_not_at_the_landed_code(monkeypatch
 
 
 def test_the_stale_warning_is_only_for_a_main_checkout_on_the_integration_branch_that_is_not_at_it():
-    a, b = "a" * 40, "b" * 40
-    assert auto.stale_note(a, b, "dev", "dev").startswith("warning: the main checkout is at aaaaaaaa, origin/dev at bbbbbbbb")
-    assert auto.stale_note(a, a, "dev", "dev") is None                 # at the landed code
-    assert auto.stale_note(a, b, "feat/9-x", "dev") is None            # another branch: the owner's choice
-    assert auto.stale_note(a, b, "HEAD", "dev") is None                # detached
-    assert auto.stale_note("", b, "dev", "dev") is None
+    a, b, root = "a" * 40, "b" * 40, pathlib.Path("C:/work/web shop")
+    note = auto.stale_note(a, b, "dev", "dev", True, root)
+    assert note.startswith("warning: the main checkout is at aaaaaaaa, behind origin/dev at bbbbbbbb")
+    assert f'git -C "{root}" merge --ff-only origin/dev' in note       # the path quoted
+    assert auto.stale_note(a, b, "dev", "dev", False, root) is None    # ahead or diverged: not stale
+    assert auto.stale_note(a, a, "dev", "dev", True, root) is None     # at the landed code
+    assert auto.stale_note(a, b, "feat/9-x", "dev", True, root) is None   # another branch: the owner's choice
+    assert auto.stale_note(a, b, "HEAD", "dev", True, root) is None    # detached
+    assert auto.stale_note("", b, "dev", "dev", True, root) is None
 
 
 def test_a_rev_parse_that_fails_gives_no_stale_warning(monkeypatch):

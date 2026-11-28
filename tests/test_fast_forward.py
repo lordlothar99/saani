@@ -68,7 +68,7 @@ def test_a_staged_change_is_left(landed, git, capsys):
 def test_an_untracked_file_in_the_way_is_left(landed, capsys):
     main, _, target = landed
     (main / "cart.py").write_text("the owner's cart\n", encoding="utf-8")
-    assert "an untracked file is in the way (cart.py)" in _left(main, target, capsys)
+    assert "an untracked or ignored file is in the way (cart.py)" in _left(main, target, capsys)
     assert (main / "cart.py").read_text(encoding="utf-8") == "the owner's cart\n"
 
 
@@ -92,12 +92,117 @@ def test_a_detached_head_is_left(landed, git, capsys):
     assert "a detached HEAD, not dev" in _left(main, target, capsys)
 
 
+def _ignore(main, *patterns):
+    """Patterns ignored in the main checkout (and its worktrees: info/exclude is in the shared git folder)."""
+    with (main / ".git" / "info" / "exclude").open("a", encoding="utf-8") as f:
+        f.write("".join(p + "\n" for p in patterns))
+
+
+def _next_commit(git, wt, *steps):
+    """One more commit on the worker's branch, after `steps` (git argument lists run in the worktree, or (path, text) files written)."""
+    for step in steps:
+        if isinstance(step[0], str) and step[0] in ("mv", "rm", "add"):
+            git(*step, cwd=wt)
+        else:
+            path, text = step
+            (wt / path).parent.mkdir(parents=True, exist_ok=True)
+            (wt / path).write_text(text, encoding="utf-8")
+            git("add", "-f", path, cwd=wt)
+    git(*IDENT, "commit", "-q", "-m", "More (refs #12)\n\nWhy: x\nUndo: y", cwd=wt)
+    return core.git("rev-parse", "HEAD", cwd=wt)
+
+
+def test_an_ignored_file_in_the_way_of_an_added_file_is_left(landed, capsys):
+    main, _, target = landed
+    _ignore(main, "cart.py")
+    (main / "cart.py").write_text("the owner's ignored cart\n", encoding="utf-8")
+    assert "is in the way (cart.py)" in _left(main, target, capsys)
+    assert (main / "cart.py").read_text(encoding="utf-8") == "the owner's ignored cart\n"
+
+
+def test_an_ignored_file_in_the_way_of_a_renamed_to_path_is_left(landed, git, capsys):
+    main, wt, _ = landed
+    target = _next_commit(git, wt, ("mv", "SPEC.md", "config.local.toml"))
+    _ignore(main, "config.local.toml")
+    (main / "config.local.toml").write_text("secret = 'local'\n", encoding="utf-8")
+    assert "is in the way (config.local.toml)" in _left(main, target, capsys)
+    assert (main / "config.local.toml").read_text(encoding="utf-8") == "secret = 'local'\n"
+
+
+def test_an_ignored_file_where_the_landing_adds_a_folder_is_left(landed, git, capsys):
+    main, wt, _ = landed
+    target = _next_commit(git, wt, ("logs/x.txt", "x\n"))
+    _ignore(main, "logs")
+    (main / "logs").write_text("the owner's log\n", encoding="utf-8")
+    out = _left(main, target, capsys)
+    assert "is in the way (logs)" in out and out.count("is left as it is") == 1
+    assert (main / "logs").read_text(encoding="utf-8") == "the owner's log\n"
+
+
+def test_a_tracked_file_the_landing_turns_into_a_folder_is_not_in_the_way(landed, git, capsys):
+    main, wt, _ = landed
+    target = _next_commit(git, wt, ("rm", "-q", "app.py"), ("app.py/main.py", "main\n"))
+    assert core.fast_forward_main(main, target) is True and head(main) == target
+    assert (main / "app.py" / "main.py").read_text(encoding="utf-8") == "main\n"
+
+
+def test_git_itself_refuses_to_overwrite_an_ignored_file(landed, monkeypatch, capsys):
+    """The merge carries --no-overwrite-ignore: even if the check above missed a path, the ignored file is kept."""
+    main, _, target = landed
+    _ignore(main, "cart.py")
+    (main / "cart.py").write_text("the owner's ignored cart\n", encoding="utf-8")
+    monkeypatch.setattr(core, "paths_in_the_way", lambda home, name_status: [])
+    out = _left(main, target, capsys)
+    assert "git merge --ff-only refused" in out
+    assert (main / "cart.py").read_text(encoding="utf-8") == "the owner's ignored cart\n"
+
+
+def test_a_main_checkout_that_already_holds_the_landed_commit_is_quiet(landed, git, capsys):
+    main, _, target = landed
+    core.fast_forward_main(main, target)
+    (main / "later.txt").write_text("x\n", encoding="utf-8")
+    git("add", "later.txt", cwd=main)
+    git(*IDENT, "commit", "-q", "-m", "later", cwd=main)
+    capsys.readouterr()
+    before = head(main)
+    assert core.fast_forward_main(main, target) is False
+    assert head(main) == before and capsys.readouterr().out == ""
+
+
+def test_a_failed_git_status_leaves_the_checkout_and_names_the_error(landed, monkeypatch, capsys):
+    import subprocess
+    main, _, target = landed
+    real = core.git
+
+    def git(*a, cwd=None, check=True):
+        if a[0] == "status":
+            return subprocess.CompletedProcess(a, 128, stdout="", stderr="fatal: index file corrupt")
+        return real(*a, cwd=cwd, check=check)
+    monkeypatch.setattr(core, "git", git)
+    out = _left(main, target, capsys)
+    assert "git status failed: fatal: index file corrupt" in out
+    assert f'git -C "{main}" merge --ff-only origin/dev' in out                  # the by-hand command, its path quoted
+
+
 def test_the_reasons_come_in_order():
     assert core.fast_forward_refusal("dev", "dev", [], [], 0) is None
     assert core.fast_forward_refusal("main", "dev", ["a"], ["b"], 2) == "it is on main, not dev"
     assert core.fast_forward_refusal("dev", "dev", ["a"], ["b"], 2).startswith("it has local changes")
-    assert core.fast_forward_refusal("dev", "dev", [], ["b"], 2) == "an untracked file is in the way (b)"
+    assert core.fast_forward_refusal("dev", "dev", ["a"], ["b"], 2, "boom") == "git status failed: boom"
+    assert core.fast_forward_refusal("dev", "dev", [], ["b"], 2) == "an untracked or ignored file is in the way (b)"
     assert core.fast_forward_refusal("dev", "dev", [], [], 2) == "it has 2 commit(s) of its own, not on dev"
+
+
+def test_ahead_of_origin_gives_no_stale_warning_and_behind_does(landed, git):
+    main, wt, target = landed
+    git("push", "-q", "origin", "HEAD:dev", cwd=wt)
+    git("fetch", "-q", "origin", cwd=main)
+    assert "behind origin/dev" in auto.stale_checkout_warning()                   # behind: warns
+    core.fast_forward_main(main, target)
+    (main / "mine.txt").write_text("x\n", encoding="utf-8")
+    git("add", "mine.txt", cwd=main)
+    git(*IDENT, "commit", "-q", "-m", "an unpushed commit", cwd=main)
+    assert auto.stale_checkout_warning() is None                                 # ahead: no warning
 
 
 def test_the_stale_warning_reads_the_real_main_checkout(landed, git):
