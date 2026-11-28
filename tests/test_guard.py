@@ -63,6 +63,7 @@ ALLOWED = [
     "saani test --worktree {work} --fresh python -m pytest -q",
     "saani test -- npm test", "saani test --kind=full -- python -m pytest -q", "saani comment 12 progress",
     "saani comment 12 progress --text 'half done, the token is not here' --field Step=2", "saani kpis", "saani kpis --since 2026-01-01 --json",
+    "saani doctor", "saani doctor --fix", "saani doctor --fix --dry-run", "saani doctor --json --why",   # #129: the run's step 0b
     "saani progress show build/run.txt", "saani progress watch build/run.txt --every 60", "saani ui", "saani ui --port 8772", "saani map",
     "saani ci status", "saani ci pr", "saani ci pr --pc", "saani auto pick", "saani auto pick --json --only 3 4 --limit 2", "saani auto status", "saani auto status --check",
     "saani auto end", "saani auto end --json", "saani auto report", "saani auto report --pr 3 --post", "saani auto report --reason 'no slot, nothing eligible'",
@@ -251,6 +252,8 @@ DENIED = [
     ("saani review diff", "saani command"), ("saani review diff x", "saani command"), ("saani review diff 12 13", "saani command"),
     ("saani review", "saani command"), ("saani review show 12", "saani command"), ("saani review diff 12 --worktree", "saani command"),
     ("saani land extra", "saani command"), ("saani auto --id x", "saani command"), ("saani auto", "saani command"),
+    ("saani doctor --fix 12", "saani command"), ("saani doctor 12 13", "saani command"), ("saani doctor --fi", "saani command"),
+    ("saani doctor --fix=1", "saani command"), ("saani doctor --repo acme/x", "saani command"),
     ("saani kpis --out x", "saani command"), ("saani ui --json=1", "saani command"), ("saani ci pr --head feat/1-x", "saani command"),
     ("saani comment 12", "saani command"), ("saani progress show .env", "secret"), ("saani status -h", "saani command"),
     ("saani test --kind landing --foo -- python -m pytest -q", "saani command"),
