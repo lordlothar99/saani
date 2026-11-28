@@ -17,8 +17,9 @@ The status of each feature lives in its GitHub issue (epic: Saani v1), never in 
 - **The right model for each job, from any provider.** A worker is defined by its role and its contract (a task in; a result and its cost
   out), never by a vendor. Each role gets the cheapest model that meets its quality bar, measured. No model at all where a script does the
   job.
-- **GitHub CI within the free minutes, the PC for the rest.** GitHub Actions as much as the free plan allows (2,000 minutes a month for
-  private repositories, one pool for the whole account), the PC for the rest, decided job by job (`saani ci`). A pull request does not start
+- **GitHub CI within the free minutes, the PC for the rest.** `[ci] where` chooses: `cloud` is GitHub Actions as much as the free plan
+  allows (2,000 minutes a month for private repositories, one pool for the whole account; a public repository has no budget), the PC for
+  the rest, decided job by job (`saani ci`); `local` is always the PC. A pull request does not start
   CI by itself: Saani starts it.
 - **One worktree per task.** Each task gets its own folder, `<wt>/<issue>-<slug>`, on a branch `<type>/<issue>-<slug>` made from the
   integration branch. Two workers never share a folder. The type comes from the issue's GitHub Type (`[issues] types`); an issue without a
@@ -167,7 +168,14 @@ old key `[tests] tier1` is still read as `landing`, with a message to rename it.
   repositories are copied from the fixtures, not built command by command; a subprocess only where the test is about the command itself.
 
 ## CI within the free minutes
-`saani ci`. The minutes used this month come from GitHub's billing API (every repository of the account: the free minutes are one pool).
+`saani ci`. `[ci] where` says where the CI runs: `cloud` (the default) or `local`; any other value is refused with the allowed ones named.
+- `local`: the CI always runs on the PC; `saani ci sync` switches the small automatic workflows off; no billing API call is made.
+- `cloud`: the CI runs on GitHub and falls back to the PC when GitHub cannot run it (quota out, billing refuses the job, workflow file not
+  on the default branch yet). A **public** repository (read with a read-only `gh api repos/<repo>`; a failure to read it counts as private)
+  skips the budget rules below and always goes to GitHub; a **private** one keeps them. A refused job falls back to the PC in both.
+
+The budget rules, for a private repository in `cloud`: the minutes used this month come from GitHub's billing API (every repository of the
+account: the free minutes are one pool).
 - A **heavy** job (`[ci] jobs`, `heavy = true`: the pull request CI) runs on GitHub only if `reserve_minutes` stay after it and the month is
   not spending faster than it passes (`pace_slack`); otherwise on the PC.
 - A **small** job runs on GitHub while any minute is left; `saani ci sync` switches the small automatic workflows (those with a `workflow`)

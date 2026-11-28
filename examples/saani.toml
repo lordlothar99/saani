@@ -76,6 +76,7 @@ ci_attempts = 3                   # an auto run: the most `saani ci pr` rounds (
 # reference_clones = ["../upstream-lib"]
 
 [ci]
+where = "cloud"                  # "cloud": GitHub, the PC as fallback (a public repo skips the budget below); "local": always the PC
 workflow = "ci.yml"              # the GitHub Actions workflow `saani ci pr` starts (workflow_dispatch)
 free_minutes = 2000              # GitHub Free, private repositories, per month, the whole account
 reserve_minutes = 50

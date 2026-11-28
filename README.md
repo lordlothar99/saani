@@ -134,7 +134,7 @@ saani land --worktree ../webshop-wt/42-<slug>   # lock → merge dev → rebuild
 | `saani release pr [--dry-run]` | `/saani:release pr` | opens or updates the one dev -> main release pull request: the notes, `Closes #n` / `refs #n` lines, the milestone; refuses unless the version is bumped |
 | `saani release create <version>` | `/saani:release create 1.2.0` | the GitHub release by hand (`saani merge` makes it by itself) |
 | `saani prune [--dry-run]` | `/saani:prune` | delete merged branches and finished auto runs (Claude shows the list and asks first) |
-| `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | hybrid CI: GitHub Actions within the free minutes, the PC for the rest |
+| `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | CI where `[ci] where` says: GitHub Actions (a private repo within its free minutes, a public one without a budget) with the PC as fallback, or always the PC (`local`) |
 | `saani kpis [--baseline]` | `/saani:kpis` | issues landed per day, conflicts by file, test waits, tokens and estimated cost |
 | `saani progress run\|show\|watch` | `/saani:progress` | progress bar and time left for a background test run |
 
