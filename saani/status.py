@@ -13,6 +13,7 @@ Saani's steps (the decision of #72), the status only ever moving forward:
 nothing here does anything (a step says so in one line), and Saani works from its labels alone. `gh` has no status flag (2.92): reads and writes go through `gh api`.
 
   saani status sync [--apply]    give each open issue the status its state implies (a dry run without --apply)
+  saani status set <n> <step>    the owner's own move: an open issue to the step's status, in any direction (--dry-run prints it)
 """
 import json
 
@@ -172,6 +173,45 @@ def advance(number, step, io=None):
 def from_rest(raw):
     """{name, category} from the REST issue's `status` ({"id", "name", "category"}), or None."""
     return {"name": raw.get("name"), "category": raw.get("category")} if isinstance(raw, dict) and raw.get("name") else None
+
+
+# ---------------------------------------------------------------- saani status set
+
+def set_status(number, step, io=None):
+    """The owner's own move (`saani status set <n> <step>`): the status of an open issue to the step's, in any direction. Unlike `advance`,
+    it fails the command: an unknown step, no statuses, an issue not found or closed (closing and reopening are the owner's), no status for
+    the step. In a dry run it prints the status it would set. Returns the exit code."""
+    io = io or io_default()
+    if step not in STEPS:
+        print(f"saani status set: unknown step {step!r} (one of {', '.join(STEPS)})")
+        return 2
+    statuses = available(io, strict=True)
+    if not statuses:
+        print("saani status set: issue statuses are " + ("off in saani.toml ([status] enabled)" if not enabled()
+                                                         else "not available for this repo: nothing to do"))
+        return 0
+    target = resolve(step, statuses)
+    if not target:
+        print(f"saani status set: the repo has no status for {step}")
+        return 1
+    owner, name = cfg().repo.split("/", 1)
+    issue = (graphql(io, QUERY_ISSUE, o=owner, r=name, n=int(number)).get("repository") or {}).get("issue") or {}
+    if not issue.get("id"):
+        print(f"saani status set: issue #{number} was not found")
+        return 1
+    if issue.get("state") != "OPEN":
+        print(f"saani status set: #{number} is closed: closing and reopening are the owner's, its status is left")
+        return 1
+    current = issue.get("status") and (issue["status"].get("name"))
+    if current == target["name"]:
+        print(f"status of #{number} unchanged: already {current}")
+        return 0
+    if getattr(io, "dry", False):
+        print(f"dry-run: #{number} status -> {target['name']}")
+        return 0
+    io.write("gh", "api", "graphql", "-f", "query=" + MUTATION, "-f", f"i={issue['id']}", "-f", f"s={target['id']}")
+    print(f"status of #{number}: {current or 'no status'} -> {target['name']}")
+    return 0
 
 
 # ---------------------------------------------------------------- saani status sync

@@ -55,6 +55,12 @@ and reviews and lands as each coder finishes. Landings are one at a time (the lo
 pull request, `saani ci pr`, the report on the pull request; the owner's `/saani:merge` merges it (and creates the GitHub release when the
 version changed). See `skills/auto/SKILL.md`.
 
+**Before an auto run** (`here` and `away`, in the owner's own session), `/saani:auto` reviews the Backlog with the owner, one issue at a time
+(summary, why it is not picked, a recommendation: move to Todo or leave), then asks the questions of the issues it would take. An answer goes
+on the issue (a `Progress` comment with a `Decision`, the At a glance rows it changes) and a move to Todo is `saani status set <n> todo`. `--no-review`,
+or issue numbers as arguments, skip the review; an empty Backlog says "nothing in Backlog" and the run goes on; an away run does not review (the
+questions are asked before it starts).
+
 **What a run starts with.** A headless run sees only the repo and the issues, not the main session's memory: an owner's answer or a rule
 the coder needs is on the issue (its At a glance row or a comment). The coder's brief (`agents/coder.md`, and the brief the main session
 writes, `skills/auto/SKILL.md`) lists the command forms the guard allows and refuses, so a coder avoids the refusals (each counts toward

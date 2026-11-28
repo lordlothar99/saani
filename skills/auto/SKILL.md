@@ -5,7 +5,7 @@ description: Run a Saani auto run (Claude Code works for hours on the open GitHu
 
 # /saani:auto: a Saani auto run
 
-**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it (`--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
+**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
 separated by spaces or commas: only those issues; none: a full run). The run is switched off by itself when it is done; `--keep-on` is the
 **keep-on mode** (section "Keep-on mode"): the run stays on and takes new eligible issues when its list is empty (`/saani:auto away --keep-on`,
 `/saani:auto here --keep-on`).
@@ -59,6 +59,19 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    its folder. Run every command of the run from that folder (the session cannot change folder: `cd` in each call), and
    `saani start <n>` for each issue from there as usual. `[board] folders` `auto` is not needed. Make it now, while the session is still in
    present mode: once the run is on, the guard refuses plain `saani auto`.
+1b. **The Backlog review (on by default; skipped with `--no-review` or with issue numbers as arguments; never in the headless `run`).** List
+   the open issues whose status is Backlog (`saani status` does not list them: use `gh issue list --state open --json
+   number,title,labels,milestone,issueType,status`, and keep those with status Backlog; a repo without statuses has no Backlog: skip this step). None: say
+   "nothing in Backlog" and go on. Otherwise, in the run's order (milestone by version, bugs first, then the number), one issue at a time:
+   1. A short summary: the title, what it asks (one or two sentences), and why `auto` would not take it today (Auto no or partly, blocked
+      by #n, needs the owner, no Type, `idea`, or only that it is in Backlog).
+   2. One AskUserQuestion with a recommendation: **move to Todo**, **leave in Backlog**, or **stop the review, start the run** (the issues not
+      reviewed stay in Backlog). When the issue cannot be done by a run as it stands, ask what is missing (an answer, a decision, Auto no ->
+      yes) first, one question at a time.
+   3. Move to Todo: put the answer on the issue as in step 2 (a `Progress` comment with a `Decision`, the At a glance rows it changes), then
+      `saani status set <n> todo`. Leave in Backlog: nothing changes, nothing is posted.
+   An epic (Type or title says so), a decision record and an `idea` are not asked one by one: list them together at the end in one question
+   with several choices, recommending "leave in Backlog".
 2. **Questions while a question can still be answered.** List the open issues without the in-dev label (`[labels] in_dev` in saani.toml), in the run's order (`saani auto pick`). For
    each one the run would take but cannot do without the owner's answer, ask it now: one question at a time, with a recommendation. With
    issue numbers as arguments, only those. If the answer lists `owner_running` (the output says "the owner's worktrees #n are in
