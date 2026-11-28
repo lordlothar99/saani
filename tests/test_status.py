@@ -253,11 +253,16 @@ def issue(n, status_name=None, **kw):
             "status": {"name": status_name, "category": cat} if status_name else None, **kw}
 
 
-def test_with_statuses_auto_pick_skips_only_backlog():
+def test_with_statuses_auto_pick_skips_backlog_and_no_status():
     issues = [issue(1, "Todo"), issue(2, "Backlog"), issue(3), issue(4, "In review"), issue(5, "In progress")]
     eligible, skipped = auto.choose(issues, set(), {}, "2026-11-24", statuses=FLAT)
-    assert [e["number"] for e in eligible] == [1, 3, 4, 5]
-    assert skipped == [{"number": 2, "reason": "in Backlog"}]
+    assert [e["number"] for e in eligible] == [1, 4, 5]
+    assert skipped == [{"number": 2, "reason": "in Backlog"}, {"number": 3, "reason": "no status (Backlog)"}]
+
+
+def test_an_issue_with_no_status_is_skipped_also_with_only():
+    eligible, skipped = auto.choose([issue(3)], set(), {}, "2026-11-24", only={3}, statuses=FLAT)
+    assert eligible == [] and skipped == [{"number": 3, "reason": "no status (Backlog)"}]
 
 
 def test_an_open_issue_marked_done_not_planned_or_duplicate_is_not_taken():
