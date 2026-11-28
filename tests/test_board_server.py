@@ -1146,6 +1146,8 @@ def test_after_a_merge_the_board_fetches_before_it_reads_git_so_an_in_main_issue
             assert "main" in args and "dev" in args
             fetched.append(True)
             return ""
+        if args[:2] == ("git", "rev-parse"):
+            return f"{len(calls)}\nbbb"                          # the heads moved with the fetch: not the cache's
         if args[:2] == ("git", "log") and "origin/main..origin/dev" in args:
             return "" if fetched else "Cart: round the total (refs #5)"
         return "[]" if args[0] == "gh" else ""
@@ -1206,11 +1208,51 @@ def test_the_git_logs_are_kept_while_neither_branch_head_moves(monkeypatch):
     assert counts["log"] == 4
 
 
-def test_the_git_logs_are_not_kept_when_git_cannot_name_the_heads_and_main_unread_is_not_none(monkeypatch):
-    counts = fake_git(monkeypatch, [""], "Cart (refs #2)", "")
-    assert fp.landed_refs() == {2} and fp.landed_refs() == {2}
-    assert counts["log"] == 2                                                   # no heads, no cache: read again
-    assert fp.main_refs() is None                                               # an unreadable production history is not "none"
+def git_of(n, landed, on_main, labels=()):
+    return fp.place_of({"number": n, "title": "t", "labels": list(labels)}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"]
+
+
+def test_git_that_cannot_name_the_branches_is_unread_never_none(monkeypatch):
+    """A branch missing on origin (rev-parse fails): both ranges are unread, whatever the log says; the integration range may be
+    legitimately empty (level branches) and is then read, not unread."""
+    counts = fake_git(monkeypatch, [""], "Cart (refs #2)", "Old (refs #1)")
+    assert fp.landed_refs() is None and fp.main_refs() is None and counts["log"] == 0
+    assert git_of(1, None, None) is None and git_of(1, set(), None) is None and git_of(1, None, {1}) is None
+    fake_git(monkeypatch, ["aaa\nbbb"], "", "Old (refs #1)")                    # level branches: an empty range is read
+    assert fp.landed_refs() == set() and git_of(1, set(), {1}) == "production" and git_of(3, set(), {1}) == "none"
+
+
+def test_a_log_that_times_out_leaves_the_git_unread_and_the_strips_alive(monkeypatch):
+    def run(*args, **kw):
+        if args[1] == "rev-parse":
+            return "aaa\nbbb"
+        raise fp.subprocess.TimeoutExpired("git", 60)
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    assert fp.landed_refs() is None and fp.main_refs() is None
+    monkeypatch.setattr(fp, "milestone_rows", lambda: [{"title": "v1.0.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
+    monkeypatch.setattr(fp, "fetch_branches", lambda: None)
+    monkeypatch.setattr(fp, "cached", lambda key, seconds, fn: {"board": [], "open": [], "closed": []} if key == "issues" else fn())
+    for name, value in (("tasks", []), ("agents", []), ("landing", None), ("pull_request", {"open": None})):
+        monkeypatch.setattr(fp, name, lambda *a, value=value: value)
+    monkeypatch.setattr(fp, "tests", lambda: {"runs": [], "tier1": []})
+    strips = fp.read_board()["strips"]
+    assert [m["title"] for m in strips["milestones"]] == ["v1.0.0"] and strips["landed"] is None and strips["on_main"] is None
+
+
+def test_closes_on_the_integration_range_is_a_commit_on_dev(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total\n\nCloses #8", "")
+    assert fp.landed_refs() == {8}
+
+
+def test_an_in_main_issue_that_production_does_not_name_is_unread_not_none(monkeypatch):
+    """A release merged by hand with a squash commit does not name its issues: they read "none" and `saani doctor` would show false
+    contradictions. Only an unlabelled issue is "none"."""
+    named = {5}
+    assert git_of(5, set(), named, ["in-main"]) == "production"
+    assert git_of(6, set(), named, ["in-main"]) is None
+    assert git_of(6, set(), named, ["in-dev"]) == "none" and git_of(6, set(), named) == "none"
+    assert git_of(6, {6}, named, ["in-main"]) == "integration"
 
 
 def test_a_failing_fetch_is_quiet(monkeypatch):

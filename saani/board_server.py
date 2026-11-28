@@ -326,6 +326,21 @@ def released_milestones(issues):
     return seen - held
 
 
+def git_signal(n, issue, landed, on_main):
+    """"integration", "production", "none" or None (not read) for issue `n`. Unread (None) when either branch's refs are unread: never
+    "none" on a guess. An in-main issue that no commit names is unread too, not "none": a release merged by hand with a squash commit
+    would not name its issues (`saani merge` makes a merge commit, which keeps them)."""
+    if landed is None:
+        return None
+    if n in landed:
+        return "integration"
+    if on_main is None:
+        return None
+    if n in on_main:
+        return "production"
+    return None if cfg().labels.get("in_main", "in-main") in (issue.get("labels") or []) else "none"
+
+
 def place_of(issue, worktree=None, testing=(), closing=(), checks=(), carried=(), landed=(), session=False, statuses_on=None, on_main=None):
     """(signals, Result) of an issue: its place from the one resolver (saani/profile.py), with what the board has read. `checks`: the
     milestones whose release is merged (`released_milestones`, #120); `carried`: the issues the release pull request names; `landed`: the
@@ -334,7 +349,7 @@ def place_of(issue, worktree=None, testing=(), closing=(), checks=(), carried=()
     on it; `statuses_on`: the repo has GitHub statuses (None: the issue's own status says). The Result is None for an idea with no worktree.
     The git signal: integration (a commit waits on the integration branch), else production (all its commits are there), else none."""
     n = issue["number"]
-    git = "integration" if n in landed else ("production" if n in on_main else "none") if on_main is not None else None
+    git = git_signal(n, issue, landed, on_main)
     signals = profile.read(issue, worktree=worktree, testing=n in testing, session=session,
                            checks=issue.get("state", "OPEN") == "OPEN" and is_live_checks(issue) and issue.get("milestone") in checks,
                            closing=n in closing, carried=n in carried, git=git, statuses_on=statuses_on)
@@ -981,31 +996,35 @@ def branch_heads():
 
 def refs_in(rng, empty_is_unread=False):
     """Issue numbers that the commits of a git range name (`refs #n` or `Closes #n`), read by one `git log` and kept while neither branch
-    head moves (#131: no new `git log` between two merges, the board's refresh stays as fast). None when `empty_is_unread` and the log is
-    empty (git could not read the branch)."""
+    head moves (#131: no new `git log` between two merges, the board's refresh stays as fast). None (unread) when `git rev-parse` cannot
+    name both heads (a branch missing on origin: a range may legitimately be empty, so the output says nothing) or the `git log` times out."""
     key = (cfg().repo, "refs", rng)
-    heads = branch_heads()
-    with _lock:
-        hit = _heads_cache.get(key)
-    if heads and hit and hit[0] == heads:
-        return hit[1]
-    raw = run("git", "log", rng, "--format=%B", timeout=60)
-    value = None if empty_is_unread and not raw else {int(n) for n in re.findall(r"(?:refs|closes) #(\d+)", raw, re.I)}
-    if heads and value is not None:
+    try:
+        heads = branch_heads()
+        if not heads:
+            return None
         with _lock:
-            _heads_cache[key] = (heads, value)
+            hit = _heads_cache.get(key)
+        if hit and hit[0] == heads:
+            return hit[1]
+        raw = run("git", "log", rng, "--format=%B", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = {int(n) for n in re.findall(r"(?:refs|closes) #(\d+)", raw, re.I)}
+    with _lock:
+        _heads_cache[key] = (heads, value)
     return value
 
 
 def landed_refs():
-    """Issue numbers that commits between production and the integration branch name (`refs #n`)."""
+    """Issue numbers that commits between production and the integration branch name (`refs #n`, `Closes #n`); None when unread."""
     c = cfg()
     return refs_in(f"origin/{c.production}..origin/{c.integration}")
 
 
 def main_refs():
     """Issue numbers that commits anywhere in the production branch's history name; None when that history cannot be read."""
-    return refs_in(f"origin/{cfg().production}", empty_is_unread=True)
+    return refs_in(f"origin/{cfg().production}")
 
 
 def issue_detail(body, comments, url):
@@ -1119,14 +1138,14 @@ def read_board(strict=False):
         landed = landed_refs()                                               # the hygiene strip and the git signal of each place
         on_main = main_refs()                                                # the rest of the git signal: on production (None: unread)
         return {"milestones": milestones(rows, iss.get("open", [])), "closed_milestones": closed_milestones(rows),
-                "hygiene": hygiene(iss.get("open", []), cfg().labels), "landed": sorted(landed),
+                "hygiene": hygiene(iss.get("open", []), cfg().labels), "landed": None if landed is None else sorted(landed),
                 "on_main": None if on_main is None else sorted(on_main)}
     strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "hygiene": [], "landed": []})
     in_main = [i["number"] for i in iss.get("open", []) if cfg().labels["in_main"] in i["labels"]]
     closing = safe(lambda: cached("closing", 300, lambda: closing_issues(in_main)), default=set())
     closing = closing if isinstance(closing, set) else set()
     board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), closing, iss.get("settled", []),
-                        set(strips.get("landed") or []), None if strips.get("on_main") is None else set(strips["on_main"]))
+                        None if strips.get("landed") is None else set(strips["landed"]), None if strips.get("on_main") is None else set(strips["on_main"]))
     return {"board": board, "off": off_map_problems(iss.get("board", [])), "iss": iss, "strips": strips, "trees": trees, "land": land,
             "crew": crew, "tst": tst, "m": m}
 
