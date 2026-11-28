@@ -655,7 +655,10 @@ def grep_tool(inp, ctx):
         # whatever ripgrep would skip: a search that could read any file in it is refused (an unnarrowed search, or a glob matching a
         # name there: config, packed-refs...).
         import fnmatch
-        plain = bool(globs) and not any(re.search(r"[/\\{}]|\*\*", g) for g in globs)
+        # Braces or a separator Grep may not split on (a control character Python's \s takes) anywhere in the whole glob: the tokens the
+        # guard sees may not be the ones ripgrep gets (`a,!{.env}` can be one glob), so nothing narrows the walk.
+        plain = (bool(globs) and not re.search(r"[{}\x00-\x08\x0e-\x1f\x85\xa0  -     　]", glob_)
+                 and not any(re.search(r"[/\\]|\*\*", g) for g in globs))
 
         real_root = os.path.realpath(root)
 
