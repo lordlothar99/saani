@@ -60,9 +60,10 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    `saani start <n>` for each issue from there as usual. `[board] folders` `auto` is not needed. Make it now, while the session is still in
    present mode: once the run is on, the guard refuses plain `saani auto`.
 1b. **The Backlog review (on by default; skipped with `--no-review` or with issue numbers as arguments; never in the headless `run`).** List
-   the open issues whose status is Backlog (`saani status` does not list them: use `gh issue list --state open --json
-   number,title,labels,milestone,issueType,status`, and keep those with status Backlog; a repo without statuses has no Backlog: skip this step). None: say
-   "nothing in Backlog" and go on. Otherwise, in the run's order (milestone by version, bugs first, then the number), one issue at a time:
+   the open issues whose status is Backlog with `saani status list backlog --json` (title, Type, milestone, labels; a repo without
+   statuses prints that they are not available: skip this step). None: say "nothing in Backlog" and go on. Otherwise one issue at a time, in the
+   order the list gives: milestone by version (those without a milestone last), then the issue number (`pick` does not order them; the
+   order is not by Type):
    1. A short summary: the title, what it asks (one or two sentences), and why `auto` would not take it today (Auto no or partly, blocked
       by #n, needs the owner, no Type, `idea`, or only that it is in Backlog).
    2. One AskUserQuestion with a recommendation: **move to Todo**, **leave in Backlog**, or **stop the review, start the run** (the issues not

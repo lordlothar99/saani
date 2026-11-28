@@ -166,6 +166,54 @@ def test_status_set_on_a_repo_without_statuses_says_so_and_does_nothing(fresh, c
     assert "not available" in capsys.readouterr().out
 
 
+def test_status_set_refuses_a_number_that_is_not_one(fresh, capsys):
+    gh = FakeGh("Todo")
+    assert status.set_status("abc", "todo", gh) == 2 and gh.writes == []
+    assert "usage: saani status set" in capsys.readouterr().out
+
+
+def test_status_set_when_the_repo_has_no_status_for_the_step(fresh, capsys):
+    gh = FakeGh("Todo", statuses=[STATUSES[0], STATUSES[1]])          # no In progress
+    assert status.set_status(72, "started", gh) == 1 and gh.writes == []
+    assert "no status for started" in capsys.readouterr().out
+
+
+def test_status_set_on_an_issue_that_is_not_found(fresh, capsys):
+    class Missing(FakeGh):
+        def json(self, *cmd):
+            if "planningStatuses" in next(a for a in cmd if a.startswith("query=")):
+                return super().json(*cmd)
+            return {"data": {"repository": {"issue": None}}}
+    gh = Missing()
+    assert status.set_status(72, "todo", gh) == 1 and gh.writes == []
+    assert "not found" in capsys.readouterr().out
+
+
+class ListGh(FakeGh):
+    def read(self, *cmd):
+        rows = [{"number": 9, "title": "Nine", "type": "Bug", "labels": [], "milestone": "v1.10", "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 3, "title": "Three", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 5, "title": "Five", "type": None, "labels": [], "milestone": None, "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 4, "title": "Four", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Todo", "category": "planned"}},
+                {"number": 2, "title": "Two", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Backlog", "category": "backlog"}}]
+        return "\n".join(json.dumps(r) for r in rows)
+
+
+def test_status_list_gives_the_backlog_by_milestone_version_then_number(fresh):
+    rows = status.list_step("backlog", ListGh())
+    assert [r["number"] for r in rows] == [2, 3, 9, 5]                 # v1.9 before v1.10, no milestone last, Todo left out
+
+
+def test_status_list_json_and_a_repo_without_statuses(fresh, monkeypatch, capsys):
+    monkeypatch.setattr(core.status, "io_default", lambda: ListGh())
+    assert status.cmd_list(argparse.Namespace(number=None, json=True)) == 0
+    assert [r["number"] for r in json.loads(capsys.readouterr().out)] == [2, 3, 9, 5]
+    status._cache.clear()
+    monkeypatch.setattr(core.status, "io_default", lambda: ListGh(statuses=None))
+    assert status.cmd_list(argparse.Namespace(number=None, json=True)) == 0
+    assert "not available" in capsys.readouterr().out
+
+
 def test_status_set_through_the_command_line(fresh, monkeypatch, capsys):
     gh = FakeGh("Backlog")
     monkeypatch.setattr(core.comments, "Direct", lambda dry=False: gh)

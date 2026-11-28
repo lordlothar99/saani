@@ -182,6 +182,9 @@ def set_status(number, step, io=None):
     it fails the command: an unknown step, no statuses, an issue not found or closed (closing and reopening are the owner's), no status for
     the step. In a dry run it prints the status it would set. Returns the exit code."""
     io = io or io_default()
+    if not str(number).isdigit():
+        print("usage: saani status set <issue number> <step: " + ", ".join(STEPS) + ">")
+        return 2
     if step not in STEPS:
         print(f"saani status set: unknown step {step!r} (one of {', '.join(STEPS)})")
         return 2
@@ -211,6 +214,48 @@ def set_status(number, step, io=None):
         return 0
     io.write("gh", "api", "graphql", "-f", "query=" + MUTATION, "-f", f"i={issue['id']}", "-f", f"s={target['id']}")
     print(f"status of #{number}: {current or 'no status'} -> {target['name']}")
+    return 0
+
+
+# ---------------------------------------------------------------- saani status list
+
+def version_key(title):
+    """Sort key of a milestone title: its numbers (v1.10 after v1.9); no milestone last."""
+    import re
+    nums = [int(x) for x in re.findall(r"\d+", title or "")]
+    return (0, nums, title) if title else (1, [], "")
+
+
+def list_step(step, io=None):
+    """The open issues whose status is `step`, [{number, title, type, milestone, labels, status}], ordered by milestone (by version, none last), then
+    number. None when statuses are off or not available."""
+    io = io or io_default()
+    statuses = available(io, strict=True)
+    if not statuses:
+        return None
+    out = io.read("gh", "api", "--paginate", f"repos/{cfg().repo}/issues?state=open&per_page=100", "--jq",
+                  r'.[] | select(.pull_request | not) | {number, title, type: .type.name, labels: [.labels[].name], milestone: .milestone.title, status}')
+    rows = [{**r, "status": from_rest(r.get("status"))} for r in (json.loads(line) for line in out.splitlines() if line.strip())]
+    rows = [r for r in rows if step_of(r["status"], statuses) == step]
+    return sorted(rows, key=lambda r: (version_key(r.get("milestone")), r["number"]))
+
+
+def cmd_list(args):
+    step = (args.number or "backlog")
+    if step not in STEPS:
+        print(f"saani status list: unknown step {step!r} (one of {', '.join(STEPS)})")
+        return 2
+    rows = list_step(step)
+    if rows is None:
+        print("saani status list: issue statuses are " + ("off in saani.toml ([status] enabled)" if not enabled() else "not available for this repo"))
+        return 0
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    for r in rows:
+        print(f"  #{r['number']:<5} {r.get('milestone') or '-':10} {r.get('type') or '-':8} {r['title']}")
+    if not rows:
+        print(f"nothing in {step}")
     return 0
 
 
