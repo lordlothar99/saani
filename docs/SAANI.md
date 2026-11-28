@@ -492,10 +492,10 @@ backticks, against the files the running worktrees changed and the other picked 
 does not; a bare `saani.toml` is the root file only), and there is no fallback on title words, so an issue that names no paths never waits
 on overlap. The slots are sized from the machine, not from the memory the running issues already use; a conflict at landing goes back to
 the coder of that issue. **Whose issues count as running** (#56): only the issues this run started (`saani start` inside a run writes a
-`started` line in the run's journal); only the run's own session writes in its journal (#139): a command run from the run's folder or from
-a worktree the run started (the `--worktree` of `saani land` counts as the folder), never one run from the main checkout or from the
-owner's worktrees, so the owner's `saani start`, `saani comment` or `saani land` during a run leaves the journal and its timeline as they
-were. The owner's own worktrees, made in their own session, take no slot: the run's slots are `[auto]
+`started` line in the run's journal, and only when it is run from the run's folder). Only the run's own commands write in its journal
+(#139): a `started` line only from the run's folder, any other line of an issue only when this run started that issue (from any folder:
+the run's session works from the main checkout and names the worktree). The owner's `saani start`, `saani comment` or `saani land` on their
+own issue during a run leave the journal and its timeline as they were. The owner's own worktrees, made in their own session, take no slot: the run's slots are `[auto]
 parallel` less the run's own running issues. The sizing reads the machine's free memory, which already shows the owner's work, so the
 machine is not overloaded. `pick` still lists the owner's worktrees (`owner_running`, "the owner's worktrees #12, #15 are in flight"),
 keeps their changed files out of other issues, and says "no slot: ..." or "nothing eligible" (`note`, also journaled as a `pick` line when
@@ -505,8 +505,8 @@ is listed in `pick`'s `parked` (and by `saani status`, "parked: blocked, takes n
 `question` comment does not. The run never re-picks a parked issue by itself, and `--only <n>` on it is skipped too: only `saani start
 <n>` (a new `started` line) or its landing re-admits it. Its changed files still keep overlapping issues waiting. The skill tells the
 owner about their worktrees before the run starts. Outside a run (no record) every
-worktree is the owner's. The record and the journal are per repository, so an owner's own `saani start` while a run is on counts as the
-run's and takes one of the run's slots. `saani kpis` gives the cost per issue, role and model.
+worktree is the owner's. The record and the journal are per repository, but an owner's own `saani start` from the main checkout while a
+run is on is not written in it: that issue is the owner's and takes no slot. `saani kpis` gives the cost per issue, role and model.
 
 **Two sub-modes: interactive and away** (#50). `/saani:auto here` runs in the owner's session: the questions any time, `saani auto on
 --here` writes the run's record (stop rules, journal, report) without the guard's switch, so the session stays in present mode and the owner
@@ -588,7 +588,9 @@ project, and a run id the registry holds only for other projects counts nothing 
 so a run that never stops is never in auto mode for ever.
 
 **The journal.** While a run is on, every status comment (`saani comment`, and those `start`, `ci pr` and `ci merged` post) and every
-landing adds one JSON line `{time, issue, kind}` to `build/saani-auto-<id>.jsonl`; it never fails the command it notes.
+landing of an issue this run started adds one JSON line `{time, issue, kind}` to `build/saani-auto-<id>.jsonl` (a `started` line only
+when `saani start` runs from the run's folder; an issue the run did not start, the owner's, adds none, #139); lines with no issue
+(`stop`, `pick`, `stale`) are written whoever runs the command. It never fails the command it notes.
 
 **The report.** `saani auto report` builds the Markdown from the record, git, gh, the guard's log and the journal: start, end, duration, why
 the run stopped ("Stopped by": the limit reached, or for a run that started nothing the last pick's reason, "no slot: ..." or "nothing

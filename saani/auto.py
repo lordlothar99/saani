@@ -604,31 +604,27 @@ def journal_path(run_id):
     return build_dir() / f"saani-auto-{run_id}.jsonl"
 
 
-def is_run_session(rec, cwd=None):
-    """True when a Saani command run from `cwd` (the current folder, or the `--worktree` given) is the run's own (#139): the folder is the
-    run's folder or inside it, or inside a worktree of an issue the run started (the folder's name begins with the issue number, and a
-    `started` line of the run's journal has it). The owner's session runs from the main checkout or from worktrees the run did not start."""
+def in_run_folder(rec):
+    """True when the current folder is the run's folder or inside it: `saani start` is run from there by the run (skills/auto/SKILL.md);
+    the owner's session runs from the main checkout (#139)."""
     from . import guard
-    folder = guard.norm(str(cwd) if cwd else os.getcwd())
-    if rec.get("folder") and guard.inside(folder, guard.norm(rec["folder"])):
-        return True
-    wt = guard.norm(cfg().wt_dir)
-    if not (guard.inside(folder, wt) and folder != wt):
-        return False
-    first = folder[len(wt):].lstrip("/\\").replace("\\", "/").split("/", 1)[0]
-    m = re.match(r"(\d+)-", first)
-    started = {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
-    return bool(m) and int(m.group(1)) in started
+    return bool(rec.get("folder")) and guard.inside(guard.norm(os.getcwd()), guard.norm(rec["folder"]))
 
 
-def journal(issue, kind, now=None, note=None, cwd=None):
+def journal(issue, kind, now=None, note=None):
     """While a run is on, one JSON line {time, issue, kind[, note]} in build/saani-auto-<id>.jsonl (the report's timeline). Nothing otherwise,
-    nothing when the command is not the run's own session (`is_run_session`: the owner's command, from the main checkout, is not the run's,
-    #139), and never an error: the journal never undoes the work it notes. `cwd`: the folder the command acts from, when it is not the
-    current one (`saani land --worktree`). `saani start` passes none: a `started` line is written only when it runs from the run's folder."""
+    and never an error: the journal never undoes the work it notes. The owner's own commands are not the run's (#139): a `started` line is
+    written only from the run's folder, and any other line of an issue only when this run started that issue (whatever the folder: the run's
+    session works from the main checkout and names the worktree). Lines with no issue (`stop`, `pick`, `stale`) are written as before."""
     try:
         rec = read_record()
-        if rec and is_run_session(rec, cwd):
+        if rec and issue is not None and kind == "started":
+            ok = in_run_folder(rec)
+        elif rec and issue is not None:
+            ok = int(issue) in {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
+        else:
+            ok = bool(rec)
+        if ok:
             row = {"time": stamp(now or utc_now()), "issue": int(issue) if issue is not None else None, "kind": str(kind)}
             if note:
                 row["note"] = str(note)

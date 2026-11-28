@@ -678,7 +678,7 @@ def cmd_land(args):
         print(f"the main checkout is not fast-forwarded: it could not be found ({e})")
     n = m.group(2)
     try:
-        auto.journal(n, "landed", cwd=cwd)
+        auto.journal(n, "landed")
     except (Exception, SystemExit) as e:   # noqa: BLE001 (git() exits on a failed command)
         print(f"next: journal the landing of #{n} (saani auto journal failed: {e})")
     why = ""
