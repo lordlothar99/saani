@@ -366,10 +366,31 @@ def pick(today=None, only=None):
     parallel = parallel_size(c.parallel, os.cpu_count(), free_ram_gb(), len(own))
     got = {"slots": free_slots(parallel, len(own)), "parallel": parallel, "running": own, "owner_running": owner,
            "parked": sorted(parked), "eligible": eligible, "skipped": skipped}
-    warning = parallel_warning(parallel)
+    stale = stale_checkout_warning()
+    if stale:
+        journal_pick(stale, kind="stale")
+    warning = "; ".join(w for w in (parallel_warning(parallel), stale) if w)
     if warning:
         got["warning"] = warning
     return got
+
+
+def stale_note(head, landed, branch, integration):
+    """The warning for a main checkout on the integration branch that is not at origin/<integration> (behind it: a landing it did not
+    take), or None. A checkout on another branch is the owner's choice: no warning. Pure."""
+    if branch != integration or not head or not landed or head == landed:
+        return None
+    return (f"warning: the main checkout is at {head[:8]}, origin/{integration} at {landed[:8]}: the code run from it is not the landed code "
+            f"(saani land fast-forwards it when it is clean; else git -C <main checkout> merge --ff-only origin/{integration})")
+
+
+def stale_checkout_warning():
+    """`stale_note` for the project's main checkout, from one `git rev-parse` (no fetch of its own: `pick` fetched already); None when
+    git cannot say (#138)."""
+    c = cfg()
+    r = core.git("rev-parse", "HEAD", f"origin/{c.integration}", "--abbrev-ref", "HEAD", cwd=c.root, check=False)
+    lines = r.stdout.split() if r.returncode == 0 else []
+    return stale_note(*lines, c.integration) if len(lines) == 3 else None
 
 
 WAIT_EVERY_MINUTES = 3    # `pick --wait` looks again this often (GitHub and git are read each time, no model)
@@ -590,14 +611,15 @@ def journal(issue, kind, now=None, note=None):
         pass
 
 
-def journal_pick(note):
-    """A `pick` journal line with the reason a pick gave nothing to start; not again while it is the same as the last such line."""
+def journal_pick(note, kind="pick"):
+    """A `pick` journal line with the reason a pick gave nothing to start (or a `stale` line: the main checkout is not at the landed
+    code); not again while it is the same as the last line of its kind."""
     try:
         rec = read_record()
         if rec:
-            last = [r for r in read_journal(rec["id"]) if r["kind"] == "pick"]
+            last = [r for r in read_journal(rec["id"]) if r["kind"] == kind]
             if not last or last[-1].get("note") != note:
-                journal(None, "pick", note=note)
+                journal(None, kind, note=note)
     except (Exception, SystemExit):
         pass
 
@@ -933,6 +955,10 @@ def cmd_status(args):
         print(gone)
     if not args.check:
         return 0
+    stale = stale_checkout_warning()
+    if stale:
+        print(stale)
+        journal_pick(stale, kind="stale")
     hit = reached(rec)
     for k, value, limit in hit:
         shown = f"{value:.1f}" if k == "hours" else str(value)

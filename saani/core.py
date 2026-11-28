@@ -38,7 +38,9 @@ Landing, step by step:
 6. `git push origin HEAD:<integration>`, never forced: on a refusal it merges again and retries, the landing tests again only when the
    new commits touch the branch's files, at most `push_attempts` times;
 7. the lock is released, the landing is recorded (build/saani-landings.jsonl of the main checkout), the worktree and its local branch
-   are removed (--keep leaves them).
+   are removed (--keep leaves them);
+8. the main checkout is fast-forwarded to the landed commit (`git merge --ff-only`) when it is on the integration branch, holds no change,
+   no file in the way and no commit of its own; otherwise it is left, with one line saying why.
 """
 import argparse
 import datetime
@@ -611,7 +613,7 @@ def cmd_land(args):
     if args.dry_run:
         print(f"would land {branch} ({len(changed)} files) into {c.integration}: lock, merge {base}, "
               f"rebuild {', '.join(c.generated) or 'nothing'}, landing tests, push HEAD:{c.integration}, "
-              f"{'keep' if args.keep else 'remove'} the worktree")
+              f"{'keep' if args.keep else 'remove'} the worktree, fast-forward the main checkout when it is clean on {c.integration}")
         dry = comments.Direct(True)
         status.advance(m.group(2), "review", dry)
         mark = None if getattr(args, "no_comment", False) else comments.machine_line("on-dev", None, "land", m.group(2), dry)
@@ -668,6 +670,11 @@ def cmd_land(args):
     # Every step after the push runs before the worktree goes (its own saani files are deleted with it), and each one on its own:
     # a failure prints the step it left undone, never skips the others.
     restore_generated(cwd)                 # the landing tests may rewrite them with other line endings
+    home = target = None
+    try:                                   # read now: the worktree may be gone when the main checkout is fast-forwarded, last
+        home, target = main_checkout(cwd), git("rev-parse", "HEAD", cwd=cwd)
+    except (Exception, SystemExit) as e:   # noqa: BLE001
+        print(f"the main checkout is not fast-forwarded: it could not be found ({e})")
     n = m.group(2)
     try:
         auto.journal(n, "landed")
@@ -693,7 +700,56 @@ def cmd_land(args):
             remove_landed_worktree(cwd, branch)
         except (Exception, SystemExit) as e:   # noqa: BLE001
             print(f"next: remove the worktree: git worktree remove {cwd}; git branch -D {branch} ({e})")
+    # Last, so the rest of this landing never runs a mix of the old and the new code when Saani lands on itself (#138).
+    if home and target:
+        try:
+            fast_forward_main(home, target)
+        except (Exception, SystemExit) as e:   # noqa: BLE001
+            print(f"the main checkout is not fast-forwarded ({e}): git -C {home} merge --ff-only origin/{c.integration}")
     return 0
+
+
+def fast_forward_refusal(branch, integration, changes, in_the_way, own):
+    """Why the main checkout is left as it is after a landing, or None when it may be fast-forwarded: it is on the integration branch,
+    holds no change (staged or not), no untracked or ignored file where the landed commits put one, and no commit of its own. Pure."""
+    if branch != integration:
+        return f"it is on {'a detached HEAD' if branch in ('', 'HEAD') else branch}, not {integration}"
+    if changes:
+        return f"it has local changes ({len(changes)} file(s), e.g. {changes[0]})"
+    if in_the_way:
+        return f"an untracked file is in the way ({in_the_way[0]})"
+    if own:
+        return f"it has {own} commit(s) of its own, not on {integration}"
+    return None
+
+
+def fast_forward_main(home, target):
+    """After a landing: the main checkout `home` fast-forwarded to `target` (the commit just pushed into the integration branch), so the
+    code run from it (Saani's own, when Saani lands on itself) is the landed code (#138). Only `git merge --ff-only`, never a reset, a
+    rebase, a merge commit or a force; a checkout that holds the owner's work is left, with one line saying why. Returns True when moved."""
+    c = cfg()
+    if git("rev-parse", "HEAD", cwd=home) == target:
+        return False
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=home)
+    changes, in_the_way, own = [], [], 0
+    if branch == c.integration:
+        changes = [line[3:] for line in git("status", "--porcelain", "--untracked-files=no", cwd=home, check=False).stdout.splitlines()
+                   if line.strip()]
+        if not changes:
+            added = [p for p in git("diff", "--name-only", "-z", "--diff-filter=A", "HEAD", target, cwd=home).split("\0") if p]
+            in_the_way = [p for p in added if os.path.lexists(pathlib.Path(home, p))]
+            own = int(git("rev-list", "--count", f"{target}..HEAD", cwd=home) or 0)
+    why = fast_forward_refusal(branch, c.integration, changes, in_the_way, own)
+    if why:
+        print(f"the main checkout {home} is left as it is ({why}): it runs the code it holds until it is updated, "
+              f"e.g. git -C {home} merge --ff-only origin/{c.integration}")
+        return False
+    moved = git("merge", "--ff-only", "-q", target, cwd=home, check=False)
+    if moved.returncode != 0:
+        print(f"the main checkout {home} is left as it is (git merge --ff-only refused: {(moved.stderr or moved.stdout).strip()[-300:]})")
+        return False
+    print(f"the main checkout {home} is fast-forwarded to {target[:8]} ({c.integration}): it runs the landed code")
+    return True
 
 
 def force_remove_folder(path, tries=6, pause=1.0):

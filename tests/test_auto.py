@@ -305,6 +305,39 @@ def test_pick_says_the_slots_the_running_issues_and_the_rest(monkeypatch):
     assert got["skipped"] == [{"number": 3, "reason": "already on dev"}, {"number": 5, "reason": "already in a worktree"}]
 
 
+def test_pick_warns_when_the_main_checkout_is_not_at_the_landed_code(monkeypatch, capsys):
+    """#138: one `git rev-parse` (HEAD, origin/<integration>, the branch); a main checkout on dev behind origin/dev is a warning."""
+    fake_world(monkeypatch, [issue(1)])
+    calls = []
+
+    def fake_git(*a, cwd=None, check=True):
+        calls.append(a)
+        out = "a" * 40 + "\n" + "b" * 40 + "\ndev\n" if a[0] == "rev-parse" else ""
+        return subprocess.CompletedProcess(a, 0, stdout=out, stderr="")
+    monkeypatch.setattr(core, "git", fake_git)
+    got = auto.pick("2026-11-22")
+    assert "the main checkout is at aaaaaaaa, origin/dev at bbbbbbbb" in got["warning"]
+    assert [a for a in calls if a[0] == "rev-parse"] == [("rev-parse", "HEAD", "origin/dev", "--abbrev-ref", "HEAD")]
+    assert not [a for a in calls if a[0] == "fetch"]
+    args = type("A", (), {"wait": None, "only": None, "limit": None, "json": True})()
+    assert auto.cmd_pick(args) == 0
+    assert "origin/dev at bbbbbbbb" in json.loads(capsys.readouterr().out)["warning"]
+
+
+def test_the_stale_warning_is_only_for_a_main_checkout_on_the_integration_branch_that_is_not_at_it():
+    a, b = "a" * 40, "b" * 40
+    assert auto.stale_note(a, b, "dev", "dev").startswith("warning: the main checkout is at aaaaaaaa, origin/dev at bbbbbbbb")
+    assert auto.stale_note(a, a, "dev", "dev") is None                 # at the landed code
+    assert auto.stale_note(a, b, "feat/9-x", "dev") is None            # another branch: the owner's choice
+    assert auto.stale_note(a, b, "HEAD", "dev") is None                # detached
+    assert auto.stale_note("", b, "dev", "dev") is None
+
+
+def test_a_rev_parse_that_fails_gives_no_stale_warning(monkeypatch):
+    monkeypatch.setattr(core, "git", lambda *a, cwd=None, check=True: subprocess.CompletedProcess(a, 128, stdout="", stderr="bad"))
+    assert auto.stale_checkout_warning() is None
+
+
 def test_pick_shows_the_latest_decision_of_each_eligible_issue(monkeypatch, capsys):
     from saani import comments
     older = comments.render("progress", {"Decision": "use A"})
