@@ -190,7 +190,7 @@ account: the free minutes are one pool).
 - On the PC, `saani ci pr` tests the pull request's head in a temporary worktree (`[tests] check`, then `[tests] full` through the test
   queue), removed after. Either way the result is the commit status `[ci] status_context` on the pull request's head.
 - After a merge into production, `saani ci merged <PR>` checks that the relabel workflow ran; if not, it runs `[ci] relabel` here, or, with
-  no such command, swaps `in-dev` for `in-main` itself with `gh` on the issues the pull request names (`#n` in its title, body and commits;
+  no such command, swaps `in-dev` for `in-main` itself with `gh` on the issues the pull request names (the `#n` after `refs`, `Closes`, `Fixes` or `Resolves` in its title, body and commits, as in `refs #12, #13`; a `#n` in free text, such as the release notes, names nothing;
   a pull request that is not merged is refused). The issues the pull request lists with `Closes #n` (what `saani release pr` writes for an
   issue whose Auto row is yes) were closed by GitHub at the merge: Saani closes none by hand, and prints which closed and which (`refs`)
   stay open for the owner. A closed issue gets `in-main` only when the project has a `[deploy] command` (it waits for the deploy as To
