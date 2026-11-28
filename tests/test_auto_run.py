@@ -1425,6 +1425,31 @@ def test_a_run_that_started_issues_does_not_report_an_old_pick_note(world):
     assert auto.idle_reason(rows[:1]) == "no slot: a" and auto.idle_reason([]) is None
 
 
+def test_the_report_lists_the_todo_issues_the_last_pick_did_not_take(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    fake_world(monkeypatch)
+    auto.journal_pick("nothing eligible (2 issues skipped) - not taken: #150 overlaps #129 (saani/auto.py); +4 more")
+    auto.cmd_report(args())
+    text = (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
+    assert "## Eligible or in Todo, not taken\n- #150 overlaps #129 (saani/auto.py)\n- +4 more\n" in text
+    assert "| Stopped by | nothing eligible (2 issues skipped) |" in text
+
+
+def test_the_report_says_none_when_the_last_pick_left_nothing(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    fake_world(monkeypatch)
+    auto.cmd_report(args())
+    assert "## Eligible or in Todo, not taken\n- none\n" in (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
+
+
+def test_a_run_whose_last_pick_found_an_issue_did_not_finish_the_list():
+    rows = [{"time": "t", "issue": 3, "kind": "started"}, {"time": "t", "issue": 3, "kind": "landed"},
+            {"time": "t", "kind": "pick", "note": "eligible - not taken: #150 eligible; #132 eligible"}]
+    assert auto.idle_reason(rows) == "ended with issues still eligible: #132, #150" or auto.idle_reason(rows) == "ended with issues still eligible: #150, #132"
+    taken = rows + [{"time": "t", "issue": 150, "kind": "started"}, {"time": "t", "issue": 132, "kind": "started"}]
+    assert auto.idle_reason(taken) is None
+
+
 def test_a_reason_given_to_the_report_is_in_it_and_in_the_journal(world, monkeypatch):
     record(world, started=auto.utc_now())
     fake_world(monkeypatch)

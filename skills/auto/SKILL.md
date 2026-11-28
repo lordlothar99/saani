@@ -137,8 +137,12 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    - An issue that is blocked or needs the owner: `saani comment <n> blocked` or `question` with the context and a recommendation, and
      move on. A partly blocked issue: the repo's part, comment the rest. Never change an issue's milestone.
    - **As soon as one issue lands, pick again.** `saani auto pick --json` is run again whenever a slot frees, never from a list made at the
-     start, so an issue created, relabelled or answered during the run is seen. The loop ends when nothing is running and nothing is eligible
+     start, so an issue created, relabelled or answered during the run is seen. Parking an issue (`saani comment <n> blocked` or `question`)
+     frees its slot too: a pick follows it. The loop ends when nothing is running and nothing is eligible
      (with `--keep-on`, it waits instead: see "Keep-on mode").
+   - **One last pick before the end.** When nothing is running and the last pick found nothing, run `saani auto status --check`, then
+     `saani auto pick --json` once more, right before "Review and clean" and the report: anything eligible goes back into the loop. The pick
+     journals, on its `pick` line, each skipped issue in Todo with its reason (the first 20, then "+n more"); the report lists them.
    - **Before each pick, and whenever a slot frees: `saani auto status --check`** (and after each landing, which frees a slot). Exit 0: go
      on. Exit 3: a stop rule is reached (40 refusals in total, 10 refusals for the same reason in a row, 10 hours, or the run record is
      missing; the output says which). A stopped run ends the normal way: start no new issue; let the running ones finish, or park them
@@ -161,7 +165,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    file it writes. (If the session ends without one, the watcher writes it.) `saani auto report --pr <N> --post` writes `build/saani-auto-<id>.md` in the main checkout and comments it on the
    pull request; when the branch was not ahead there is no pull request: `saani auto report` alone writes the file, and you say so in the chat. The report's "Release pull request" section says why there is one even though the run landed nothing ("the integration branch was ahead: N commits").
    It holds the start, end, duration, why the run stopped (a limit, or "finished the list"), the id and the folder's name, the issues landed, the issues left with a question or blocked, the
-   refusals by reason, the cost, the timeline and the next step. Add to the chat (headless: your last message, which the owner's
+   refusals by reason, the section "Eligible or in Todo, not taken" (each Todo issue the last pick skipped, with its reason), the cost, the timeline and the next step. Add to the chat (headless: your last message, which the owner's
    terminal prints) what only you know: a table of what is pending (issue |
    question with context | options with pros and cons), and which issues waited for overlapping files (best effort: only the paths an issue names between backticks are compared, so an issue that names none never waits). Then stop: the run is over. A `here` run: end it yourself with `saani auto off --run <id>` after the report (this session is not guarded). An away run's headless session: the guard confines it and refuses `saani auto off`, and the watcher switches the run off when this session ends. In keep-on mode, if an issue landed after the pull request was opened (a fix of the `saani ci pr` rounds, or an issue taken during the wait), it joined that pull request (it runs from the integration branch): say so in the chat and in the report. The report ends
    with `/saani:merge <N>` (or `/saani:merge <N> --deploy`) for the owner, saying that it merges the pull request, relabels the issues and removes this run's folder and

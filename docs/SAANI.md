@@ -563,7 +563,9 @@ own issue during a run leave the journal and its timeline as they were. The owne
 parallel` less the run's own running issues. The sizing reads the machine's free memory, which already shows the owner's work, so the
 machine is not overloaded. `pick` still lists the owner's worktrees (`owner_running`, "the owner's worktrees #12, #15 are in flight"),
 keeps their changed files out of other issues, and says "no slot: ..." or "nothing eligible" (`note`, also journaled as a `pick` line when
-a run is on, once per change). **A parked issue takes no slot** (#110): an issue the run blocked (its latest `started`, `blocked` or
+a run is on, once per change; the line also names each skipped issue in Todo with its reason, `#150 overlaps #129 (saani/auto.py)`, the first 20
+and then "+n more", and a pick that finds issues is journaled too, naming them). A run picks once more, after `saani auto status --check`, right before it
+ends, and after parking an issue. **A parked issue takes no slot** (#110): an issue the run blocked (its latest `started`, `blocked` or
 `landed` journal line is `blocked`, written by `saani comment <n> blocked`) keeps its worktree but is not counted against the slots, and
 is listed in `pick`'s `parked` (and by `saani status`, "parked: blocked, takes no slot"). Only the `blocked` kind parks an issue; a
 `question` comment does not. The run never re-picks a parked issue by itself, and `--only <n>` on it is skipped too: only `saani start
@@ -658,10 +660,11 @@ when `saani start` runs from the run's folder; an issue the run did not start, t
 
 **The report.** `saani auto report` builds the Markdown from the record, git, gh, the guard's log and the journal: start, end, duration, why
 the run stopped ("Stopped by": the limit reached, or for a run that started nothing the last pick's reason, "no slot: ..." or "nothing
-eligible ...", else "finished the list"; `--reason TEXT` adds one), id and the folder's name only (a report posted on a pull request
+eligible ...", else "finished the list"; a run whose last pick found issues it did not start says "ended with issues still eligible: ...";
+`--reason TEXT` adds one), id and the folder's name only (a report posted on a pull request
 holds no path of the owner's machine; the watcher of an away run writes the report itself, from git and the journal, when the session ended without one, and prints its path in the log); the issues landed (the `refs #n` of the integration commits since the start, with their titles); the
 issues left with a question or blocked (open issues whose latest status comment, written since the start, is the question or blocked kind,
-or whose latest journal line is; an issue that landed is never left); a "Release pull request" section (why there is one, "the integration branch was ahead: N commits" when the run landed nothing, or that the branch was not ahead; the no-bump note; the watcher's fallback report has it too; when it cannot be read, the section says so and why); the refusals by reason; the cost for the window (`saani/cost.py`:
+or whose latest journal line is; an issue that landed is never left); a "Release pull request" section (why there is one, "the integration branch was ahead: N commits" when the run landed nothing, or that the branch was not ahead; the no-bump note; the watcher's fallback report has it too; when it cannot be read, the section says so and why); a section "Eligible or in Todo, not taken" (each Todo issue the last `pick` line skipped, with its reason; none when the last pick left nothing); the refusals by reason; the cost for the window (`saani/cost.py`:
 tokens and the estimate per issue, role and model; the window counts whole days from the start's date); the timeline; and the next step:
 `/saani:merge N` or `/saani:merge N --deploy`. With `--post` it is also a comment on the pull request. The skill adds what only Claude Code
 knows (the options for each pending issue).

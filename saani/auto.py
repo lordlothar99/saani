@@ -180,7 +180,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
         elif i.get("type") not in types:
             reason = "no Type"
         if reason:
-            skipped.append({"number": n, "reason": reason})
+            skipped.append({"number": n, "reason": reason, **({"todo": True} if step == "todo" else {})})
             continue
         if fit is None:
             flags.append("no At a glance")
@@ -196,7 +196,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
                 hit = (m, found[0])
                 break
         if hit:
-            skipped.append({"number": n, "reason": f"overlaps #{hit[0]} ({hit[1]})"})
+            skipped.append({"number": n, "reason": f"overlaps #{hit[0]} ({hit[1]})", **({"todo": True} if step == "todo" else {})})
             continue
         named[n] = paths
         eligible.append({"number": n, "title": i.get("title", ""), "milestone": i.get("milestone"), "type": i.get("type"), "flags": flags,
@@ -324,15 +324,68 @@ def run_parked_issues():
     return {n for n, kind in last.items() if kind == "blocked"}
 
 
+NOT_TAKEN_MARK = " - not taken: "      # in a `pick` line: the head, this mark, then the issues not taken, "; " apart (#153)
+NOT_TAKEN_CAP = 20                      # the first 20 are named, then "+n more"
+
+
+def not_taken_items(got):
+    """[(number, reason)] of what this pick left in Todo: each skipped issue in the Todo status with its reason, and, when no slot is
+    free, each eligible issue (it waits for a slot). Pure."""
+    items = [(s["number"], s["reason"]) for s in got.get("skipped", []) if s.get("todo")]
+    if got["slots"] <= 0:
+        items += [(e["number"], "eligible, waits for a free slot") for e in got.get("eligible", [])]
+    return sorted(items)
+
+
+def not_taken_text(items):
+    """The tail of a `pick` line for `items`: '#150 overlaps #129 (saani/auto.py); ...; +n more' (the first NOT_TAKEN_CAP), '' for none."""
+    if not items:
+        return ""
+    shown = [f"#{n} {why}".replace("\n", " ") for n, why in items[:NOT_TAKEN_CAP]]
+    if len(items) > NOT_TAKEN_CAP:
+        shown.append(f"+{len(items) - NOT_TAKEN_CAP} more")
+    return NOT_TAKEN_MARK + "; ".join(shown)
+
+
+def eligible_note(got):
+    """The `pick` line of a pick that has issues to start: they are named, so a run that ends with them can say so (#153), else None."""
+    if not got.get("eligible") or got["slots"] <= 0:
+        return None
+    return "eligible" + NOT_TAKEN_MARK + "; ".join(f"#{e['number']} eligible" for e in got["eligible"])
+
+
 def pick_note(got):
-    """One sentence for why a pick gives nothing to start (no slot, or nothing eligible), else None."""
+    """One sentence for why a pick gives nothing to start (no slot, or nothing eligible), else None. It names the issues in Todo
+    that were not taken, each with its reason (the first 20)."""
     if got.get("eligible") and got["slots"] > 0:
         return None
+    tail = not_taken_text(not_taken_items(got))
     if got["slots"] <= 0:
         mine = ", ".join(f"#{n}" for n in got["running"])
-        return f"no slot: this run's issues {mine} are in flight ({got['parallel']} allowed)"
+        return f"no slot: this run's issues {mine} are in flight ({got['parallel']} allowed)" + tail
     n = len(got["skipped"])
-    return f"nothing eligible ({n} {'issue' if n == 1 else 'issues'} skipped)"
+    return f"nothing eligible ({n} {'issue' if n == 1 else 'issues'} skipped)" + tail
+
+
+def not_taken_of(journal_rows):
+    """[(number or None, text)] the last `pick` line names as not taken, without the issues the run started after that line (they were
+    taken); [] when there is no such line. The report's section "Eligible or in Todo, not taken"."""
+    picks = [i for i, r in enumerate(journal_rows) if r.get("kind") == "pick" and r.get("note")]
+    if not picks:
+        return []
+    last = picks[-1]
+    note = journal_rows[last]["note"]
+    if NOT_TAKEN_MARK not in note:
+        return []
+    later = {int(r["issue"]) for r in journal_rows[last + 1:] if r.get("kind") == "started" and r.get("issue") is not None}
+    out = []
+    for item in note.split(NOT_TAKEN_MARK, 1)[1].split("; "):
+        m = re.match(r"#(\d+) (.*)$", item)
+        if not m:
+            out.append((None, item))
+        elif int(m.group(1)) not in later:
+            out.append((int(m.group(1)), m.group(2)))
+    return out
 
 
 def pick(today=None, only=None):
@@ -458,6 +511,8 @@ def cmd_pick(args):
     if note:
         got["note"] = note
         journal_pick(note)                    # inside a run only: the report says why a run that did nothing stopped
+    elif not got.get("stop") and eligible_note(got):
+        journal_pick(eligible_note(got))      # a pick that finds issues is the last pick too: a run that ends with them says so (#153)
     if args.limit is not None:
         got["eligible"] = got["eligible"][:max(0, args.limit)]
     if args.json:
@@ -1201,11 +1256,15 @@ def cost_text(rec, now):
 
 def idle_reason(journal_rows):
     """Why a run that did nothing stopped, from its journal: the last `pick` line's note (no slot, nothing eligible), when the run
-    started no issue at all; else None."""
+    started no issue at all; else None. A run whose last pick found issues it did not then start did not finish the list: it says so (#153)."""
+    notes = [r for r in journal_rows if r.get("kind") == "pick" and r.get("note")]
+    if notes and notes[-1]["note"].startswith("eligible" + NOT_TAKEN_MARK):
+        left = [n for n, _ in not_taken_of(journal_rows) if n is not None]
+        if left:
+            return "ended with issues still eligible: " + ", ".join(f"#{n}" for n in left)
     if any(r.get("kind") == "started" for r in journal_rows):
         return None
-    notes = [r.get("note") for r in journal_rows if r.get("kind") == "pick" and r.get("note")]
-    return notes[-1] if notes else None
+    return notes[-1]["note"].split(NOT_TAKEN_MARK, 1)[0] if notes else None
 
 
 def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None, stopped=None, reason=None, end=None):
@@ -1220,7 +1279,8 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
     if reason:
         why = f"{why}; {reason}" if why else str(reason)
     elif not why:
-        why = (idle_reason(journal_rows) if not landed else None) or "finished the list"
+        idle = idle_reason(journal_rows)
+        why = (idle if idle and (not landed or idle.startswith("ended with")) else None) or "finished the list"
     why = esc(why)
     out = [f"# Auto run {rec['id']}", "", "| | |", "|---|---|", f"| Start | {rec['started']} |", f"| End | {stamp(now)} |",
            f"| Duration | {duration((now - started).total_seconds())} |", f"| Stopped by | {why} |", f"| Id | {rec['id']} |",
@@ -1238,6 +1298,8 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
         out += ["| Issue | Kind | Title |", "|---|---|---|"] + [f"| #{n} | {k} | {esc(t)} |" for n, (k, t) in sorted(left.items())]
     else:
         out.append("- none")
+    out += ["", "## Eligible or in Todo, not taken"]
+    out += [f"- #{n} {esc(t)}" if n is not None else f"- {esc(t)}" for n, t in not_taken_of(journal_rows)] or ["- none"]
     fixed = [r for r in journal_rows if r.get("kind") == "fix" and r.get("issue") is not None]
     if fixed:
         out += ["", f"## Profiles fixed or asked at the start ({len(fixed)})"]
