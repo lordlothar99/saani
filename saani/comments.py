@@ -251,6 +251,9 @@ def cmd_comment(args):
     if args.kind == "review":
         fields = review_fields(fields, args.issue, worktree)
     post(args.issue, args.kind, fields, args.text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
+    if args.kind == "review":
+        from . import review
+        print(review.model_line(review.worktree_of(args.issue, worktree), issue_state(args.issue)[0]))
     return 0
 
 

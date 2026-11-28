@@ -111,6 +111,37 @@ def test_the_toml_setting_is_read_and_checked():
         config.from_toml({"project": {"repo": "acme/webshop"}, "review": {"always_whole": "src"}}, ".")
 
 
+def test_a_routine_diff_is_reviewed_by_sonnet(branch, monkeypatch):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    assert review.model(branch, {"bug"}) == ("sonnet", None)
+    assert review.model_line(branch, set()) == "reviewer model: sonnet"
+
+
+def test_a_diff_touching_an_always_whole_path_is_reviewed_by_opus(branch, git, cfg, monkeypatch):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    commit(branch, git, "saani/guard.py", "g = 1\n")
+    assert review.model(branch, set()) == ("opus", "saani/guard.py")
+    assert review.model_line(branch, set()) == "reviewer model: opus (saani/guard.py)"
+    cfg.review_whole = ("src/auth/*",)                                  # the project's own list replaces the default
+    assert review.model(branch, set()) == ("sonnet", None)
+    commit(branch, git, "src/auth/login.py")
+    assert review.model(branch, set()) == ("opus", "src/auth/login.py")
+
+
+def test_the_label_security_is_reviewed_by_opus(branch, monkeypatch):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    assert review.model(branch, {"security"}) == ("opus", "label security")
+    assert review.model(None, {"security"}) == ("opus", "label security")
+
+
+def test_the_review_comment_prints_the_model(branch, monkeypatch, capsys):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    monkeypatch.setattr(comments, "post", lambda *a, **k: True)
+    monkeypatch.setattr(comments, "issue_state", lambda n, io=None: ({"security"}, []))
+    comments.cmd_comment(SimpleNamespace(issue=5, kind="review", field=[], text="", worktree=None, dry_run=True))
+    assert "reviewer model: opus (label security)" in capsys.readouterr().out
+
+
 def test_a_worktree_is_for_the_review_kind_only():
     args = SimpleNamespace(issue=5, kind="progress", field=[], text="", worktree="x", dry_run=True)
     with pytest.raises(SystemExit, match="review kind only"):
