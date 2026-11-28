@@ -1202,6 +1202,10 @@ def cmd_status(args):
         from . import auto
         lines = activity.tasks(held, busy, waiting, auto.read_record(), wts, outside, job_since=lambda j: activity.job_since(j, folder))
         print("\n".join(activity.render(lines, wts, outside_unknown=procs is None, parked=auto.run_parked_issues())))
+        from . import doctor
+        incorrect = doctor.status_line()                   # how many issues have an incorrect profile, and the command to see them
+        if incorrect:
+            print(incorrect)
         return 0
     print("statistics:")
     log = main_checkout() / "build" / LANDINGS

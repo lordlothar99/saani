@@ -659,14 +659,13 @@ def test_the_map_reads_the_closed_milestones_of_the_state():
     assert "DATA.closed_milestones" in page
 
 
-def test_the_hygiene_strip_lists_only_what_needs_tidying():
+def test_the_hygiene_strip_keeps_only_the_missing_milestone():
+    """The profile's contradictions (closed and still in-dev, commits on dev and no in-dev) are `problems` now (saani/doctor.py)."""
     lab = {"in_dev": "in-dev", "in_main": "in-main", "idea": "idea"}
     open_ = [{"number": 1, "labels": [], "milestone": None}, {"number": 2, "labels": ["idea"], "milestone": None},
              {"number": 3, "labels": [], "milestone": "v1"}, {"number": 4, "labels": ["in-dev"], "milestone": "v1"}]
-    closed = [{"number": 7, "labels": ["in-main"]}, {"number": 8, "labels": []}]
-    assert fp.hygiene(open_, closed, {3, 4}, lab) == [{"kind": "closed_labelled", "issues": [7]}, {"kind": "no_milestone", "issues": [1]},
-                                                       {"kind": "landed_unlabelled", "issues": [3]}]
-    assert fp.hygiene([], [], set(), lab) == []
+    assert fp.hygiene(open_, lab) == [{"kind": "no_milestone", "issues": [1]}]
+    assert fp.hygiene([], lab) == []
 
 
 def test_an_issues_context_criteria_and_history_are_read_from_its_markdown():

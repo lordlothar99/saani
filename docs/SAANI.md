@@ -101,6 +101,7 @@ flowchart TB
 | `saani guard` | The plugin's Claude Code hook before every tool call and after every Bash call (below, The guard): JSON on stdin, a decision on stdout during an auto run, nothing otherwise. |
 | `saani ci status\|sync\|pr\|merged\|place` | Hybrid CI (below). `ci pr` also posts `In PR` on the issues the pull request names, `ci merged` posts `On main` on those it relabels. |
 | `saani kpis [--since D] [--until D] [--baseline] [--json]` | The numbers over a window (below). |
+| `saani doctor [--json]` | The issues whose profile is incorrect, read-only (below, Issues with an incorrect profile). Exit code 1 when one is found, 0 when every profile is clean. `saani status` also says how many there are. |
 | `saani release pr [--dry-run]` | The one integration -> production pull request, opened or updated: the notes of its issues, `Closes #n` (Auto yes) or `refs #n` lines, the shared milestone (removed when they do not share one); refused unless `[release] version_file` is higher than production's (below, Releases). |
 | `saani release create <version> [--target SHA] [--from-pr N \| --milestone TITLE \| --notes-file FILE]` | The GitHub release `v<version>` by hand (also for past versions; exactly one source of notes). Created on `--target` (default: the head of the production branch, resolved to its SHA and printed) with the notes of the pull request's or milestone's issues, or the file (an empty `--notes-file` or `--milestone` is refused). A release that already exists only has its notes edited. A tag that exists without a release is never moved: the release is made on the tag's commit (an annotated tag is peeled), and a `--target` at another commit is refused. A release is "latest" only when it is on the production head (else `--latest=false`). Prints what it did (below, Releases). |
 | `saani release notes <milestone> \| --pr N [--short] [--post]` | The release notes, written from the GitHub issues (the CHANGELOG is frozen). Under each issue's line, the subject of each non-merge commit that references it (`refs #n`, as `saani kpis` reads them), oldest first, never a merge commit, trailers never shown, repeats and the subject that repeats the title left out. The range: with `--pr`, the pull request's commits; with a milestone, `git log --no-merges` over `origin/<production>` and `origin/<integration>` (fetch first). Only when git finds nothing (a squash-merged repository), the commits named by the issue's `On dev` comments, merges left out. `--short`: the issue lines only. The milestone's issues that are closed or labelled `[labels] in_main`, or with `--pr N` the issues the pull request names with `refs #n` in its body and commits; as Markdown grouped by the issue Type (REST `type.name`, in the order of `[issues] types`, untyped ones under "Other"), one line each: `#n Title: first sentence under the issue's ## Result` (the issue templates' heading; also `## Results` or `## Result:`, any case; the title alone when there is no Result, or it starts with a table or a code fence; a subheading under it is passed over; `e.g.`, `i.e.`, `etc.` and `vs.` do not end the sentence). With `--pr`, a `refs #n` that is a pull request or cannot be read is skipped with a warning. A `gh` failure stops with gh's message, never an empty list. Nothing is written without `--post`: with `--pr`, the pull request body's `## Release notes` section is set (replaced or appended, `gh pr edit`); with a milestone, the notes of the GitHub release tagged with the milestone's title are replaced (`gh release edit`); no such release is refused (creating one would tag a commit). |
@@ -222,7 +223,7 @@ a signal does not matter, and a conditional cell gives both cases:
 Where each signal is read from: the issue's state and close reason; the worktrees, worker branches, test queue and Claude Code sessions
 of this PC; the issue's title and milestone (and the other issues of that milestone, for the live checks); the labels; GitHub's issue
 status and its category (not read on a repo without statuses, or with `[status] enabled = "off"`); git: the commits `refs #n` on the
-integration branch that production does not have yet (the same `git log` as the hygiene strip, after a quiet `git fetch` of both branches
+integration branch that production does not have yet (the same `git log` as `saani doctor`, after a quiet `git fetch` of both branches
 with the strips, at most every 2 minutes, so a merge done elsewhere is seen; offline, the local refs are read: the board reads only "on
 the integration branch, not yet on production", never "none" or "on production"); the open integration -> production pull request; `[deploy] paths`
 and `[deploy] command`; the milestone. Saani's log is not read yet: it comes with the structured log (#128).
@@ -251,6 +252,24 @@ to decide, as before, puts `trust = ["labels"]`. An order can also be set for on
 its own order, and of the places that win under their own order, the first in the list above is the issue's place. An unknown signal or
 place is refused, naming the allowed ones.
 
+### Issues with an incorrect profile
+`saani doctor` (read-only, `--json` for scripts) lists every issue whose profile is incorrect: the issue, its probable place (the
+resolver's) and each contradiction in plain words. It reads the issues once, like the board (`gh`; a refused call stops it, it never
+says "all clean" because it could not look). Exit code 0 when every profile is clean, 1 when one is not. Each contradiction is one of:
+- closed, yet labelled `in-dev` (or `in-main`, when nothing is left to deploy: no `[deploy] command`, or closed as not planned);
+- `in-dev` and `in-main` together;
+- a Done or Not planned or Duplicate status on an open issue (not on one at Launch Pad or The Archive, where Done is expected);
+- an In progress or In review status with no worktree, no branch and no commit (nobody on it, no label, not waiting for you);
+- commits `refs #n` on the integration branch and no `in-dev` label;
+- an `idea` that carries `in-dev` or `in-main` (listed with no place: it is off the map);
+- any other signal the issue's place does not accept (the resolver's contradiction, said as the signal and what the place expects).
+
+The map and the kanban draw each such issue at its probable place with a warning badge (a triangle on the map's block, an
+"incorrect profile" badge on the kanban's card); the map's popup and the kanban's card list the contradictions. The map's strip names the
+issues and `saani doctor`; it replaces the hygiene strip's `closed_labelled` and `landed_unlabelled` (the strip keeps `no_milestone`).
+`saani status` ends with "N issues have an incorrect profile: saani doctor" when there is one (nothing when GitHub cannot be read or
+every profile is clean). The state's `problems[]` and each card's `problems` are in docs/map-data-contract.md.
+
 ## The map and the kanban page
 `saani ui` (aliases `saani map`, `saani board`) serves `http://127.0.0.1:<port>/` on this PC only (any other Host is refused), refreshed
 every 5 s, read-only.
@@ -271,8 +290,8 @@ every 5 s, read-only.
   issue is never released. A card is in the column of its place on the map: the place the one resolver gives it (see "Where an issue is"
   above; the "?" tooltips and the Places and their rules popup of the map say what puts an issue in each place), and the Citadel leaves out
   the done issues of closed milestones, as on the map. An issue the merge closed (`Closes #n`) that still carries `in-main` is not deployed yet:
-  it sits on the Launch Pad until `saani deploy` removes the label, then in the Citadel, however long ago it was closed. This needs a `[deploy] command`: a project without one never runs a deploy, so a closed issue is never To deploy there, whatever its labels (it is in the Citadel, and the hygiene strip flags its `in-main`), and the closed `in-main` issues are not even fetched. One closed as not
-  planned or as a duplicate stays under Not planned and duplicates, and the hygiene strip flags its `in-main`. **Waiting for you** is also a
+  it sits on the Launch Pad until `saani deploy` removes the label, then in the Citadel, however long ago it was closed. This needs a `[deploy] command`: a project without one never runs a deploy, so a closed issue is never To deploy there, whatever its labels (it is in the Citadel, and `saani doctor` flags its `in-main`), and the closed `in-main` issues are not even fetched. One closed as not
+  planned or as a duplicate stays under Not planned and duplicates, and `saani doctor` flags its `in-main`. **Waiting for you** is also a
   row pinned above the columns: every open issue with `help wanted` or `owner-action`, wherever it is; it also stays in its own column.
   Testing, ready to land and landing are badges on the card, with an agent working; a Backlog or Todo card shows why `saani auto pick` would
   not take it (Auto no or partly, blocked by #n, needs the owner, no Type). Ideas stay off the page, as on the map. The columns do not depend

@@ -1059,6 +1059,7 @@ function blockSVG(c) {
   const ln = (p, q, w, op) => `<line x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" stroke="${dark}" stroke-width="${w}" stroke-opacity="${op}"/>`;
   let out = `<ellipse cx="4" cy="3" rx="26" ry="11" fill="#000" opacity=".18"/>`;
   if (c.need) out += `<ellipse class="ring" cx="0" cy="0" rx="29" ry="14" fill="none" stroke="${C.ember}" stroke-width="2.5"/>`;
+  if (PROBLEMS(c).length) { const [wx, wy] = iso(hx, -hy, h + .1); out += `<g class="warnbadge"><polygon points="${wx - 8},${wy - 2} ${wx + 8},${wy - 2} ${wx},${wy - 16}" fill="${C.amber}" stroke="${dark}" stroke-width="1"/><text x="${wx}" y="${wy - 4}" text-anchor="middle" font-size="9" font-weight="700" fill="${dark}">!</text></g>`; }
   const mid = L(A, Cc, .5), inner = [A, B, Cc, D].map(p => L(mid, p, .8));
   out += `<g class="cube"><polygon points="${P([B0, C0, Cc, B])}" fill="${r}"/><polygon points="${P([D0, C0, Cc, D])}" fill="${l}"/>` +
          [1 / 3, 2 / 3].map(k => ln(L(D0, C0, k), L(D, Cc, k), .8, .3) + ln(L(C0, B0, k), L(Cc, B, k), .8, .3)).join("") +
@@ -1156,7 +1157,9 @@ function render() {
 let WORKERS = {};
 
 // ------------------------------------------------------------------ HUD
-const HYGIENE = {closed_labelled: "Closed, still labelled in-dev (or in-main with nothing to deploy)", no_milestone: "No milestone", landed_unlabelled: "On dev without in-dev"};
+const HYGIENE = {no_milestone: "No milestone"};
+// An issue whose profile is incorrect (saani/doctor.py) sits at its probable place; `problems` says each contradiction in words
+const PROBLEMS = c => (c && c.problems) || [];
 function summary(byZone, ws) {
   const need = DATA.cards.filter(c => c.need).length, prog = (byZone.works || []).length + (byZone.proving || []).length + (byZone.yard || []).length;
   const pr = DATA.pr, ci = pr ? (pr.ci || {}).state || "none" : null;
@@ -1168,6 +1171,7 @@ function summary(byZone, ws) {
   ];
   $("#summary").innerHTML = rows.map(r => `<button class="chip${FILTER.chip === r[0] ? " on" : ""}" type="button" data-chip="${r[0]}"><span class="dot" style="background:${r[1]}"></span><b>${esc(r[2])}</b>${esc(r[3])}</button>`).join("")
     + (DATA.milestones || []).map(m => `<div class="strip"><b>${esc(m.title)}</b> ${m.closed} of ${m.open + m.closed} closed${m.ready ? " · <i>ready to release</i>" : ""}${m.checks ? " · live checks #" + m.checks : ""}</div>`).join("")
+    + ((DATA.problems || []).length ? `<div class="strip warn" title="${esc(DATA.problems.map(p => "#" + p.number + ": " + p.problems.join("; ")).join("\n"))}"><b>Incorrect profile</b> ${DATA.problems.map(p => "#" + p.number).join(", ")} · saani doctor</div>` : "")
     + (DATA.hygiene || []).map(h => `<div class="strip warn" title="Tidy these up"><b>${esc(HYGIENE[h.kind] || h.kind)}</b> ${h.issues.map(n => "#" + n).join(", ")}</div>`).join("");
 }
 const FILTER = {q: "", ms: "", lr: "", chip: ""};
@@ -1380,6 +1384,7 @@ function issuePanel(c) {
     c.status ? el("span", {class: "tag", title: "The issue's status on GitHub (Saani moves it forward: start, review, land, deploy)"}, c.status.name) : null,
     el("span", {class: "tag"}, c.milestone || "No milestone"),
     c.need ? el("span", {class: "tag hot"}, c.need === "answer" ? "Needs your answer" : "Needs you to act") : null,
+    PROBLEMS(c).length ? el("span", {class: "tag hot", title: "Its profile is incorrect: it is drawn at its probable place"}, "Incorrect profile") : null,
     c.blocked ? el("span", {class: "tag hot", title: "The Blocked by row of its At a glance table"}, "Blocked" + ((c.blocked_by || []).length ? " by " + c.blocked_by.map(n => "#" + n).join(", ") : "")) : null,
     (c.labels || []).filter(l => ![LAB("answer"), LAB("act")].includes(l)).map(l => el("span", {class: "tag"}, l)),
     c.staged ? el("span", {class: "tag staged", title: "Moved by hand in the sample data to show this zone"}, "Staged sample") : null);
@@ -1389,6 +1394,8 @@ function issuePanel(c) {
       el("ul", {class: "crit"}, d.criteria.map(x => el("li", {class: x.done ? "done" : ""}, el("span", {class: "box"}), el("span", {html: md(x.text).replace(/^<p>|<\/p>$/g, "")}))))) : null);
   const agents = (c.agents || []).map(a => `${a.name || "session"} (${a.state || "?"})`).concat(Object.values(WORKERS).filter(w => w.issue === c.number && w.kind !== "architect" && w.state === "working").map(w => `${w.name} (working)`));
   const right = el("div", {},
+    PROBLEMS(c).length ? el("div", {class: "sec"}, el("h3", {}, "Incorrect profile"), el("p", {class: "muted"}, "Drawn at its probable place. What contradicts it:"),
+      el("ul", {}, PROBLEMS(c).map(p => el("li", {}, p)))) : null,
     fit ? el("div", {class: "sec"}, el("h3", {}, "Auto mode"), el("div", {class: "fit", style: `border-color:${FIT[fit.fit].color()}`},
       el("svg", {width: 18, height: 22, viewBox: "0 0 18 22", html: `<line x1="3" y1="2" x2="3" y2="22" stroke="${C.wood}" stroke-width="1.6"/>` + (fit.fit === "no" ? `<rect x="3" y="2" width="12" height="10" fill="${C.alert}"/>` : `<polygon points="3,2 17,7 3,12" fill="${fit.fit === "yes" ? C.water : "none"}" stroke="${FIT[fit.fit].color()}" stroke-width="1.4"/>` + (fit.fit === "partly" ? `<polygon points="3,2 10,4.5 10,9.5 3,12" fill="${C.amber}"/>` : ""))}),
       el("div", {}, el("strong", {}, FIT[fit.fit].word), el("span", {}, fit.why + (c.auto ? "" : " Estimated from the labels until the issue carries the At a glance table (the issue templates)."))))) : null,

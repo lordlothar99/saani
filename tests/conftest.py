@@ -28,6 +28,13 @@ def cfg(tmp_path):
                                     folders={"work": "C:/work/webshop", "deploy": "C:/work/webshop-main"}))
 
 
+@pytest.fixture(autouse=True)
+def no_doctor_scan(monkeypatch):
+    """`saani status` asks GitHub for the issues' profiles (saani/doctor.py): no test does, unless it sets `doctor.collect` itself."""
+    from saani import doctor
+    monkeypatch.setattr(doctor, "collect", lambda: [])
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A home of its own, so the registry (~/.saani/auto) and ~ are the test's, never the machine's."""

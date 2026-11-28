@@ -218,7 +218,8 @@ def test_a_closed_issue_marked_not_planned_or_duplicate_stays_under_not_planned_
     kanban = {c["id"]: c for c in fp.build_kanban(board)["columns"]}
     assert sorted(c["number"] for c in kanban["citadel"]["cards"] if c["section"] == "notplanned") == [1, 2, 3]
     assert [c["number"] for c in kanban["pad"]["cards"]] == [4]
-    assert fp.hygiene([], dropped, set(), cfg.labels) == [{"kind": "closed_labelled", "issues": [1, 2, 3]}]
+    flagged = [c["number"] for col in board for c in col["cards"] if c["problems"]]
+    assert flagged == [1, 2, 3]                                                          # the doctor's list, as the hygiene strip was
 
 
 def test_closed_in_main_issues_are_fetched_without_a_date_limit(cfg, monkeypatch):
@@ -253,8 +254,9 @@ def test_without_a_deploy_command_the_closed_in_main_issues_are_not_fetched(cfg,
 
 
 def test_a_closed_issue_labelled_in_main_is_not_untidy_with_a_deploy_but_is_without_one(cfg):
-    lab = cfg.labels
-    closed = [card(7, ["in-main"]), card(8, ["in-dev"])]
-    assert fp.hygiene([], closed, set(), lab) == [{"kind": "closed_labelled", "issues": [7, 8]}]
+    def flagged():
+        board = fp.build_board([card(7, ["in-main"]), card(8, ["in-dev"])], [], set(), [], [])
+        return [c["number"] for col in board for c in col["cards"] if c["problems"]]
+    assert flagged() == [7, 8]
     cfg.deploy_command = ["deploy.sh"]
-    assert fp.hygiene([], closed, set(), lab) == [{"kind": "closed_labelled", "issues": [8]}]
+    assert flagged() == [8]

@@ -47,7 +47,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, core, glance, profile, progress, queue
+from . import config, core, doctor, glance, profile, progress, queue
 from . import status as issue_status
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -534,6 +534,8 @@ def build_kanban(board, landing=None, closed_milestones=()):
             if place == "citadel" and card.get("milestone") in left_out:
                 continue
             badges = kanban_why(card) if place in ("backlog", "todo") else []
+            if card.get("problems"):                                      # the card sits at its probable place; the card lists why it is a guess
+                badges.insert(0, {"text": "incorrect profile", "kind": "warn", "why": card["problems"]})
             if column["id"] == "testing":
                 badges.append({"text": "testing", "kind": "info"})
             if column["id"] == "tested":
@@ -597,12 +599,25 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(),
                              "prompt": prompt_for(n, col, need),
                              "runs": [r for r in runs if w and r.get("checkout") == w["folder"]],
                              "place": found.place, "confidence": found.confidence, "agree": list(found.agree),
-                             "contradict": list(found.contradict)})
+                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found)})
     order = lambda c: (milestone_key(c.get("milestone")), c["number"])
     return [{"id": key, "title": title, "hint": hint, "cards": sorted(columns[key], key=order),
              "prompt": column_prompt(key, [c["number"] for c in columns[key]], pr),
              "pr": {**pr, "inside": sorted(c["number"] for c in columns[key] if c["place"] == "tower")} if key == "dev" and pr else None}
             for key, title, hint in COLUMNS]
+
+
+def off_map_problems(issues):
+    """The entries (as `doctor.scan` reads them) for the issues the map leaves out (an `idea` with no worktree) that still have a problem
+    of their profile, such as an `idea` carrying a stage label."""
+    statuses_on = has_statuses(issues)
+    out = []
+    for issue in issues:
+        signals, found = place_of(issue, statuses_on=statuses_on)
+        if found is None and (words := doctor.problems(issue, signals, None)):
+            out.append(doctor.entry({"number": issue["number"], "title": issue.get("title", ""), "state": issue.get("state", "OPEN"),
+                                     "problems": words}))
+    return out
 
 
 def touches_deployed(files, paths):
@@ -936,18 +951,11 @@ def closed_milestones(rows):
     return [m["title"] for m in rows if m.get("state") == "closed" and m.get("title")]
 
 
-def hygiene(open_issues, closed_issues, landed, labels):
-    """What needs tidying: [{kind, issues}] without the empty ones. closed_labelled: closed but still labelled in-dev / in-main;
-    no_milestone: open (not an idea) with no milestone; landed_unlabelled: commits between production and the integration branch name
-    them, yet they carry neither in-dev nor in-main."""
-    life = {labels["in_dev"], labels["in_main"]}
-    # a closed issue keeps in-main until the deploy (To deploy), unless the project has no deploy or it was closed as not planned / duplicate
-    stale = lambda i: bool((life if not cfg().deploy_command or not_planned(i) else {labels["in_dev"]}) & set(i["labels"]))  # noqa: E731
-    found = {
-        "closed_labelled": [i["number"] for i in closed_issues if stale(i)],
-        "no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]],
-        "landed_unlabelled": [i["number"] for i in open_issues if i["number"] in landed and not life & set(i["labels"])],
-    }
+def hygiene(open_issues, labels):
+    """What needs tidying besides an incorrect profile: [{kind, issues}] without the empty ones. no_milestone: open (not an idea) with
+    no milestone. The profile's own contradictions (a closed issue still labelled in-dev, commits on the integration branch and no
+    in-dev...) are `problems` (saani/doctor.py)."""
+    found = {"no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]]}
     return [{"kind": k, "issues": sorted(v)} for k, v in found.items() if v]
 
 
@@ -1058,12 +1066,16 @@ def waiting(c):
             config.use(previous)
 
 
-def state():
+def read_board(strict=False):
+    """The board as the map and the kanban draw it, and what it was read from: {board, off, iss, strips, trees, land, crew, tst, m}. `off`: the
+    problems of issues the map leaves out (`off_map_problems`). `strict`: a failure to read the issues stops (`saani doctor`: never an
+    empty answer); else it leaves the board empty, as the page does."""
     trees = safe(tasks, default=[])
     land = safe(landing)
     crew = safe(agents, default=[])
     tst = safe(tests, default={"runs": [], "tier1": []})
-    iss = safe(lambda: cached("issues", 60, issues), default={"board": [], "open": [], "closed": []})
+    iss = (cached("issues", 60, issues) if strict else
+           safe(lambda: cached("issues", 60, issues), default={"board": [], "open": [], "closed": []}))
     lock = (land or {}).get("lock") if isinstance(land, dict) else None
     m = cfg().worker_branch.match((lock or {}).get("branch") or "")
     testing = testing_issues(trees, tst["runs"], int(m.group(2)) if m else None)
@@ -1074,19 +1086,27 @@ def state():
         fetch_branches()                                                     # cached with the strips: once every 120 s at most
         landed = landed_refs()                                               # the hygiene strip and the git signal of each place
         return {"milestones": milestones(rows, iss.get("open", [])), "closed_milestones": closed_milestones(rows),
-                "hygiene": hygiene(iss.get("open", []), iss.get("closed", []), landed, cfg().labels), "landed": sorted(landed)}
+                "hygiene": hygiene(iss.get("open", []), cfg().labels), "landed": sorted(landed)}
     strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "hygiene": [], "landed": []})
     in_main = [i["number"] for i in iss.get("open", []) if cfg().labels["in_main"] in i["labels"]]
     closing = safe(lambda: cached("closing", 300, lambda: closing_issues(in_main)), default=set())
     closing = closing if isinstance(closing, set) else set()
     board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), closing, iss.get("settled", []),
                         set(strips.get("landed") or []))
+    return {"board": board, "off": off_map_problems(iss.get("board", [])), "iss": iss, "strips": strips, "trees": trees, "land": land,
+            "crew": crew, "tst": tst, "m": m}
+
+
+def state():
+    got = read_board()
+    board, off, iss, strips, land, crew, tst, m = (got[k] for k in ("board", "off", "iss", "strips", "land", "crew", "tst", "m"))
+    problems = doctor.scan(board, off)
     return {"time": datetime.datetime.now().strftime("%H:%M:%S"), "project": safe(project_info, default={}),
             "profile": safe(lambda: profile.describe(cfg(), has_statuses(iss.get("board", []))), default=None),
             "projects": [{"repo": c.repo, "name": c.name, "slug": slug(c.repo), "waiting": safe(lambda c=c: waiting(c), default=0)}
                          for c in projects()],
             "milestones": strips.get("milestones", []), "closed_milestones": strips.get("closed_milestones", []),
-            "hygiene": strips.get("hygiene", []),
+            "hygiene": strips.get("hygiene", []), "problems": problems,
             "board": board, "kanban": safe(lambda: build_kanban(board, int(m.group(2)) if m else None, strips.get("closed_milestones", [])), default=False),
             "crew": crew, "roster": safe(lambda: roster(defined_agents(), crew), default=[]), "resources": resources(),
             "landing": land, "tests": tst, "phases": [], "ci": safe(lambda: cached("ci", 600, ci)),
