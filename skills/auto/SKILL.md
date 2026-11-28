@@ -103,7 +103,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    **alone, one Bash call with the timeout set to 600000 ms**; it blocks with no model and returns when a coder of the run hands back, at a
    stop rule, or after the minutes, with JSON `reason`, `finished`, `in_flight`; then read the coders' results, review, land, pick again, and
    call it again while anything is in flight), `saani auto pick --wait <minutes>` (nothing running, nothing eligible), `saani land
-   --wait` (the landing lock) or `saani auto status --check`. Never end a turn with a text-only message while an issue is in flight. If
+   --wait <minutes>` (the landing lock; always with its value, `--wait` alone is refused) or `saani auto status --check`. Never end a turn with a text-only message while an issue is in flight. If
    `auto wait` fails, call it again; run git as `git -C <worktree> <command>` and `saani` with `--worktree`, never
    `cd` to a folder outside the worktrees.
 1. **The pipeline, several issues at once.** You are Claude Code, the main session: you brief, decide and land; the coder and the reviewer do the reading
@@ -115,8 +115,10 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    - For each free slot take the first eligible issue: `saani start <n>` (posts Started), then `saani:coder` in that worktree, **run in the
      background** so several issues progress at once. Model: sonnet; opus for an issue labelled or titled as hard or security. Brief it with
      the issue number, the worktree path and what the issue asks, not with file dumps. Also in the brief, the command forms (a refusal
-     counts toward the 40 and a refused `git commit` leaves the issue uncommitted): read with Read, search with Grep (no `sed`, `cat`,
-     `git grep`); git as `git -C <worktree> ...`, one plain command per call, not `cd`; no `$`, `$(...)`, backticks or redirections
+     counts toward the 40 and a refused `git commit` leaves the issue uncommitted): every path absolute with forward slashes
+     (`C:/<path>`; never a drive-relative `C:x` or a backslash path); read with Read, search with Grep (no `sed`, `cat`,
+     `git grep`); `saani comment` takes no `--worktree` (only `saani comment <n> review` does, and that is yours); tests only as
+     `saani test --worktree <worktree> --kind landing -- <the command of saani.toml>`, with no option added to the test command; git as `git -C <worktree> ...`, one plain command per call, not `cd`; no `$`, `$(...)`, backticks or redirections
      (only `2>&1`, `>/dev/null`, `2>/dev/null`; a quoted here-document is allowed for a commit message only, and a headless session's
      own permissions refused it once); the commit message written to a file in the worktree's `build/` folder, then `git -C <worktree> commit -F <file>`.
      Anything the owner decided that the coder needs (an answer, a rule) is on the issue (the `decision` of `pick`), never only in your memory: a headless

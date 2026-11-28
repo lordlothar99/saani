@@ -1008,7 +1008,8 @@ SAANI_SPEC = {
     ("start",): ({"--slug": True, "--no-assign": False, "--no-comment": False}, [r"\d+"]),
     ("land",): ({"--keep": False, "--wait": True, "--dry-run": False, "--worktree": True, "--no-comment": False}, []),
     ("status",): ({"--stats": False}, []),
-    ("comment",): ({"--text": True, "--field": True, "--dry-run": False}, [r"\d+", r"[a-z-]+"]),
+    ("comment",): ({"--text": True, "--field": True, "--dry-run": False, "--worktree": True}, [r"\d+", r"[a-z-]+"]),
+    ("review", "diff"): ({"--worktree": True}, [r"\d+"]),          # read-only; no --base: a ref given to git is not checked here
     ("kpis",): ({"--since": True, "--until": True, "--baseline": False, "--ref": True, "--json": False}, []),
     ("ui",): ({"--port": True, "--open": False, "--json": False}, []),
     ("progress", "show"): ({}, [r".+"]),
@@ -1080,7 +1081,7 @@ def saani_command(args, ctx, cwd):
     key = (sub, args[1]) if (sub, args[1] if len(args) > 1 else "") in SAANI_SPEC else (sub,)
     if key not in SAANI_SPEC:
         return deny("saani command", f"saani {' '.join(safe_word(a) for a in args[:2])}".strip() + " in an auto run (merge, prune, deploy, "
-                    "projects, progress run, the other ci commands... are the owner's)", "saani", how="the owner runs it")
+                    "projects, progress run, the other ci and review commands... are the owner's)", "saani", how="the owner runs it")
     options, patterns = SAANI_SPEC[key]
     rest, positional, paths, k = list(args[len(key):]), [], [], 0
     while k < len(rest):
@@ -1105,7 +1106,7 @@ def saani_command(args, ctx, cwd):
             if takes and name not in SAANI_TEXT:
                 paths.append(Word(value))
             if name == "--worktree" and not ctx.cd_ok(ctx.path(value, cwd)):
-                return deny("cd outside the worktrees", "saani land --worktree outside a worktree", "saani")
+                return deny("cd outside the worktrees", f"saani {' '.join(key)} --worktree outside a worktree", "saani")
         else:
             positional.append(w)
             paths.append(w)
