@@ -2352,11 +2352,6 @@
      "number": 123,
      "title": "New checkout address form",
      "url": "https://github.com/acme/webshop/issues/123"
-    },
-    {
-     "number": 126,
-     "title": "v1.2 live checks: the checklist of the live system",
-     "url": "https://github.com/acme/webshop/issues/126"
     }
    ]
   },

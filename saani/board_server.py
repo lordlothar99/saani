@@ -1024,10 +1024,13 @@ def release_milestone(release, rows):
 
 def release_row(release, milestone, items, repo):
     """One release of the record: tag, name, date, its page, its milestone, and the issues of that milestone: closed as completed grouped
-    by Type (`types`, TYPE_ORDER first), closed as not planned or a duplicate (`not_planned`), still open (`open`: partly done)."""
+    by Type (`types`, TYPE_ORDER first), closed as not planned or a duplicate (`not_planned`), still open (`open`: partly done). The open
+    "Live checks ..." issue of the milestone is left out: it is open by design after a release (The Far Outpost), not partly done."""
     groups, apart, still_open = {}, [], []
     for i in sorted(items or [], key=lambda i: i["number"]):
         item = {"number": i["number"], "title": (i.get("title") or "")[:120], "url": i.get("url")}
+        if (i.get("state") or "").lower() == "open" and is_live_checks({**i, "milestone": (milestone or {}).get("title") or True}):
+            continue
         if (i.get("state") or "").lower() == "open":
             still_open.append(item)
         elif (i.get("state_reason") or "").lower() in ("not_planned", "duplicate"):
@@ -1052,24 +1055,52 @@ def build_releases(rows, milestone_list, issues_of, repo):
     return out
 
 
+def read_or_fail(*args, what):
+    """`run`'s output, or OSError when gh gave nothing (it failed, or was refused): the record is then not cached, and read again next time."""
+    raw = run(*args, timeout=60)
+    if not raw:
+        raise OSError(f"GitHub could not be read: {what}")
+    return raw
+
+
+def json_lines(raw):
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
 def release_list():
-    return json.loads(run("gh", "release", "list", "--repo", cfg().repo, "--limit", str(RELEASES_LIMIT), "--json",
-                          "tagName,name,publishedAt,createdAt,isDraft,isPrerelease", timeout=60) or "[]")
+    """The newest published releases (drafts left out), at most RELEASES_LIMIT."""
+    return json.loads(read_or_fail("gh", "release", "list", "--repo", cfg().repo, "--limit", str(RELEASES_LIMIT), "--exclude-drafts", "--json",
+                                   "tagName,name,publishedAt,createdAt,isDraft,isPrerelease", what="the releases"))
+
+
+def release_milestones():
+    """Every milestone of the repo, open and closed ({number, title}), all pages: a release finds its milestone however many there are."""
+    return json_lines(read_or_fail("gh", "api", "--paginate", f"repos/{cfg().repo}/milestones?state=all&per_page=100", "--jq",
+                                   ".[] | {number, title}", what="the milestones"))
 
 
 def milestone_issues(number):
-    """The issues (not the pull requests) of a milestone, open and closed, with their Type and state reason: one REST listing."""
-    raw = run("gh", "api", f"repos/{cfg().repo}/issues?milestone={number}&state=all&per_page=100", "--jq",
-              "[.[] | select(.pull_request | not) | {number, title, state, state_reason, type: (.type.name // null), url: .html_url}]", timeout=60)
-    return json.loads(raw or "[]")
+    """The issues (not the pull requests) of a milestone, open and closed, with their Type and state reason: every page of one REST listing.
+    A milestone with no issue gives none; a refused call raises (`read_or_fail`)."""
+    raw = run("gh", "api", "--paginate", f"repos/{cfg().repo}/issues?milestone={number}&state=all&per_page=100", "--jq",
+              ".[] | select(.pull_request | not) | {number, title, state, state_reason, type: (.type.name // null), url: .html_url}", timeout=60)
+    if not raw and not milestone_exists(number):
+        raise OSError(f"GitHub could not be read: the issues of milestone {number}")
+    return json_lines(raw)
+
+
+def milestone_exists(number):
+    """True when GitHub answers for the milestone (it then has no issue); False when the call itself failed."""
+    return bool(run("gh", "api", f"repos/{cfg().repo}/milestones/{number}", "--jq", ".number", timeout=60))
 
 
 def releases():
     """The release record (`build_releases`). The release list is cached 5 minutes; the issues of each release are cached with that list
-    (an hour at most): a new release, or a release edited, reads them again."""
+    (an hour at most): a new release, or a release renamed or published again, reads them again. A failed read raises, so nothing wrong
+    is cached: the state then shows an empty record until GitHub answers."""
     rows = cached("release_list", 300, release_list)
-    key = tuple((r.get("tagName"), r.get("publishedAt"), r.get("isDraft")) for r in rows)
-    return cached(("release_record", key), 3600, lambda: build_releases(rows, milestone_rows(), milestone_issues, cfg().repo))
+    key = tuple((r.get("tagName"), r.get("name"), r.get("publishedAt"), r.get("isDraft")) for r in rows)
+    return cached(("release_record", key), 3600, lambda: build_releases(rows, release_milestones(), milestone_issues, cfg().repo))
 
 
 PR_FIELDS = "number,title,url,isDraft,headRefOid,statusCheckRollup,commits,changedFiles,additions,deletions,mergeable,createdAt,comments"

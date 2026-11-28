@@ -229,7 +229,7 @@ the integration branch, not yet on production", never "none" or "on production")
 the milestone. Saani's log is not read yet: it comes with the structured log (#128).
 
 **The Archive (Released) is the release record** (#147), not a place of the resolver: it lists the project's GitHub releases, newest first
-(the last 20, drafts left out), each with its version, date and the issues of its milestone (the milestone titled as the tag, with or
+(the last 20 published, drafts left out), each with its version, date and the issues of its milestone (the milestone titled as the tag, with or
 without the leading `v`) closed as completed, grouped by Type (Feature, Bug, Task, then the others, then no Type), each a link; under their
 own headings, the issues of that milestone closed as not planned or as a duplicate, and those still open (partly done). Its count on the
 map is the number of releases. "To close" is gone: since the release pull request's merge closes the issues it names (`Closes #n`, #106),
@@ -308,7 +308,7 @@ every 5 s, read-only.
   on GitHub statuses: without them (or with `[status] enabled = "off"`) a milestone puts a Ready card in The Granary, none in the Wayfarers'
   Tents. `/api/state` carries both: `board` (the board's columns, unchanged) and `kanban` (`columns`, each with `stage`, `sections`, `prompt`
   and, for The Refinery, `pr`; `pinned`); `releases` (the release record: `gh release list`, and the issues of each release's milestone,
-  one REST listing per release, cached with the release list for an hour at most; `[]` when there is none or GitHub cannot be read); `closed_milestones` (the titles of the project's closed milestones, from the same fetch as the
+  every page of one REST listing per release, cached with the release list for an hour at most, a failed read never cached; `[]` when there is none or GitHub cannot be read); `closed_milestones` (the titles of the project's closed milestones, from the same fetch as the
   milestone strip: the Citadel, on both pages, leaves out their done issues; `[]` when there are none or GitHub cannot be read); the open pull
   request with its CI in three colours; the Claude Code sessions of the project and what each works on (folder, branch, issue numbers only,
   never message text); the subagents (defined, planned, built in);

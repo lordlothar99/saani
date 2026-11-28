@@ -1580,7 +1580,7 @@ function prPanel() {
       el("div", {}, el("div", {class: "sec"}, el("h3", {}, "Pull request"), el("dl", {class: "grid"},
         el("dt", {}, "Number"), el("dd", {}, /^https?:\/\//i.test(pr.url || "") ? el("a", {href: pr.url, target: "_blank", rel: "noopener"}, "#" + pr.number) : "#" + pr.number),
         el("dt", {}, "CI"), el("dd", {}, (pr.ci && pr.ci.text) || ci.word),
-        el("dt", {}, "After the merge"), el("dd", {}, "the harvester drives its load to the Launch Pad (deploy) or the Archive (nothing to deploy)"))))),
+        el("dt", {}, "After the merge"), el("dd", {}, "the harvester drives its load to the Launch Pad; the release itself goes to the Archive, the release record"))))),
     foot);
 }
 function workerPanel(w) {

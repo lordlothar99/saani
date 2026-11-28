@@ -68,29 +68,66 @@ def test_releases_are_newest_first_and_one_without_a_milestone_has_no_issues():
     assert hotfix["milestone"] is None and hotfix["types"] == [] and hotfix["not_planned"] == [] and hotfix["open"] == []
 
 
-def test_the_record_is_read_with_gh_and_cached_with_the_release_list(monkeypatch):
-    calls = []
-    listing = [release("v1.2.0", "2026-03-04")]
-
+def fake_gh(listing, calls, fail=()):
+    """A fake `run` for gh: the release list, the milestones and each milestone's issues (one JSON object per line, as `--jq` prints them
+    with `--paginate`); a call whose kind is in `fail` gives "" (gh failed)."""
     def run(*a, **k):
         calls.append(a)
         if a[:3] == ("gh", "release", "list"):
-            assert "--repo" in a and REPO in a and "--json" in a
-            return json.dumps(listing)
-        if "milestones" in a[2]:
-            return json.dumps(MILESTONES)
-        m = {f"repos/{REPO}/issues?milestone={m}&state=all&per_page=100": m for m in (3, 4)}[a[2]]
-        assert "select(.pull_request | not)" in a[4]
-        return json.dumps([issue(10 if m == 3 else 20, "Feature")])
-    monkeypatch.setattr(fp, "run", run)
+            assert "--repo" in a and REPO in a and "--json" in a and "--exclude-drafts" in a
+            return "" if "list" in fail else json.dumps(listing)
+        if a[2] == "--paginate" and "milestones?" in a[3]:
+            return "" if "milestones" in fail else "\n".join(json.dumps(m) for m in MILESTONES)
+        if a[2] == "--paginate":
+            m = {f"repos/{REPO}/issues?milestone={m}&state=all&per_page=100": m for m in (3, 4)}[a[3]]
+            assert "select(.pull_request | not)" in a[5]
+            return "" if "issues" in fail else json.dumps(issue(10 if m == 3 else 20, "Feature"))
+        return "" if "issues" in fail else "3"                                     # milestones/<n>: the milestone exists
+    return run
+
+
+def test_the_record_is_read_with_gh_and_cached_with_the_release_list(monkeypatch):
+    calls = []
+    listing = [release("v1.2.0", "2026-03-04")]
+    monkeypatch.setattr(fp, "run", fake_gh(listing, calls))
     first = fp.releases()
     assert [g["type"] for g in first[0]["types"]] == ["Feature"] and len(calls) == 3
     assert fp.releases() == first and len(calls) == 3                            # cached: nothing read again
     fp._cache.pop((REPO, "release_list"))                                       # the list is read again (5 minutes later), unchanged:
     assert fp.releases() == first and len(calls) == 4                            # the issues are not
+    listing[0] = {**listing[0], "name": "v1.2.0 Spring"}                         # a release renamed: read again
+    fp._cache.pop((REPO, "release_list"))
+    assert fp.releases()[0]["name"] == "v1.2.0 Spring" and len(calls) == 7
     listing.append(release("v1.3.0", "2026-04-01"))                              # a new release: the record is read again
     fp._cache.pop((REPO, "release_list"))
     assert [r["tag"] for r in fp.releases()] == ["v1.3.0", "v1.2.0"]
+
+
+@pytest.mark.parametrize("fail", ["list", "milestones", "issues"])
+def test_a_failed_read_is_not_cached(monkeypatch, fail):
+    """gh gives nothing (offline, rate-limited): the record raises (the state shows it empty) and caches nothing, so the next read, once
+    GitHub answers, has every issue."""
+    calls = []
+    monkeypatch.setattr(fp, "run", fake_gh([release("v1.2.0", "2026-03-04")], calls, fail=(fail,)))
+    with pytest.raises(OSError, match="GitHub could not be read"):
+        fp.releases()
+    fp._cache.pop((REPO, "release_list"), None)
+    monkeypatch.setattr(fp, "run", fake_gh([release("v1.2.0", "2026-03-04")], calls))
+    assert [i["number"] for g in fp.releases()[0]["types"] for i in g["issues"]] == [10]
+
+
+def test_a_milestone_with_no_issue_is_an_empty_release_not_a_failure(monkeypatch):
+    monkeypatch.setattr(fp, "run", lambda *a, **k: "3" if a[2].startswith("repos/") else "")
+    assert fp.milestone_issues(3) == []
+    monkeypatch.setattr(fp, "run", lambda *a, **k: "")
+    with pytest.raises(OSError):
+        fp.milestone_issues(3)
+
+
+def test_the_live_checks_of_a_released_milestone_are_not_partly_done():
+    checks = {**issue(30, "Task", state="open"), "title": "Live checks v1.2.0"}
+    r, = fp.build_releases([release("v1.2.0", "2026-03-04")], MILESTONES, lambda m: [checks, issue(31, state="open")], REPO)
+    assert [i["number"] for i in r["open"]] == [31]
 
 
 def test_the_kanban_s_done_column_has_the_released_section():
