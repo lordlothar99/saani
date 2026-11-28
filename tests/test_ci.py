@@ -187,6 +187,78 @@ def test_pc_forces_the_pull_request_ci_onto_the_pc_whatever_the_budget_says(monk
     assert code == 0 and logged[0]["place"] == "pc" and logged[0]["why"] == "forced with --pc"
 
 
+def where_run(monkeypatch, where="cloud", public=False, left=1500, github="passed", forced=False):
+    """cmd_pr with `[ci] where`, the repository's visibility, the minutes left and GitHub's answer set; what was asked of GitHub is returned."""
+    fci.cfg().ci_where = where
+    asked, logged = [], []
+    run = FakeGh(True)
+    run_json = run.json
+    run.json = lambda *cmd: ({"private": not public} if cmd[:3] == ("gh", "api", "repos/acme/webshop") else run_json(*cmd))
+    monkeypatch.setattr(fci, "current_budget", lambda r: asked.append("billing") or fci.budget(2000 - left, DAY))
+    monkeypatch.setattr(fci, "refused_this_month", lambda r: False)
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", lambda *a: asked.append("github") or (github, None, 3))
+    monkeypatch.setattr(fci, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(fci, "log", logged.append)
+    assert fci.cmd_pr(run, force_pc=forced) == 0
+    return asked, logged[-1]["place"], run.calls
+
+
+def test_cloud_sends_a_private_repo_with_minutes_to_github_and_one_without_to_the_pc(monkeypatch):
+    assert where_run(monkeypatch)[:2] == (["billing", "github"], "github")
+    asked, place_, _ = where_run(monkeypatch, left=10)
+    assert asked == ["billing"] and place_ == "pc"
+
+
+def test_a_public_repo_goes_to_github_without_a_budget_check_even_with_no_minutes_left(monkeypatch):
+    asked, place_, _ = where_run(monkeypatch, public=True, left=0)
+    assert asked == ["github"] and place_ == "github"         # no billing call
+
+
+def test_a_job_github_refuses_falls_back_to_the_pc_for_a_public_and_a_private_repo(monkeypatch):
+    for public in (True, False):
+        assert where_run(monkeypatch, public=public, github="refused")[1] == "pc"
+
+
+def test_local_runs_on_the_pc_and_asks_neither_the_billing_nor_the_workflow(monkeypatch):
+    for public in (True, False):
+        asked, place_, calls = where_run(monkeypatch, "local", public=public)
+        assert asked == [] and place_ == "pc"
+        assert not [c for c in calls if "billing" in " ".join(c) or "workflows" in " ".join(c)]
+
+
+def test_pc_still_forces_the_pc_under_cloud_for_a_public_repo(monkeypatch):
+    asked, place_, _ = where_run(monkeypatch, public=True, forced=True)
+    assert asked == [] and place_ == "pc"
+
+
+def test_a_failure_to_read_the_visibility_counts_as_private(monkeypatch):
+    class Broken:
+        def json(self, *cmd):
+            raise SystemExit("gh failed")
+    assert not fci.is_public(Broken())
+    assert fci.is_public(type("R", (), {"json": lambda self, *c: {"private": False}})())
+    assert not fci.is_public(type("R", (), {"json": lambda self, *c: {"private": True}})())
+
+
+def test_place_and_the_small_workflows_follow_where(cfg):
+    cfg.ci_where = "local"
+    assert fci.place("pr-ci", None)[0] == "pc" and fci.place("relabel", b(0))[0] == "pc"
+    assert not any(fci.wanted_workflows(None).values())
+    cfg.ci_where = "cloud"
+    assert fci.place("pr-ci", None)[0] == "github" and all(fci.wanted_workflows(None).values())
+    assert fci.place("pr-ci", None, refused=True)[0] == "pc"
+
+
+def test_where_takes_cloud_or_local_and_refuses_the_rest():
+    from saani import config
+    base = {"project": {"repo": "acme/webshop"}}
+    assert config.from_toml(base, ".").ci_where == "cloud"
+    assert config.from_toml({**base, "ci": {"where": "local"}}, ".").ci_where == "local"
+    with pytest.raises(SystemExit, match='"cloud" or "local"'):
+        config.from_toml({**base, "ci": {"where": "both"}}, ".")
+
+
 class FakeMergeGh:
     """A stand-in for ci.Run: answers the gh reads from `answers` (by the command's words) and records the writes."""
     def __init__(self, answers, dry=False):

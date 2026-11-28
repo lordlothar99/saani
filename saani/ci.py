@@ -10,7 +10,10 @@ rest, decided job by job. Standard library only; pure functions first (tests/tes
   saani ci place <job>     print github or pc for one job, and why
   --dry-run                print every write (dispatch, status, enable/disable) instead of doing it
 
-The rule:
+The rule (`[ci] where`, `cloud` by default or `local`):
+- `local`: every job runs on the PC, `saani ci sync` switches the small workflows off, the billing API is never called;
+- `cloud`: GitHub, with the PC as the fallback. A public repository (read with `gh api repos/<repo>`; a failure to read counts as
+  private) skips the budget below and goes to GitHub; a private one follows it. A job GitHub refuses falls back to the PC in both.
 - the minutes used this month come from the billing API (`gh api users/<account>/settings/billing/usage`), every repo of the account (the
   free minutes are one pool); `free_minutes` a month (GitHub Free: 2,000 for private repos, Linux);
 - a heavy job runs on GitHub only if `reserve_minutes` stay after it and the month is not spending faster than it passes (`pace_slack`);
@@ -60,11 +63,18 @@ def budget(used, today, free=None):
 
 
 def place(job, b, refused=False):
-    """('github' or 'pc', why) for one job and the month's budget `b`. `refused`: GitHub refused a job this month."""
+    """('github' or 'pc', why) for one job and the month's budget `b` (None for a public repository: no budget applies). `refused`: GitHub
+    refused a job this month. `[ci] where = "local"` always gives the PC."""
     c = cfg()
     spec = c.ci_jobs[job]
     cost = spec["minutes"]
-    if refused or b["left"] <= 0:
+    if c.ci_where == "local":
+        return "pc", "[ci] where is local: the PC runs it"
+    if refused:
+        return "pc", "GitHub refuses jobs this month (free minutes used up or billing): the PC runs it"
+    if b is None:
+        return "github", "a public repository: GitHub Actions is free, no budget applies"
+    if b["left"] <= 0:
         return "pc", "GitHub refuses jobs this month (free minutes used up or billing): the PC runs it"
     if b["left"] - cost < 0:
         return "pc", f"only {b['left']} minutes left, the job takes about {cost}"
@@ -78,8 +88,12 @@ def place(job, b, refused=False):
 
 
 def wanted_workflows(b, refused=False):
-    """{workflow name: True to enable, False to disable} for the small workflows that start by themselves."""
-    on = not refused and b["left"] >= 10
+    """{workflow name: True to enable, False to disable} for the small workflows that start by themselves. `b` None: a public repository
+    (no budget), they stay on unless GitHub refused; `[ci] where = "local"` switches them all off."""
+    if cfg().ci_where == "local":
+        on = False
+    else:
+        on = not refused and (b is None or b["left"] >= 10)
     return {spec["workflow"]: on for spec in cfg().ci_jobs.values() if "workflow" in spec}
 
 
@@ -139,6 +153,21 @@ def current_budget(run, today=None):
     today = today or datetime.date.today()
     data = run.json("gh", "api", f"users/{account()}/settings/billing/usage") or {}
     return budget(month_used(data.get("usageItems"), today), today)
+
+
+def is_public(run):
+    """True when the repository is public (a read-only `gh api repos/<repo>`); a failure to read it counts as private."""
+    try:
+        return (run.json("gh", "api", f"repos/{cfg().repo}") or {}).get("private") is False
+    except (SystemExit, ValueError, AttributeError):
+        return False
+
+
+def budget_or_none(run):
+    """The month's budget, or None when no budget applies: `[ci] where = "local"` (no billing call) or a public repository."""
+    if cfg().ci_where == "local" or is_public(run):
+        return None
+    return current_budget(run)
 
 
 def workflow_exists(run):
@@ -232,11 +261,16 @@ def on_pc(sha):
 
 def cmd_status(run):
     c = cfg()
-    b = current_budget(run)
-    refused = refused_this_month(run)
-    print(f"Actions minutes this month: {b['used']} used of {b['free']} free, {b['left']} left, {b['days_left']} days left "
-          f"({b['share_used']:.0%} used, {b['share_passed']:.0%} of the month passed); reserve {c.ci_reserve_minutes}"
-          + ("; GitHub refused the last CI run" if refused else ""))
+    b = budget_or_none(run)
+    refused = c.ci_where != "local" and refused_this_month(run)
+    if c.ci_where == "local":
+        print("[ci] where = local: the CI always runs on the PC, no billing is read")
+    elif b is None:
+        print("public repository: GitHub Actions is free, no budget applies" + ("; GitHub refused the last CI run" if refused else ""))
+    else:
+        print(f"Actions minutes this month: {b['used']} used of {b['free']} free, {b['left']} left, {b['days_left']} days left "
+              f"({b['share_used']:.0%} used, {b['share_passed']:.0%} of the month passed); reserve {c.ci_reserve_minutes}"
+              + ("; GitHub refused the last CI run" if refused else ""))
     for job, spec in c.ci_jobs.items():
         where, why = place(job, b, refused)
         print(f"  {job:14s} {spec['minutes']:3d} min  -> {where:6s}  {why}")
@@ -245,14 +279,14 @@ def cmd_status(run):
 
 def cmd_sync(run):
     c = cfg()
-    b = current_budget(run)
-    refused = refused_this_month(run)
+    b = budget_or_none(run)
+    refused = c.ci_where != "local" and refused_this_month(run)
     states = {w["name"]: w["state"] for w in run.json("gh", "workflow", "list", "--repo", c.repo, "--all", "--json", "name,state") or []}
     for name, on in wanted_workflows(b, refused).items():
         now_on = states.get(name) == "active"
         if on != now_on:
             run.write("gh", "workflow", "enable" if on else "disable", name, "--repo", c.repo)
-            log({"job": "sync", "workflow": name, "enabled": on, "minutes_left": b["left"]})
+            log({"job": "sync", "workflow": name, "enabled": on, "minutes_left": b["left"] if b else None})
         print(f"{name}: {'on' if on else 'off'}" + (" (changed)" if on != now_on else ""))
     return 0
 
@@ -268,13 +302,16 @@ def cmd_pr(run, head=None, force_pc=False):
     number, sha = prs[0]["number"], prs[0]["headRefOid"]
     if run.read("git", "rev-parse", f"origin/{head}", check=False) != sha:
         run.read("git", "fetch", "--quiet", "origin")
-    b = current_budget(run)
-    missing = not force_pc and not workflow_exists(run)
-    refused = False if force_pc or missing else refused_this_month(run)
+    pc_only = force_pc or c.ci_where == "local"          # nothing to read from GitHub: no billing call, no workflow check
+    b = None if pc_only else budget_or_none(run)
+    missing = not pc_only and not workflow_exists(run)
+    refused = False if pc_only or missing else refused_this_month(run)
     job = "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
-    where, why = place(job, b, refused)
+    where, why = ("pc", "") if pc_only else place(job, b, refused)
     if force_pc:
         where, why = "pc", "forced with --pc"
+    elif pc_only:
+        where, why = place(job, None)
     elif missing:
         where, why = "pc", f"the workflow {c.ci_workflow} is not on {c.repo}'s default branch: GitHub cannot run it"
     print(f"pull request #{number} at {sha[:7]}: {where} ({why})", flush=True)
@@ -291,7 +328,7 @@ def cmd_pr(run, head=None, force_pc=False):
     state = "success" if result == "passed" else "failure"
     set_status(run, sha, state, f"{result} on {'GitHub Actions' if where == 'github' else 'the PC'} in {minutes} min ({why})", url)
     log({"job": job, "pr": number, "sha": sha, "place": where, "why": why, "result": result, "minutes": minutes,
-         "minutes_left_before": b["left"]})
+         "minutes_left_before": b["left"] if b else None})
     print(f"{c.ci_status_context} on {sha[:7]}: {state}")
     comment_in_pr(run, number, prs[0].get("url"))
     return 0 if state == "success" else 1
@@ -505,7 +542,8 @@ def run_command(args):
     if args.what == "place":
         if args.job not in c.ci_jobs:
             raise SystemExit("place needs a job: " + ", ".join(c.ci_jobs))
-        where, why = place(args.job, current_budget(run), refused_this_month(run))
+        local = c.ci_where == "local"
+        where, why = place(args.job, budget_or_none(run), not local and refused_this_month(run))
         print(f"{where}: {why}")
         return 0
     if args.what == "pr":
@@ -514,7 +552,7 @@ def run_command(args):
 
 
 def add_parsers(sub):
-    p = sub.add_parser("ci", help="hybrid CI: GitHub Actions within the free minutes, the PC for the rest")
+    p = sub.add_parser("ci", help="CI where [ci] where says: cloud (GitHub Actions, the PC as fallback; a private repo within its free minutes) or local (always the PC)")
     p.add_argument("what", choices=["status", "sync", "pr", "place", "merged"])
     p.add_argument("job", nargs="?", help="the job for place, the pull request number for merged")
     p.add_argument("--dry-run", action="store_true")

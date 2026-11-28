@@ -167,7 +167,14 @@ old key `[tests] tier1` is still read as `landing`, with a message to rename it.
   repositories are copied from the fixtures, not built command by command; a subprocess only where the test is about the command itself.
 
 ## CI within the free minutes
-`saani ci`. The minutes used this month come from GitHub's billing API (every repository of the account: the free minutes are one pool).
+`saani ci`. `[ci] where` says where the CI runs: `cloud` (the default) or `local`; any other value is refused with the allowed ones named.
+- `local`: the CI always runs on the PC; `saani ci sync` switches the small automatic workflows off; no billing API call is made.
+- `cloud`: the CI runs on GitHub and falls back to the PC when GitHub cannot run it (quota out, billing refuses the job, workflow file not
+  on the default branch yet). A **public** repository (read with a read-only `gh api repos/<repo>`; a failure to read it counts as private)
+  skips the budget rules below and always goes to GitHub; a **private** one keeps them. A refused job falls back to the PC in both.
+
+The budget rules, for a private repository in `cloud`: the minutes used this month come from GitHub's billing API (every repository of the
+account: the free minutes are one pool).
 - A **heavy** job (`[ci] jobs`, `heavy = true`: the pull request CI) runs on GitHub only if `reserve_minutes` stay after it and the month is
   not spending faster than it passes (`pace_slack`); otherwise on the PC.
 - A **small** job runs on GitHub while any minute is left; `saani ci sync` switches the small automatic workflows (those with a `workflow`)
