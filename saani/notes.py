@@ -549,7 +549,7 @@ def named_commits():
 
 def open_parents():
     """The numbers of the issues that have an open sub-issue, in one paginated REST read (`sub_issues_summary`)."""
-    out = gh("api", "--paginate", f"repos/{cfg().repo}/issues?state=all&per_page=100", "--jq",
+    out = gh("api", "--paginate", f"repos/{cfg().repo}/issues?state=open&per_page=100", "--jq",
              r'.[] | select(.pull_request | not) | select((.sub_issues_summary.total // 0) > (.sub_issues_summary.completed // 0)) | .number')
     return {int(n) for n in out.split() if n.isdigit()}
 
@@ -559,11 +559,11 @@ def closes(body, has_open_sub_issue=False):
     session). Partly, an answer or an action for the owner, an open sub-issue, no At a glance or a missing row: False (refs)."""
     if has_open_sub_issue:
         return False
-    parsed = glance.parse(body)
-    fit = (parsed.get("auto") or {}).get("fit")
+    fit = (glance.parse(body).get("auto") or {}).get("fit")
     if fit == "yes":
         return True
-    return fit == "no" and (parsed.get("needs_owner") or {}).get("kind") == "none"
+    raw = (glance.table(body).get("needs the owner") or "").strip().lower()
+    return fit == "no" and re.match(r"no\b", raw) is not None                # "Yes" or free text is not "nothing left": refs
 
 
 def closing_lines(rows, parents=frozenset()):

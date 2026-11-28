@@ -523,6 +523,9 @@ def glance_body(auto, needs=None):
     (glance_body("⛔ No: attended", "Answer: which colour?"), (), "refs"),             # no + an answer
     (glance_body("⛔ No: attended", "Act: run the deploy"), (), "refs"),               # no + an action
     (glance_body("⛔ No: attended"), (), "refs"),                                       # no, no Needs row: not sure
+    (glance_body("⛔ No: attended", "Yes"), (), "refs"),                                # anything but No is refs
+    (glance_body("⛔ No: attended", "Owner to check the deploy"), (), "refs"),
+    (glance_body("⛔ No: attended", "Nothing"), (), "refs"),
     (glance_body("🟡 Partly: the owner checks it", "No"), (), "refs"),                  # partly
     (glance_body("✅ Yes", "No"), (7,), "refs"),                                        # a parent with an open sub-issue
     (glance_body("⛔ No: attended", "No"), (7,), "refs"),
@@ -549,6 +552,7 @@ def test_open_sub_issues_are_read_once_per_release_pull_request(monkeypatch):
     issues = [{"number": n, "title": "T", "body": "", "type": None, "commits": []} for n in (4, 9)]
     body = notes.release_body(rows, issues)
     assert body.rstrip().endswith("Closes #4\nrefs #9") and len(calls) == 1
+    assert "issues?state=open" in calls[0][2] and "state=all" not in calls[0][2]
     calls.clear()
     notes.release_body([{"number": 4, "body": glance_body("🟡 Partly: x", "No")}], issues[:1])
     assert calls == []                                                                  # nothing would close: nothing to read
