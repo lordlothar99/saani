@@ -1,5 +1,5 @@
-"""`saani doctor`: the issues whose profile is incorrect (docs/SAANI.md, "Issues with an incorrect profile"). Read-only: it never writes to
-GitHub (the owner fixes the labels and statuses it names).
+"""`saani doctor`: the issues whose profile is incorrect (docs/SAANI.md, "Issues with an incorrect profile"). The list is read-only; only
+`--fix` writes (saani/history.py: the diagnosis from the issue's history, and the fix).
 
 The one resolver (saani/profile.py) gives each issue its place, a confidence and the signals that contradict the place. `problems` turns
 those into plain words, with the contradictions the owner named:
@@ -131,6 +131,14 @@ def status_line():
 
 
 def cmd_doctor(args):
+    fix, why, numbers = (getattr(args, k, d) for k, d in (("fix", False), ("why", False), ("numbers", None)))
+    if getattr(args, "dry_run", False) and not fix:
+        raise SystemExit("saani doctor: --dry-run goes with --fix")
+    if args.json and (fix or why or numbers):
+        raise SystemExit("saani doctor: --json lists the issues; it does not go with --fix, --why or issue numbers")
+    if fix or why or numbers:                                 # the history of each issue, and with --fix its fix (saani/history.py)
+        from . import history
+        return history.run(args)
     rows = collect()
     print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else render(rows))
     return 1 if rows else 0
@@ -138,6 +146,12 @@ def cmd_doctor(args):
 
 def add_parsers(sub):
     p = sub.add_parser("doctor", help="list the issues whose profile is incorrect (read-only): the issue, its probable place and each contradiction; "
-                                      "exit code 1 when one is not correct")
+                                      "exit code 1 when one is not correct. With issue numbers or --why: where each one's path went wrong, from its "
+                                      "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
+    p.add_argument("numbers", nargs="*", type=int, metavar="N", help="only these issues (default: every issue with an incorrect profile)")
     p.add_argument("--json", action="store_true", help="print the list as JSON")
+    p.add_argument("--why", action="store_true", help="say where each issue's path went wrong (its timeline, comments and git)")
+    p.add_argument("--fix", action="store_true", help="set the labels and the status of each issue right, and comment what was changed and "
+                                                      "how to undo it (never reopens, closes or moves a milestone)")
+    p.add_argument("--dry-run", action="store_true", help="with --fix: print the commands and the comment, write nothing")
     p.set_defaults(run=cmd_doctor)

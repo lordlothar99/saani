@@ -50,7 +50,8 @@ def test_a_decision_is_a_progress_comment_with_a_decision_field_and_the_latest_o
 
 def test_every_kind_has_the_heading_of_the_comment_kinds_file():
     headings = {"started": "▶ Started", "review": "🔎 In review", "blocked": "⛔ Blocked", "question": "❓ Question", "progress": "⚙ Progress",
-                "on-dev": "✅ On dev", "in-pr": "📦 In PR", "on-main": "🚀 On main", "deployed": "✔ Deployed", "linked": "🔗 Linked", "stage": "↪ Stage"}
+                "on-dev": "✅ On dev", "in-pr": "📦 In PR", "on-main": "🚀 On main", "deployed": "✔ Deployed", "linked": "🔗 Linked", "stage": "↪ Stage",
+                "fix": "🛠 Fix"}
     assert {k: v[0] for k, v in comments.KINDS.items()} == {k: "### " + h for k, h in headings.items()}
 
 

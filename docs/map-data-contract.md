@@ -52,6 +52,7 @@ invented project, also served locally at `/mock-state.json`).
 | `milestones[]` | the milestone strip: `title`, `open`, `closed`, `checks` (the number of its open "Live checks ..." issue, or null), `ready` (everything closed, something done) |
 | `hygiene[]` | the tidy-up strip, only the kinds that are not empty: `{kind, issues[]}`; `kind` is `no_milestone` (open, not an idea). The profile's contradictions are `problems[]` now |
 | `problems[]` | `/api/state` only: the issues whose profile is incorrect, as `saani doctor --json` lists them, by number: `{number, title, state, place, name, stage, confidence, problems[]}`; `place` is null (`name` "off the map") for an `idea` that carries a stage label. The map's strip names them |
+| `signals` (a card's) | the value of each signal the resolver read for the card (`{state, worktree, checks, need, status, git, labels, pr, deploy, milestone, idea}`); `saani doctor --fix` settles from it. The map and the kanban do not draw it |
 | `problems` (a card's) | `/api/state` only: the contradictions of the card's profile in plain words (`["closed, yet labelled in-dev"]`), `[]` when the profile is correct. The map draws a warning triangle on the block and lists them in the popup; the kanban's card lists them under an "incorrect profile" badge |
 | `crew[]` | the Claude Code sessions: `session`, `name` (folder name only), `branch`, `model`, `state`, `age_min`, `issue` |
 | `sample` | sample only: `taken`, `note`, `staged` |

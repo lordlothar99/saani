@@ -599,7 +599,8 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(),
                              "prompt": prompt_for(n, col, need),
                              "runs": [r for r in runs if w and r.get("checkout") == w["folder"]],
                              "place": found.place, "confidence": found.confidence, "agree": list(found.agree),
-                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found)})
+                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found),
+                             "signals": signals})        # what `saani doctor --fix` settles from (saani/history.py)
     order = lambda c: (milestone_key(c.get("milestone")), c["number"])
     return [{"id": key, "title": title, "hint": hint, "cards": sorted(columns[key], key=order),
              "prompt": column_prompt(key, [c["number"] for c in columns[key]], pr),

@@ -101,7 +101,7 @@ flowchart TB
 | `saani guard` | The plugin's Claude Code hook before every tool call and after every Bash call (below, The guard): JSON on stdin, a decision on stdout during an auto run, nothing otherwise. |
 | `saani ci status\|sync\|pr\|merged\|place` | Hybrid CI (below). `ci pr` also posts `In PR` on the issues the pull request names, `ci merged` posts `On main` on those it relabels. |
 | `saani kpis [--since D] [--until D] [--baseline] [--json]` | The numbers over a window (below). |
-| `saani doctor [--json]` | The issues whose profile is incorrect, read-only (below, Issues with an incorrect profile). Exit code 1 when one is found, 0 when every profile is clean. `saani status --doctor` also says how many there are. |
+| `saani doctor [--json] [--why] [--fix [--dry-run]] [N ...]` | The issues whose profile is incorrect, read-only (below, Issues with an incorrect profile). Exit code 1 when one is found, 0 when every profile is clean. `saani status --doctor` also says how many there are. With issue numbers or `--why`: where each path went wrong; with `--fix`: the fix, `--dry-run` writes nothing (below, Where an issue's path went wrong). |
 | `saani release pr [--dry-run]` | The one integration -> production pull request, opened or updated: the notes of its issues, `Closes #n` (Auto yes) or `refs #n` lines, the shared milestone (removed when they do not share one); refused unless `[release] version_file` is higher than production's (below, Releases). |
 | `saani release create <version> [--target SHA] [--from-pr N \| --milestone TITLE \| --notes-file FILE]` | The GitHub release `v<version>` by hand (also for past versions; exactly one source of notes). Created on `--target` (default: the head of the production branch, resolved to its SHA and printed) with the notes of the pull request's or milestone's issues, or the file (an empty `--notes-file` or `--milestone` is refused). A release that already exists only has its notes edited. A tag that exists without a release is never moved: the release is made on the tag's commit (an annotated tag is peeled), and a `--target` at another commit is refused. A release is "latest" only when it is on the production head (else `--latest=false`). Prints what it did (below, Releases). |
 | `saani release notes <milestone> \| --pr N [--short] [--post]` | The release notes, written from the GitHub issues (the CHANGELOG is frozen). Under each issue's line, the subject of each non-merge commit that references it (`refs #n`, as `saani kpis` reads them), oldest first, never a merge commit, trailers never shown, repeats and the subject that repeats the title left out. The range: with `--pr`, the pull request's commits; with a milestone, `git log --no-merges` over `origin/<production>` and `origin/<integration>` (fetch first). Only when git finds nothing (a squash-merged repository), the commits named by the issue's `On dev` comments, merges left out. `--short`: the issue lines only. The milestone's issues that are closed or labelled `[labels] in_main`, or with `--pr N` the issues the pull request names with `refs #n` in its body and commits; as Markdown grouped by the issue Type (REST `type.name`, in the order of `[issues] types`, untyped ones under "Other"), one line each: `#n Title: first sentence under the issue's ## Result` (the issue templates' heading; also `## Results` or `## Result:`, any case; the title alone when there is no Result, or it starts with a table or a code fence; a subheading under it is passed over; `e.g.`, `i.e.`, `etc.` and `vs.` do not end the sentence). With `--pr`, a `refs #n` that is a pull request or cannot be read is skipped with a warning. A `gh` failure stops with gh's message, never an empty list. Nothing is written without `--post`: with `--pr`, the pull request body's `## Release notes` section is set (replaced or appended, `gh pr edit`); with a milestone, the notes of the GitHub release tagged with the milestone's title are replaced (`gh release edit`); no such release is refused (creating one would tag a commit). |
@@ -269,6 +269,34 @@ The map and the kanban draw each such issue at its probable place with a warning
 issues and `saani doctor`; it replaces the hygiene strip's `closed_labelled` and `landed_unlabelled` (the strip keeps `no_milestone`).
 `saani status --doctor` ends with "N issues have an incorrect profile: saani doctor" (or says all is clean, or that GitHub could not be
 read); plain `saani status` reads no GitHub, as before. The state's `problems[]` and each card's `problems` are in docs/map-data-contract.md.
+
+### Where an issue's path went wrong, and the fix
+`saani doctor N ...` (or `--why` for all of them) reads the history of each issue with an incorrect profile in time order, from three
+places (saani/history.py): GitHub's timeline (labels, close and reopen, milestone, the commits that reference it), its comments (the
+machine lines of "Issue statuses"; for an older issue with none, the comment's heading), and git (the commits `refs #n` on the
+integration and production branches, the release pull requests that listed it). Each change is attributed:
+- **Saani**: a label event that a machine line (or an older comment's heading: On dev, On main, Question) names within two minutes;
+- **the owner** (or another tool): a label, close or reopen with no such line; and a status that differs from the last status Saani logged
+  (GitHub records no status change). An issue closed by a commit is closed by the release merge.
+
+It then says, in plain words, where the path went wrong: "`in-dev` set by `saani land` on 2026-11-27; closed by the owner by hand on
+2026-11-28; where it went wrong: `in-dev` never removed." The cases it names: a clean path; closed by hand with `in-dev`; a status moved by
+hand; a label removed by hand; a command run outside Saani (commits with no `saani land` / `ci merged` line); an older issue (headings only).
+
+`saani doctor --fix [N ...] [--dry-run]` sets the profile right. The owner's decision of 2026-11-28: the owner's latest manual change wins,
+the other signals are aligned with it, and what is left follows the place's order of trust (status, then git, then labels by default; `[pipeline]`
+in saani.toml). It sets labels and the status only: it never reopens a closed issue, never closes an open one, never changes a milestone,
+never adds `in-main` or an `in-dev` that git does not back. It then writes one `Fix` comment with the diagnosis, what was changed, why, how to
+undo it, and the machine line (`by=saani cmd=fix`). `--dry-run` prints the commands and the comment and writes nothing. A fix `gh` refuses is a
+warning, never a half-written state (the labels are put back when the status is refused). What the order cannot settle is left as it is and
+commented once as a `Question` (it carries `Profile question (saani doctor)`): both readings, the owner's latest change and the order of
+trust alone, and a recommendation; so are two manual changes in an unknown order (a status moved by hand has no time) and an issue the plan
+would leave wrong. An `idea` is left alone. Exit code 1 when an issue still has an incorrect profile after the command.
+
+**An auto run fixes at its start**, once, before the first pick (`saani doctor --fix`, skills/auto/SKILL.md): no step for the owner; each fix is
+journaled (kind `fix`, for any issue, not only those the run started) and the run's report lists them under "Profiles fixed or asked at the
+start". The guard must allow `saani doctor` with `--fix` and no other argument (`SAANI_SPEC` in saani/guard.py); the label, status and comment
+forms it uses are done by `saani` itself.
 
 ## The map and the kanban page
 `saani ui` (aliases `saani map`, `saani board`) serves `http://127.0.0.1:<port>/` on this PC only (any other Host is refused), refreshed
