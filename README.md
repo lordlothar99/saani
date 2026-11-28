@@ -136,6 +136,7 @@ saani land --worktree ../webshop-wt/42-<slug>   # lock → merge dev → rebuild
 | `saani prune [--dry-run]` | `/saani:prune` | delete merged branches and finished auto runs (Claude shows the list and asks first) |
 | `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | CI where `[ci] where` says: GitHub Actions (a private repo within its free minutes, a public one without a budget) with the PC as fallback, or always the PC (`local`) |
 | `saani kpis [--baseline]` | `/saani:kpis` | issues landed per day, conflicts by file, test waits, tokens and estimated cost |
+| `saani doctor [--json]` | `/saani:doctor` | the issues whose profile is incorrect (a label, status, worktree or commit that contradicts their place), each with its probable place and the contradictions in words; read-only, exit code 1 when one is found |
 | `saani progress run\|show\|watch` | `/saani:progress` | progress bar and time left for a background test run |
 
 `saani check-msg` (the commit-msg hook) and `saani guard` (the plugin's hook) are run by git and Claude Code, not by you. Claude never

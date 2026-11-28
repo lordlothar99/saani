@@ -604,12 +604,27 @@ def journal_path(run_id):
     return build_dir() / f"saani-auto-{run_id}.jsonl"
 
 
+def in_run_folder(rec):
+    """True when the current folder is the run's folder or inside it: `saani start` is run from there by the run (skills/auto/SKILL.md);
+    the owner's session runs from the main checkout (#139)."""
+    from . import guard
+    return bool(rec.get("folder")) and guard.inside(guard.norm(os.getcwd()), guard.norm(rec["folder"]))
+
+
 def journal(issue, kind, now=None, note=None):
     """While a run is on, one JSON line {time, issue, kind[, note]} in build/saani-auto-<id>.jsonl (the report's timeline). Nothing otherwise,
-    and never an error: the journal never undoes the work it notes."""
+    and never an error: the journal never undoes the work it notes. The owner's own commands are not the run's (#139): a `started` line is
+    written only from the run's folder, and any other line of an issue only when this run started that issue (whatever the folder: the run's
+    session works from the main checkout and names the worktree). Lines with no issue (`stop`, `pick`, `stale`) are written as before."""
     try:
         rec = read_record()
-        if rec:
+        if rec and issue is not None and kind == "started":
+            ok = in_run_folder(rec)
+        elif rec and issue is not None:
+            ok = int(issue) in {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
+        else:
+            ok = bool(rec)
+        if ok:
             row = {"time": stamp(now or utc_now()), "issue": int(issue) if issue is not None else None, "kind": str(kind)}
             if note:
                 row["note"] = str(note)

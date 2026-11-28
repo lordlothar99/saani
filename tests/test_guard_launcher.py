@@ -23,7 +23,8 @@ def find_bash():
         return found
     git = shutil.which("git")
     for parent in pathlib.Path(git).resolve().parents if git else ():
-        for c in (parent / "bin" / "bash.exe", parent / "usr" / "bin" / "bash.exe"):
+        # usr/bin first: <git>/bin/bash.exe is a wrapper that puts Git's own /usr/bin ahead of the PATH it is given (#140).
+        for c in (parent / "usr" / "bin" / "bash.exe", parent / "bin" / "bash.exe"):
             if c.is_file():
                 return str(c)
     return None
