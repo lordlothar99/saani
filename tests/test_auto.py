@@ -115,6 +115,13 @@ def test_blocked_by_an_open_issue_or_a_future_date_is_left():
     assert why == {2: "blocked by #1", 4: "blocked by a date"}
 
 
+def test_a_blocker_already_on_dev_or_main_counts_as_done():
+    got, why = choose([issue(1, labels=["in-dev"]), issue(2, labels=["in-main"]), issue(3, text=body(blocked="#1")),
+                       issue(4, text=body(blocked="#2, #5")), issue(5)])
+    assert why == {1: "already on dev", 2: "already on main", 4: "blocked by #5"}
+    assert got == [3, 5]
+
+
 def test_the_owner_labels_and_the_needs_the_owner_row_leave_an_issue():
     got, why = choose([issue(1, labels=["help wanted"]), issue(2, labels=["owner-action"]), issue(3, labels=["idea"]),
                        issue(4, text=body(owner="Answer: which one?")), issue(5, text=body(owner="Act: pay"))])

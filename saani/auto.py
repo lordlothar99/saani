@@ -144,7 +144,9 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
     types = cfg().types if types is None else types
     owner_labels = {labels["answer"], labels["act"], labels["idea"]}
     here = dataclasses.replace(cfg(), labels=labels)
-    open_numbers = {i["number"] for i in issues}
+    # a blocker still open but already on dev or main counts as done (the owner's rule): it holds nobody back
+    open_numbers = {i["number"] for i in issues
+                    if not profile.landed(profile.resolve(sg := profile.read(i, statuses_on=statuses is not None, statuses=statuses, c=here), here), sg)}
     eligible, skipped, named = [], [], {}
     for i in sorted(issues, key=order_key):
         n, have, flags = i["number"], set(i.get("labels") or []), []
