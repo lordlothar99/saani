@@ -430,6 +430,7 @@ def test_post_needs_the_pull_request_and_a_run(world, monkeypatch):
 
 def test_a_left_issue_the_journal_knows_is_reported_when_github_cannot_be_read(world, monkeypatch):
     rec = record(world, started=auto.utc_now())
+    auto.journal(30, "started")
     auto.journal(30, "blocked")
     fake_world(monkeypatch, titles={30: "Dns"})
     monkeypatch.setattr(auto, "gh", lambda *a: (_ for _ in ()).throw(SystemExit("gh down")) if a[:2] == ("issue", "list") else "Dns\n")
@@ -678,9 +679,10 @@ def test_saani_land_journals_the_landing(world, monkeypatch, capsys):
     monkeypatch.setattr(core, "mark_on_dev", lambda *a, **k: True)
     land = type("A", (), {"worktree": None, "keep": True, "dry_run": False, "wait": 1, "no_comment": False})()
     monkeypatch.chdir(world.run)
+    auto.journal(12, "started")                                # the run started #12 (#139: only its issues are journaled)
     assert core.cmd_land(land) == 0
     assert "LANDED: task/12-cart" in capsys.readouterr().out
-    assert [(r["issue"], r["kind"]) for r in auto.read_journal("r1")] == [(12, "landed")]
+    assert [(r["issue"], r["kind"]) for r in auto.read_journal("r1")] == [(12, "started"), (12, "landed")]
 
 
 def land_args(**kw):
@@ -1366,6 +1368,31 @@ def test_the_run_s_issues_are_the_ones_started_in_its_journal(world):
     auto.journal(15, "started")
     auto.journal(None, "stop", note="x")
     assert auto.run_started_issues() == {12, 15}
+
+
+def test_a_command_from_the_main_checkout_writes_nothing_in_the_run_s_journal(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    monkeypatch.chdir(world.root)                              # the owner's session
+    auto.journal(136, "started")                               # saani start 136
+    auto.journal(123, "progress")                              # saani comment 123 progress
+    auto.journal(136, "landed")                                # saani land of the owner's worktree
+    assert auto.read_journal("r1") == []
+    assert auto.run_started_issues() == set()                  # so #136 is the owner's: owner_running, no slot
+
+
+def test_the_run_s_commands_on_its_issues_are_journaled_from_any_folder(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    auto.journal(12, "started")                                # saani start from the run's folder (the cwd of the world)
+    monkeypatch.chdir(world.root)                              # the run's session works from the main checkout, naming the worktree
+    auto.journal(12, "review")                                 # saani comment 12 review --worktree W
+    auto.journal(12, "blocked")
+    auto.journal(13, "review")                                 # an issue the run did not start: the owner's
+    auto.journal(13, "blocked")
+    auto.journal(12, "landed")
+    assert [(r["issue"], r["kind"]) for r in auto.read_journal("r1")] == [(12, "started"), (12, "review"), (12, "blocked"), (12, "landed")]
+    assert auto.run_parked_issues() == set()                   # landed after blocked
+    auto.journal(None, "stop", note="x")                       # lines with no issue are written as before
+    assert auto.read_journal("r1")[-1]["kind"] == "stop"
 
 
 def test_a_pick_note_is_journaled_once_while_it_stays_the_same(world):
