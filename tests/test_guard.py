@@ -248,7 +248,7 @@ DENIED = [
     ("saani review diff 12 --base origin/main", "saani command"), ("saani review diff 12 --wt {work}", "saani command"),
     ("saani review diff", "saani command"), ("saani review diff x", "saani command"), ("saani review diff 12 13", "saani command"),
     ("saani review", "saani command"), ("saani review show 12", "saani command"), ("saani review diff 12 --worktree", "saani command"),
-    ("saani land extra", "saani command"),("saani auto --id x", "saani command"), ("saani auto", "saani command"),
+    ("saani land extra", "saani command"), ("saani auto --id x", "saani command"), ("saani auto", "saani command"),
     ("saani kpis --out x", "saani command"), ("saani ui --json=1", "saani command"), ("saani ci pr --head feat/1-x", "saani command"),
     ("saani comment 12", "saani command"), ("saani progress show .env", "secret"), ("saani status -h", "saani command"),
     ("saani test --kind landing --foo -- python -m pytest -q", "saani command"),
