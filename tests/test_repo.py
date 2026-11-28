@@ -104,7 +104,10 @@ def test_every_worker_agent_is_named_like_its_file_and_has_tools_and_a_model():
     """agents/ holds only agent files; each is named like its file (used as saani:<role>), with a description, tools and a model."""
     folder = ROOT / "agents"
     files = sorted(folder.iterdir())
-    assert {p.stem for p in files} >= {"coder", "tester", "reviewer", "scribe", "researcher"}
+    assert {p.stem for p in files} == {"coder", "tester", "reviewer", "planner", "designer", "researcher", "deployer"}
+    planner = (folder / "planner.md").read_text(encoding="utf-8")
+    assert "never move" in planner.lower() and "Todo" in planner, "the planner never moves an issue to Todo"
+    assert re.search(r"^tools: .*\bArtifact\b", (folder / "designer.md").read_text(encoding="utf-8"), re.M)
     for agent in files:
         assert agent.suffix == ".md", agent
         text = agent.read_text(encoding="utf-8")

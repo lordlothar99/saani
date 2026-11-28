@@ -1794,11 +1794,20 @@
    "running": []
   },
   {
-   "name": "Scribe",
+   "name": "Planner",
    "kind": "planned",
-   "model": "Haiku",
-   "what": "issue comments and labels",
-   "file": "planned: .claude/agents/scribe.md",
+   "model": "Sonnet",
+   "what": "writes the plan in GitHub: body, Type, sub-issues, questions",
+   "file": "planned: .claude/agents/planner.md",
+   "runs": 0,
+   "running": []
+  },
+  {
+   "name": "Designer",
+   "kind": "planned",
+   "model": "Sonnet",
+   "what": "keeps the UI and its Design artifact in step",
+   "file": "planned: .claude/agents/designer.md",
    "runs": 0,
    "running": []
   },
