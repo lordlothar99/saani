@@ -1087,8 +1087,8 @@ const ROLE = {
 // A worker's look is its role's, wherever it stands: `saani:coder` (a plugin's agent), `coder` and `Coder` are all the Coder (#42)
 const roleOf = name => Object.keys(ROLE).find(k => k.toLowerCase() === String(name || "").split(":").pop().toLowerCase());
 function workerSVG(w) {
-  // The owner, 2026-11-27: each agent is a Fremen built from blocks, Minecraft style (an original figure): a stillsuit, a hooded desert
-  // cloak, a face mask and the blue-within-blue eyes; its role colour is the sash across its chest and its badge above
+  // The owner, 2026-11-27: each agent is a desert wanderer built from blocks (an original figure): a desert suit, a hooded cloak, a
+  // face mask and glowing blue eyes; its role colour is the sash across its chest and its badge above
   const role = ROLE[roleOf(w.role)] || {color: "mute", glyph: "M5 3A2 2 0 1 0 5 7A2 2 0 1 0 5 3"};
   const col = C[role.color], cloak = w.kind === "architect" ? "#7a5530" : w.kind === "built-in" ? "#7d7062" : "#a07a50";
   const suit = "#4a4038", ghost = w.kind === "planned" ? ` opacity=".5"` : "", asleep = w.state === "asleep" ? ` opacity=".55"` : "";
@@ -1105,15 +1105,15 @@ function workerSVG(w) {
   s += box(X - .4, Y - .7, 2.5, 4.8, .7, 10, cloak);                          // the cloak hanging down the back
   s += box(X, Y, 0, 2, 2, 6, suit) + box(X + 2, Y, 0, 2, 2, 6, shade(suit, .92));   // legs
   s += box(X - 2, Y, 6, 2, 2, 6, cloak);                                      // the far arm, in the cloak's sleeve
-  s += box(X, Y, 6, 4, 2, 6, suit);                                           // the stillsuit's chest
+  s += box(X, Y, 6, 4, 2, 6, suit);                                           // the desert suit's chest
   s += poly([[X, Y + 2, 10.4], [X + .9, Y + 2, 11.6], [X + 4, Y + 2, 7.4], [X + 4, Y + 2, 6.2]], col);   // the sash, in the role's colour
   s += face(X, Y + 2, 6, 0, 0, 4, .7, "#2a221c");                             // the belt
   s += box(X + 4, Y, 6, 2, 2, 6, cloak);                                      // the near arm
   s += box(X, Y - 1, 12, 4, 4, 4, cloak);                                     // the hood
   s += face(X, Y + 3, 12, .5, .3, 3.5, 3.4, "#8a6a4f");                       // the face inside it
-  s += face(X, Y + 3, 12, .5, .3, 3.5, 1.5, "#2b2420");                       // the stillsuit's face mask
+  s += face(X, Y + 3, 12, .5, .3, 3.5, 1.5, "#2b2420");                       // the face mask
   s += face(X, Y + 3, 12, 1.7, 1.5, 2.3, 1.9, "#3d332b");                     // its nose tube
-  s += face(X, Y + 3, 12, .9, 2.1, 1.7, 2.7, "#3fa9ff") + face(X, Y + 3, 12, 2.3, 2.1, 3.1, 2.7, "#3fa9ff");   // the blue-within-blue eyes
+  s += face(X, Y + 3, 12, .9, 2.1, 1.7, 2.7, "#3fa9ff") + face(X, Y + 3, 12, 2.3, 2.1, 3.1, 2.7, "#3fa9ff");   // the glowing blue eyes
   s += `<g transform="translate(0,-37)">${w.state === "working" ? `<circle class="halo" r="9" fill="${col}" opacity=".25"/>` : ""}<circle r="7" fill="${C.night}" stroke="${col}" stroke-width="1.4"/>` +
        `<path d="${role.glyph}" transform="translate(-4.5,-4.5) scale(.9)" fill="none" stroke="${col}" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></g></g>`;
   return s;
