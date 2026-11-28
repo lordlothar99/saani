@@ -50,7 +50,7 @@ def test_a_decision_is_a_progress_comment_with_a_decision_field_and_the_latest_o
 
 def test_every_kind_has_the_heading_of_the_comment_kinds_file():
     headings = {"started": "▶ Started", "review": "🔎 In review", "blocked": "⛔ Blocked", "question": "❓ Question", "progress": "⚙ Progress",
-                "on-dev": "✅ On dev", "in-pr": "📦 In PR", "on-main": "🚀 On main", "deployed": "✔ Deployed", "linked": "🔗 Linked"}
+                "on-dev": "✅ On dev", "in-pr": "📦 In PR", "on-main": "🚀 On main", "deployed": "✔ Deployed", "linked": "🔗 Linked", "stage": "↪ Stage"}
     assert {k: v[0] for k, v in comments.KINDS.items()} == {k: "### " + h for k, h in headings.items()}
 
 
@@ -96,7 +96,7 @@ def test_the_command_posts_with_gh_and_a_dry_run_prints_instead(monkeypatch, cap
     ns.dry_run = False
     assert comments.cmd_comment(ns) == 0
     assert [tuple(c[:3]) for c in calls] == [("gh", "issue", "comment"), ("gh", "issue", "edit")]
-    assert "| Context | Asks |" in calls[0][-1] and calls[0][-1].endswith("Which?")
+    assert "| Context | Asks |" in calls[0][-1] and "\nWhich?\n\n<!-- saani:stage v=1 " in calls[0][-1]
 
 
 def test_a_bad_field_is_refused():

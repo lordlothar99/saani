@@ -189,8 +189,18 @@ def read_open_issues(io):
     return [{**r, "status": from_rest(r.get("status"))} for r in (json.loads(line) for line in out.splitlines() if line.strip())]
 
 
+STEP_PLACE = {"backlog": "backlog", "todo": "todo", "started": "works", "review": "works"}     # the place a status alone puts an issue in
+
+
+def stage_of(old, step, new):
+    """The `stage` of the comment of a status change alone (comments.post): the places of the old status name (None: no status; `?`
+    when it is not one of Saani's steps) and of `step`, and the status set."""
+    before = STEP_PLACE.get(step_of({"name": old, "category": None}) if old else None) or ("backlog" if not old else "?")
+    return {"from": before, "to": STEP_PLACE[step], "labels": [], "status": new}
+
+
 def cmd_sync(args):
-    from . import auto, core
+    from . import auto, comments, core
     io = io_default()
     statuses = available(io, strict=True)
     if not statuses:
@@ -202,15 +212,23 @@ def cmd_sync(args):
     branches = core.git("branch", "-a", "--format=%(refname:short)", check=False).stdout.splitlines()
     started, _ = auto.started_issues(folders, branches)
     rows = sync_plan(read_open_issues(io), set(started), statuses)
-    for n, old, new, _, why in rows:
+    for n, old, new, step, why in rows:
         print(f"  #{n:<5} {old or 'no status':12} -> {new:12} ({why})")
+        if not args.apply:
+            print(f"          the comment would end with {comments.machine_line('stage', stage_of(old, step, new), 'status sync')}")
     if not rows:
         print("every open issue already has its status")
         return 0
     if not args.apply:
         print(f"{len(rows)} issue(s) would move: run again with --apply")
         return 0
-    moved = sum(1 for n, _, _, step, _ in rows if advance(n, step, io))
+    moved = 0
+    for n, old, new, step, why in rows:
+        name = advance(n, step, io)
+        if name:
+            moved += 1
+            comments.try_post(n, "stage", {"From": old or "no status", "To": name, "Why": why}, io=io, stage=stage_of(old, step, name),
+                              cmd="status sync")      # a status change alone: GitHub does not record it, so the comment does
     print(f"{moved} of {len(rows)} issue(s) moved")
     return 0 if moved == len(rows) else 1
 

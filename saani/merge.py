@@ -206,7 +206,7 @@ def merge_it(args):
               f"when it is merged, run saani ci merged {n}")
         return 1
     print(f"merged #{n} into {c.production}")
-    code = ci.cmd_merged(gh, n)
+    code = ci.cmd_merged(gh, n, "merge")
     release_code, next_line = release_step(n, (after.get("mergeCommit") or {}).get("oid"))
     code = release_code or code
     if not args.deploy:

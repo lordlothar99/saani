@@ -10,7 +10,7 @@ import json
 import re
 import subprocess
 
-from . import config, profile, status
+from . import config, profile, stagelog, status
 
 # kind: (heading, label key to add, label key to remove)
 KINDS = {
@@ -24,6 +24,18 @@ KINDS = {
     "on-main": ("### 🚀 On main", None, None),
     "deployed": ("### ✔ Deployed", None, None),
     "linked": ("### 🔗 Linked", None, None),
+    "stage": ("### ↪ Stage", None, None),            # a status change alone: no other comment would say it (`status sync --apply`)
+}
+# kind: (place left, place reached, command) of the stage change the kind reports: the comment ends with its machine line (saani/stagelog.py).
+# A kind that is not here (progress, blocked, linked) changes no stage; `stage` is told its places by the caller (`post(stage=...)`).
+STAGE = {
+    "started": ("todo", "works", "start"),
+    "review": ("works", "works", "comment review"),
+    "question": (stagelog.UNKNOWN, "you", "comment question"),
+    "on-dev": ("yard", "depot", "land"),
+    "in-pr": ("depot", "tower", "ci pr"),
+    "on-main": ("tower", "pad", "ci merged"),
+    "deployed": ("pad", "citadel", "deploy"),
 }
 # kind: the place a comment of that kind says the issue reached; its label change is that place's arrival (saani/profile.py): On dev ->
 # Caravan Depot (in-dev added), On main -> Launch Pad (in-main added, in-dev removed)
@@ -62,6 +74,35 @@ def label_changes(kind):
         _, add, one = KINDS[kind]
         remove = [one] if one else []
     return (labels.get(add) if add else None), [labels.get(k) for k in remove]
+
+
+def run_id():
+    """The id of the auto run that is on, or None (never an error)."""
+    try:
+        from . import auto
+        return (auto.read_record() or {}).get("id")
+    except (Exception, SystemExit):
+        return None
+
+
+def machine_line(kind, stage=None, cmd=None):
+    """The hidden machine line (saani/stagelog.py) of a comment of `kind`, or None when the kind changes no stage. The labels are the kind's
+    label change, the status the step its comment moves the issue to (the configured name; only forward, so an issue already further is
+    not moved: the line says what the step sets). `stage`: {from, to, labels (signed names), status} overrides what the caller knows better;
+    `cmd`: the command (default: the one that posts the kind)."""
+    base = STAGE.get(kind)
+    if not base and not stage:
+        return None
+    frm, to, default_cmd = base or (stagelog.UNKNOWN, None, kind)
+    stage = stage or {}
+    add, remove = label_changes(kind)
+    step = STATUS_STEP.get(kind)
+    named = cfg().status_names.get(step) if step and status.enabled() else None
+    to, frm = stage.get("to", to), stage.get("from", frm)
+    labels, set_status = stage.get("labels", stagelog.signed(add, remove)), stage.get("status", named)
+    if frm == to and not labels and not set_status:               # nothing moved: no line
+        return None
+    return stagelog.line(to, cmd or default_cmd, frm, labels, set_status, run_id())
 
 
 def parse_fields(pairs):
@@ -154,17 +195,20 @@ def apply_labels(number, kind, io=None):
         (io or Direct()).write(*cmd)
 
 
-def post(number, kind, fields=None, text="", io=None, labels=True, once=None, needs=None):
+def post(number, kind, fields=None, text="", io=None, labels=True, once=None, needs=None, stage=None, cmd=None):
     """Comment issue `number` with a comment of `kind`, then apply the kind's label change (`labels=False`: the caller did).
     `once`: a needle; nothing is posted (False returned) when a comment of the issue already has the heading and the needle.
     `needs`: label names; nothing is posted unless the issue carries one of them. Both share one read of the issue.
+    A kind that changes a stage ends with its machine line (`machine_line`; `stage` and `cmd` as there), also in a dry run.
     Returns True when posted. A refusal by gh raises SystemExit."""
     io = io or Direct()
     if once or needs:
         have, bodies = issue_state(number, io)
         if (needs and not have & set(needs)) or (once and has_comment(bodies, kind, once)):
             return False
-    io.write("gh", "issue", "comment", str(number), "--repo", cfg().repo, "--body", render(kind, fields, text))
+    body = render(kind, fields, text)
+    mark = machine_line(kind, stage, cmd)
+    io.write("gh", "issue", "comment", str(number), "--repo", cfg().repo, "--body", body + "\n\n" + mark if mark else body)
     if labels:
         apply_labels(number, kind, io)
     if kind in STATUS_STEP:
@@ -200,14 +244,14 @@ def cmd_comment(args):
         raise SystemExit("--worktree is for the review kind only (it names the worktree whose commit the comment records)")
     if args.kind == "review":
         fields = review_fields(fields, args.issue, worktree)
-    post(args.issue, args.kind, fields, args.text or "", Direct(args.dry_run))
+    post(args.issue, args.kind, fields, args.text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
     return 0
 
 
 def add_parsers(sub):
     p = sub.add_parser("comment", help="comment an issue with a status kind (.github/COMMENT_KINDS.md) and set its label")
     p.add_argument("issue", type=int)
-    p.add_argument("kind", choices=list(KINDS))
+    p.add_argument("kind", choices=[k for k in KINDS if k != "stage"])      # `stage` is posted by `status sync` with its places
     p.add_argument("--text", help="the body, under the fields")
     p.add_argument("--field", action="append", metavar="KEY=VALUE", help="a column of the one-row table (repeatable)")
     p.add_argument("--worktree", help="review only: the worktree whose HEAD and diff hash the comment records (saani review diff reads them)")

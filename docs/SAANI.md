@@ -657,6 +657,23 @@ merge and which stay open (`refs`) and each label change, and that of `deploy` t
 that leaves the status alone says why in one line (`status of #12 unchanged (review): already In review`, or: statuses are off in
 saani.toml, the repo has none, they could not be read, the issue was not found) and never fails the command.
 
+#### What is logged, and why
+GitHub's timeline records labels, close and reopen with an actor, but the actor is always the owner (Saani uses the owner's `gh` login, so
+it cannot tell Saani's change from the owner's), and it records no status change at all. So each comment Saani posts that changes a stage
+ends with one hidden machine line (`saani/stagelog.py`, written by `stagelog.line()`, read back in order and with its time by
+`stagelog.read()`):
+
+`<!-- saani:stage v=1 from=todo to=works labels=+in-dev,-in-main status=In progress by=saani cmd=start run=2026-11-27_2036 -->`
+
+`from` and `to` are places (the ids of the profile table, "Where an issue is"; `from=?` when the step does not know it), `labels` what was
+added (+) or removed (-), `status` the status the step sets, `by` who, `cmd` the command, `run` the auto run's id when one is on. `v` is the
+format's version (only `v=1` is read). A step writes it when it changes a label, a status or the place, and only then: `start`, `comment
+review` and the other kinds that set a label or a status, `land`, `ci pr`, `ci merged`, `merge`, `deploy`. A status change alone
+(`status sync --apply`) has a short comment of its own, `### ↪ Stage` (from, to, why), with the line. The dry runs print the line they
+would write. The `status` field is the status the step sets (the configured name): a step that finds the issue already further leaves the
+status alone, and the line still names it. A comment the owner edited so that its line no longer parses is ignored, with a warning;
+comments from before this change have no line. Reading the log to find an issue's stage is not done here.
+
 ## Deploy
 `saani deploy` (`saani merge --deploy` runs it after the merge; the `saani:deployer` agent runs only its `--dry-run`, reads the logs and
 explains a failure: the main session, which sees the owner, runs the real deploy). Settings: `[deploy]` in saani.toml (docs/CONFIG.md).

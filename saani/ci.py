@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import time
 
-from . import comments, config, core, profile, status
+from . import comments, config, core, profile, stagelog, status
 
 LOG_NAME = "saani-ci.json"
 
@@ -332,9 +332,9 @@ def cmd_pr(run, head=None, force_pc=False):
     return 0 if state == "success" else 1
 
 
-def cmd_merged(run, number):
+def cmd_merged(run, number, cmd="ci merged"):
     """After a merge: the relabel (GitHub's workflow when it is on (sync); otherwise, or when it was refused, `[ci] relabel` or gh here) and the
-    removal of the auto runs that are finished."""
+    removal of the auto runs that are finished. `cmd`: the command the stage line of the comments names (`saani merge` passes its own)."""
     c = cfg()
     pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "state,mergedAt,title,body,commits,mergeCommit") or {}
     if pr.get("state") != "MERGED":
@@ -348,7 +348,7 @@ def cmd_merged(run, number):
         if ok:
             print(f"the relabel ran on GitHub (run {ok[0]['databaseId']}): nothing to do here")
             log({"job": "relabel", "pr": number, "place": "github", "result": "passed"})
-            comment_on_main(run, number, pr)
+            comment_on_main(run, number, pr, cmd)
             drop_in_main_from_closed(run, number, pr)
             core.remove_auto_runs(core.finished_auto_runs(before=merged_at(pr)), run.dry)
             return 0
@@ -365,7 +365,7 @@ def cmd_merged(run, number):
     else:
         code = relabel_issues(run, number, pr)
     if code == 0:
-        comment_on_main(run, number, pr)
+        comment_on_main(run, number, pr, cmd)
         if c.relabel:
             drop_in_main_from_closed(run, number, pr)
     core.remove_auto_runs(core.finished_auto_runs(before=merged_at(pr)), run.dry)
@@ -463,15 +463,26 @@ def comment_in_pr(run, number, url=None):
             comments.try_post(n, "in-pr", fields, io=run, once=f"#{number}", needs={c.labels["in_dev"]})
 
 
-def comment_on_main(run, number, pr):
+def merge_stage(n, pr):
+    """The stage change `On main` reports on issue `n` when it differs from the default (the Launch Pad): an issue the merge closes in a
+    project without a deploy ends in the Citadel, with no stage label (its profile); None otherwise."""
+    c = cfg()
+    if c.deploy_command or n not in closes_named(pr):
+        return None
+    _, remove = profile.arrival("citadel")
+    return {"to": "citadel", "labels": stagelog.signed(None, [c.labels[k] for k in remove])}
+
+
+def comment_on_main(run, number, pr, cmd="ci merged"):
     """`On main` on each named issue that carries in-main or in-dev, once per pull request: after the merge is confirmed, whoever did the
-    relabel (this is also the retry of a run that stopped halfway). A gh failure only warns."""
+    relabel (this is also the retry of a run that stopped halfway). A gh failure only warns. It ends with the stage line, `cmd` its command."""
     c = cfg()
     oid = (pr.get("mergeCommit") or {}).get("oid")
     fields = {"PR": f"#{number}", **({"Merge commit": oid[:7]} if oid else {})}
     for n in issues_named(pr):
         if n != number:
-            comments.try_post(n, "on-main", fields, io=run, labels=False, once=f"#{number}", needs={c.labels["in_main"], c.labels["in_dev"]})
+            comments.try_post(n, "on-main", fields, io=run, labels=False, once=f"#{number}", needs={c.labels["in_main"], c.labels["in_dev"]},
+                              stage=merge_stage(n, pr), cmd=cmd)
 
 
 def relabel_issues(run, number, pr):
@@ -528,6 +539,7 @@ def preview_status(run, number):
             if dev in have:
                 print(f"dry-run: #{n}: {dev} -> {main}")
             status.advance(n, "review", run)
+        print(f"dry-run: #{n}: the comment ends with {comments.machine_line('on-main', merge_stage(n, pr), 'merge')}")
 
 
 def run_command(args):

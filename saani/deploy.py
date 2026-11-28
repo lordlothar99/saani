@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 
-from . import ci, comments, config, glance, kpis, merge
+from . import ci, comments, config, glance, kpis, merge, stagelog
 
 
 class Stop(Exception):
@@ -271,7 +271,8 @@ def step_after(gh, sha, found, log_name):
     for n, labels in found:                       # open or closed: the merge closed them, the deploy only records itself
         drop = labels_to_drop(labels)
         try:
-            posted = comments.try_post(n, "deployed", {"Commit": sha[:7], "Log": log_name}, io=gh, labels=False, once=sha[:7])
+            posted = comments.try_post(n, "deployed", {"Commit": sha[:7], "Log": log_name}, io=gh, labels=False, once=sha[:7],
+                                   stage={"labels": stagelog.signed(None, drop)})
             if drop:
                 gh.write("gh", "issue", "edit", str(n), "--repo", c.repo, *[x for label in drop for x in ("--remove-label", label)])
             print(f"   #{n}: " + ("commented ✔ Deployed" if posted else "already commented (or the comment failed)")

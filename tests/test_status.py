@@ -288,6 +288,10 @@ def test_sync_prints_the_plan_and_applies_only_with_apply(fresh, monkeypatch, ca
     out = capsys.readouterr().out
     assert "#7" in out and "In review" in out and "on dev or main" in out
     assert set_to(gh) == (["S4"] if apply else []) and (("would move" in out) != apply)
+    stage = [w for w in gh.writes if w[:3] == ("gh", "issue", "comment")]          # a status change alone is logged: comment with the line
+    assert (len(stage) == 1 and stage[0][-1].startswith("### ↪ Stage") and "to=works status=In review by=saani cmd=status sync" in stage[0][-1]) \
+        == apply
+    assert ("the comment would end with <!-- saani:stage v=1" in out) != apply
 
 
 def test_saani_status_sync_is_wired(monkeypatch):
