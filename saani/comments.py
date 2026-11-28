@@ -25,6 +25,7 @@ KINDS = {
     "deployed": ("### ✔ Deployed", None, None),
     "linked": ("### 🔗 Linked", None, None),
     "stage": ("### ↪ Stage", None, None),            # a status change alone: no other comment would say it (`status sync --apply`)
+    "fix": ("### 🛠 Fix", None, None),                # `saani doctor --fix` sets an issue's labels and status right (saani/history.py)
 }
 # kind: (place left, place reached, command) of the stage change the kind reports: the comment ends with its machine line (saani/stagelog.py).
 # A kind that is not here (progress, blocked, linked) changes no stage; `stage` is told its places by the caller (`post(stage=...)`).
@@ -218,7 +219,7 @@ def post(number, kind, fields=None, text="", io=None, labels=True, once=None, ne
         apply_labels(number, kind, io)
     if kind in STATUS_STEP:
         status.advance(number, STATUS_STEP[kind], io)
-    if kind != "on-dev" and not getattr(io, "dry", False):      # a landing is journaled by `saani land` itself
+    if kind not in ("on-dev", "fix") and not getattr(io, "dry", False):      # a landing is journaled by `saani land`, a fix by `saani doctor --fix`
         from . import auto
         auto.journal(number, kind)
     return True
@@ -256,7 +257,7 @@ def cmd_comment(args):
 def add_parsers(sub):
     p = sub.add_parser("comment", help="comment an issue with a status kind (.github/COMMENT_KINDS.md) and set its label")
     p.add_argument("issue", type=int)
-    p.add_argument("kind", choices=[k for k in KINDS if k != "stage"])      # `stage` is posted by `status sync` with its places
+    p.add_argument("kind", choices=[k for k in KINDS if k not in ("stage", "fix")])      # `stage` is posted by `status sync`, `fix` by `doctor --fix`: with their places
     p.add_argument("--text", help="the body, under the fields")
     p.add_argument("--field", action="append", metavar="KEY=VALUE", help="a column of the one-row table (repeatable)")
     p.add_argument("--worktree", help="review only: the worktree whose HEAD and diff hash the comment records (saani review diff reads them)")

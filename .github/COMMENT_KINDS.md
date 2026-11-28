@@ -17,11 +17,12 @@ to In review (only forward; docs/SAANI.md, Issue statuses).
 | `### ✔ Deployed` | `saani deploy` posts it on each issue of the deployed range, open or closed, once per commit (it closes nothing: the merge of the release pull request closed the `Closes #n` issues) and removes `in-main` / `in-dev` | commit, deploy log; live checks done, follow-up issues |
 | `### 🔗 Linked` | a related issue appears | a table: issue, relation |
 | `### ↪ Stage` | `saani status sync --apply` posts it when only the GitHub status of an issue moves (no other comment would say so) | from, to, why (the statuses), and the machine line |
+| `### 🛠 Fix` | `saani doctor --fix` posts it when it sets an issue's labels and status right | labels and status changed, the diagnosis (where the path went wrong), why, how to undo it, and the machine line (`cmd=fix`). An issue it cannot settle gets a `Question` instead |
 
 `saani comment <n> <kind> [--text ...] [--field KEY=VALUE ...]` posts any of them (kinds: started, review, blocked, question, progress,
 on-dev, in-pr, on-main, deployed, linked), as a one-row table of the fields, a blank line, then the text, and sets the matching label.
 
-**The machine line.** A comment that changes a stage (started, review, question, on-dev, in-pr, on-main, deployed, stage) ends with one
+**The machine line.** A comment that changes a stage (started, review, question, on-dev, in-pr, on-main, deployed, stage, fix) ends with one
 hidden line, written by `saani/stagelog.py`: `<!-- saani:stage v=1 from=yard to=depot labels=+in-dev status=In review by=saani cmd=land -->`
 (`from`, `to`: places of the profile table; `labels`: added `+` and removed `-`; `status`: the status the step really sets, left out when none
 moves; `cmd`; `run`: the auto run's id). It is the last line of the comment, there because GitHub does not record status changes and its actor

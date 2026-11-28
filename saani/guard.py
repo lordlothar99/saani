@@ -1018,6 +1018,7 @@ SAANI_SPEC = {
     ("status",): ({"--stats": False}, []),
     ("comment",): ({"--text": True, "--field": True, "--dry-run": False, "--worktree": True}, [r"\d+", r"[a-z-]+"]),
     ("review", "diff"): ({"--worktree": True}, [r"\d+"]),          # read-only; no --base: a ref given to git is not checked here
+    ("doctor",): ({"--fix": False, "--dry-run": False, "--json": False, "--why": False}, []),   # the run's step 0b; no issue numbers
     ("kpis",): ({"--since": True, "--until": True, "--baseline": False, "--ref": True, "--json": False}, []),
     ("ui",): ({"--port": True, "--open": False, "--json": False}, []),
     ("progress", "show"): ({}, [r".+"]),

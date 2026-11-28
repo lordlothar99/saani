@@ -13,7 +13,8 @@ The status page answers four questions, in plain words:
    the integration branch, not yet on production), the release pull request and the deploy, the order of trust deciding when they
    disagree (`[pipeline]`; default: status, then git, then labels). The columns: Waiting for you (your answer or your action), Ready
    (open, nothing blocks it, nobody on it yet), Building (a worktree with work in it), Testing (tests running in its worktree, or the
-   final check of `saani land`), Ready to land, Merged on the integration branch, To deploy, To close (nothing to deploy), Live checks
+   final check of `saani land`), Ready to land, Merged on the integration branch, To deploy (an open issue on production with nothing to
+   deploy too: the hygiene strip flags it), Live checks
    (the open "Live checks ..." issue of a milestone whose release is merged), Deployed (closed in the last LIVE_DAYS days, folded). Each
    card carries its place and whether it is sure or probable. Issues labelled idea stay off. Each card gives a prompt to paste to Claude Code
    (prompt_for): the owner talks to one agent, Claude Code, which starts the workers.
@@ -72,7 +73,6 @@ COLUMNS = [
                                 "it back to Building. Command: /saani:land."),
     ("dev", "Merged", "Done and merged into the integration branch: goes to production with the next pull request. Command: /saani:ci pr."),
     ("main", "To deploy", "Merged into production: ready to deploy. Goes live with the next deploy. Command: /saani:ci merged <pr>."),
-    ("close", "To close", "Merged into production, nothing of it to deploy (it touches no `[deploy] paths`): close it. Command: /saani:ci merged <pr>."),
     ("checks", "Live checks", "The checklist of the live system (an open issue titled \"Live checks ...\") of a milestone whose release is merged: every other issue of "
                               "it is closed or on production, and none waits for the deploy. It stays until you close it."),
     ("live", "Deployed", f"Last {LIVE_DAYS} days: deployed and closed. Folded by default."),
@@ -341,7 +341,7 @@ def git_signal(n, issue, landed, on_main):
     return None if cfg().labels.get("in_main", "in-main") in (issue.get("labels") or []) else "none"
 
 
-def place_of(issue, worktree=None, testing=(), closing=(), checks=(), carried=(), landed=(), session=False, statuses_on=None, on_main=None):
+def place_of(issue, worktree=None, testing=(), checks=(), carried=(), landed=(), session=False, statuses_on=None, on_main=None):
     """(signals, Result) of an issue: its place from the one resolver (saani/profile.py), with what the board has read. `checks`: the
     milestones whose release is merged (`released_milestones`, #120); `carried`: the issues the release pull request names; `landed`: the
     issues commits `refs #n` name between production and the integration branch (`landed_refs`); `on_main`: the issues commits on
@@ -352,14 +352,14 @@ def place_of(issue, worktree=None, testing=(), closing=(), checks=(), carried=()
     git = git_signal(n, issue, landed, on_main)
     signals = profile.read(issue, worktree=worktree, testing=n in testing, session=session,
                            checks=issue.get("state", "OPEN") == "OPEN" and is_live_checks(issue) and issue.get("milestone") in checks,
-                           closing=n in closing, carried=n in carried, git=git, statuses_on=statuses_on)
+                           carried=n in carried, git=git, statuses_on=statuses_on)
     return signals, profile.resolve(signals)
 
 
-def column_for(issue, worktree=None, testing=(), closing=(), checks=(), **more):
+def column_for(issue, worktree=None, testing=(), checks=(), **more):
     """The status page column of an issue (see the module's docstring), or None when it stays off the map: the column of its place
     (profile.column_of). A closed issue still labelled in-main is To deploy only with a `[deploy] command` (#115): its profile says so."""
-    signals, result = place_of(issue, worktree, testing, closing, checks, **more)
+    signals, result = place_of(issue, worktree, testing, checks, **more)
     return profile.column_of(result, signals)
 
 
@@ -390,8 +390,7 @@ def column_prompt(column, numbers, pr=None):
     return {"dev": f"Prepare the {c.integration} into {c.production} pull request (it carries {carries}): milestone, CI until green, then "
                    f"tell me what to check before I merge it.",
             "main": f"Give me the deploy command for what is on {c.production} (it carries {carries}): read those issues for deploy "
-                    f"warnings first.",
-            "close": f"Close {carries}: nothing of it is deployed (it touches no deploy path). Check each one, comment, and close it."}.get(column)
+                    f"warnings first."}.get(column)
 
 
 def milestone_key(name):
@@ -510,11 +509,10 @@ KANBAN_COLUMNS = [
     ("depot", "Caravan Depot", "Integrated", "Merged into the integration branch: goes to production with the next release pull request. Command: /saani:ci pr."),
     ("tower", "The Refinery", "Release PR", "Carried by the open integration -> production pull request. The light is its CI; red goes back to the integration branch."),
     ("pad", "Launch Pad", "To deploy", "Merged into production with something to deploy: goes live with the next deploy. Command: /saani:ci merged <pr>."),
-    ("archive", "The Archive", "To close", "Merged into production, nothing of it to deploy (it touches no `[deploy] paths`): close it. Command: /saani:ci merged <pr>."),
     ("outpost", "The Far Outpost", "Live checks", "The checklist of the live system (an open issue titled \"Live checks ...\") of a milestone whose release is merged: every other issue of it is closed or on production, and none waits for the deploy. Close it when you have checked the live system."),
     ("citadel", "The Citadel", "Done", f"Closed in the last {LIVE_DAYS} days: deployed, closed after merge, or not planned. The done issues of closed milestones are left out, as on the map. Folded by default."),
 ]
-KANBAN_PROMPT_OF = {"depot": "dev", "pad": "main", "archive": "close"}                         # place -> the column prompt it uses
+KANBAN_PROMPT_OF = {"depot": "dev", "pad": "main"}                         # place -> the column prompt it uses
 
 
 def kanban_place(card):
@@ -539,11 +537,13 @@ def kanban_why(card):
     return out
 
 
-def build_kanban(board, landing=None, closed_milestones=()):
+def build_kanban(board, landing=None, closed_milestones=(), releases=()):
     """The kanban page's columns, one per place of the map, and `pinned`: every open card that waits for the owner, at any place (it also
     stays in its own column). `landing`: the issue number joining dev now. `closed_milestones`: the Citadel leaves out the done issues of
     those, as the map does. Each card is the board's, plus `section` (the Citadel's not planned and duplicates) and `badges` (testing,
-    landing, and for Backlog and Todo the reasons a run would not take it). The Refinery column carries the release pull request (`pr`)."""
+    landing, and for Backlog and Todo the reasons a run would not take it). The Refinery column carries the release pull request (`pr`).
+    `releases`: the release record (`releases`, #147); the Done column shows it as its "Released" section, by version (The Archive of the
+    map holds no issue, so it has no column)."""
     pr = next((c.get("pr") for c in board if c["id"] == "dev"), None)
     left_out = set(closed_milestones or ())
     cols, pinned = {key: [] for key, _, _, _ in KANBAN_COLUMNS}, {}
@@ -576,6 +576,10 @@ def build_kanban(board, landing=None, closed_milestones=()):
         apart = sum(1 for c in cards if c["section"] == "notplanned")
         sections = [{"id": "notplanned", "title": "Not planned and duplicates", "hint": "Closed as not planned or as a duplicate.",
                      "count": apart, "pr": None, "prompt": None}] if apart else []
+        if key == "citadel" and releases:
+            sections.append({"id": "released", "title": "Released", "hint": "The release record (The Archive on the map): each GitHub release, "
+                             "newest first, with the issues of its milestone by Type.", "count": len(releases), "pr": None, "prompt": None,
+                             "releases": list(releases)})
         prompt = (column_prompt("dev", numbers, pr) if key == "tower"
                   else column_prompt(KANBAN_PROMPT_OF[key], numbers, None) if key in KANBAN_PROMPT_OF else None)
         out.append({"id": key, "title": title, "stage": stage, "hint": hint, "cards": cards, "sections": sections, "prompt": prompt,
@@ -583,7 +587,7 @@ def build_kanban(board, landing=None, closed_milestones=()):
     return {"columns": out, "pinned": sorted(pinned.values(), key=order)}
 
 
-def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(), settled=(), landed=(), on_main=None):
+def build_board(issues, worktrees, testing, sessions, runs, pr=None, settled=(), landed=(), on_main=None):
     """Columns of cards: each issue once, with its worktree, its agents, its test runs, what it needs from the owner and the prompt, and
     its place from the resolver (`place`, `confidence`, `agree`, `contradict`: saani/profile.py). `settled`: closed issues that are not
     placed, only counted for the release of their milestone (see `released_milestones`); `landed`: the issues commits `refs #n` name
@@ -608,7 +612,7 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(),
     carried = {g["issue"] for g in (pr or {}).get("contents", []) if g.get("issue")}
     for n, issue in by_number.items():
         w = trees.get(n)
-        signals, found = place_of(issue, w, testing, closing, released, carried, landed, bool(crew.get(n)), statuses_on, on_main)
+        signals, found = place_of(issue, w, testing, released, carried, landed, bool(crew.get(n)), statuses_on, on_main)
         col = profile.column_of(found, signals)
         if not col:
             continue
@@ -618,7 +622,8 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(),
                              "prompt": prompt_for(n, col, need),
                              "runs": [r for r in runs if w and r.get("checkout") == w["folder"]],
                              "place": found.place, "confidence": found.confidence, "agree": list(found.agree),
-                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found)})
+                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found),
+                             "signals": signals})        # what `saani doctor --fix` settles from (saani/history.py)
     order = lambda c: (milestone_key(c.get("milestone")), c["number"])
     return [{"id": key, "title": title, "hint": hint, "cards": sorted(columns[key], key=order),
              "prompt": column_prompt(key, [c["number"] for c in columns[key]], pr),
@@ -645,7 +650,8 @@ def touches_deployed(files, paths):
 
 
 def closing_issues(numbers):
-    """The issues among `numbers` (on production) whose commits touch nothing deployed: they close at merge. Empty without `[deploy] paths`."""
+    """The issues among `numbers` (on production) whose commits touch nothing deployed: nothing waits for a deploy, so one still open was
+    left open (the hygiene strip, `hygiene`). Empty without `[deploy] paths`."""
     paths = cfg().deploy_paths
     out = set()
     for n in numbers if paths else ():
@@ -970,11 +976,13 @@ def closed_milestones(rows):
     return [m["title"] for m in rows if m.get("state") == "closed" and m.get("title")]
 
 
-def hygiene(open_issues, labels):
+def hygiene(open_issues, labels, closing=()):
     """What needs tidying besides an incorrect profile: [{kind, issues}] without the empty ones. no_milestone: open (not an idea) with
-    no milestone. The profile's own contradictions (a closed issue still labelled in-dev, commits on the integration branch and no
+    no milestone. open_on_main: open, on production (`in-main`) with nothing to deploy (`closing`, `closing_issues`): the release did not
+    close it (no `Closes #n`), nothing is left to do but close it or say what is left (#147). The profile's own contradictions (a closed issue still labelled in-dev, commits on the integration branch and no
     in-dev...) are `problems` (saani/doctor.py)."""
-    found = {"no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]]}
+    found = {"no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]],
+             "open_on_main": [i["number"] for i in open_issues if i["number"] in set(closing) and labels["in_main"] in i["labels"]]}
     return [{"kind": k, "issues": sorted(v)} for k, v in found.items() if v]
 
 
@@ -1051,6 +1059,100 @@ def issue_page(number):
 
 def milestone_rows():
     return json.loads(run("gh", "api", f"repos/{cfg().repo}/milestones?state=all&per_page=50", timeout=60) or "[]")
+
+
+# ---------------------------------------------------------------- The Archive: the release record (#147)
+
+RELEASES_LIMIT = 20                     # the newest releases the record lists (one issue listing per release with a milestone)
+TYPE_ORDER = ("Feature", "Bug", "Task")  # the Types in this order, then the others by name, then the issues with no Type
+
+
+def release_milestone(release, rows):
+    """The milestone of a release: the one titled as its tag or its name, with or without a leading v (v1.4.0 and 1.4.0 match); None."""
+    bare = lambda t: (t or "").strip().lower().removeprefix("v")  # noqa: E731
+    want = {bare(release.get("tagName")), bare(release.get("name"))} - {""}
+    return next((m for m in rows if bare(m.get("title")) in want), None)
+
+
+def release_row(release, milestone, items, repo):
+    """One release of the record: tag, name, date, its page, its milestone, and the issues of that milestone: closed as completed grouped
+    by Type (`types`, TYPE_ORDER first), closed as not planned or a duplicate (`not_planned`), still open (`open`: partly done). The open
+    "Live checks ..." issue of the milestone is left out: it is open by design after a release (The Far Outpost), not partly done."""
+    groups, apart, still_open = {}, [], []
+    for i in sorted(items or [], key=lambda i: i["number"]):
+        item = {"number": i["number"], "title": (i.get("title") or "")[:120], "url": i.get("url")}
+        if (i.get("state") or "").lower() == "open" and is_live_checks({**i, "milestone": (milestone or {}).get("title") or True}):
+            continue
+        if (i.get("state") or "").lower() == "open":
+            still_open.append(item)
+        elif (i.get("state_reason") or "").lower() in ("not_planned", "duplicate"):
+            apart.append(item)
+        else:
+            groups.setdefault(i.get("type") or "", []).append(item)
+    rank = lambda t: (t == "", TYPE_ORDER.index(t) if t in TYPE_ORDER else len(TYPE_ORDER), t)  # noqa: E731
+    tag = release.get("tagName") or ""
+    return {"tag": tag, "name": release.get("name") or tag, "date": (release.get("publishedAt") or release.get("createdAt") or "")[:10],
+            "url": f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tag)}", "milestone": (milestone or {}).get("title"),
+            "types": [{"type": t or "No type", "issues": groups[t]} for t in sorted(groups, key=rank)],
+            "not_planned": apart, "open": still_open}
+
+
+def build_releases(rows, milestone_list, issues_of, repo):
+    """The release record, newest first: the published releases (drafts left out) as `release_row`s; `issues_of(milestone number)` lists
+    the issues of a release's milestone (a release with no milestone has none)."""
+    out = []
+    for r in sorted((r for r in rows or [] if not r.get("isDraft")), key=lambda r: r.get("publishedAt") or r.get("createdAt") or "", reverse=True):
+        m = release_milestone(r, milestone_list or [])
+        out.append(release_row(r, m, issues_of(m["number"]) if m else [], repo))
+    return out
+
+
+def read_or_fail(*args, what):
+    """`run`'s output, or OSError when gh gave nothing (it failed, or was refused): the record is then not cached, and read again next time."""
+    raw = run(*args, timeout=60)
+    if not raw:
+        raise OSError(f"GitHub could not be read: {what}")
+    return raw
+
+
+def json_lines(raw):
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def release_list():
+    """The newest published releases (drafts left out), at most RELEASES_LIMIT."""
+    return json.loads(read_or_fail("gh", "release", "list", "--repo", cfg().repo, "--limit", str(RELEASES_LIMIT), "--exclude-drafts", "--json",
+                                   "tagName,name,publishedAt,createdAt,isDraft,isPrerelease", what="the releases"))
+
+
+def release_milestones():
+    """Every milestone of the repo, open and closed ({number, title}), all pages: a release finds its milestone however many there are."""
+    return json_lines(read_or_fail("gh", "api", "--paginate", f"repos/{cfg().repo}/milestones?state=all&per_page=100", "--jq",
+                                   ".[] | {number, title}", what="the milestones"))
+
+
+def milestone_issues(number):
+    """The issues (not the pull requests) of a milestone, open and closed, with their Type and state reason: every page of one REST listing.
+    A milestone with no issue gives none; a refused call raises (`read_or_fail`)."""
+    raw = run("gh", "api", "--paginate", f"repos/{cfg().repo}/issues?milestone={number}&state=all&per_page=100", "--jq",
+              ".[] | select(.pull_request | not) | {number, title, state, state_reason, type: (.type.name // null), url: .html_url}", timeout=60)
+    if not raw and not milestone_exists(number):
+        raise OSError(f"GitHub could not be read: the issues of milestone {number}")
+    return json_lines(raw)
+
+
+def milestone_exists(number):
+    """True when GitHub answers for the milestone (it then has no issue); False when the call itself failed."""
+    return bool(run("gh", "api", f"repos/{cfg().repo}/milestones/{number}", "--jq", ".number", timeout=60))
+
+
+def releases():
+    """The release record (`build_releases`). The release list is cached 5 minutes; the issues of each release are cached with that list
+    (an hour at most): a new release, or a release renamed or published again, reads them again. A failed read raises, so nothing wrong
+    is cached: the state then shows an empty record until GitHub answers."""
+    rows = cached("release_list", 300, release_list)
+    key = tuple((r.get("tagName"), r.get("name"), r.get("publishedAt"), r.get("isDraft")) for r in rows)
+    return cached(("release_record", key), 3600, lambda: build_releases(rows, release_milestones(), milestone_issues, cfg().repo))
 
 
 PR_FIELDS = "number,title,url,isDraft,headRefOid,statusCheckRollup,commits,changedFiles,additions,deletions,mergeable,createdAt,comments"
@@ -1138,13 +1240,13 @@ def read_board(strict=False):
         landed = landed_refs()                                               # the hygiene strip and the git signal of each place
         on_main = main_refs()                                                # the rest of the git signal: on production (None: unread)
         return {"milestones": milestones(rows, iss.get("open", [])), "closed_milestones": closed_milestones(rows),
-                "hygiene": hygiene(iss.get("open", []), cfg().labels), "landed": None if landed is None else sorted(landed),
-                "on_main": None if on_main is None else sorted(on_main)}
-    strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "hygiene": [], "landed": []})
+                "landed": None if landed is None else sorted(landed), "on_main": None if on_main is None else sorted(on_main)}
+    strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "landed": []})
     in_main = [i["number"] for i in iss.get("open", []) if cfg().labels["in_main"] in i["labels"]]
     closing = safe(lambda: cached("closing", 300, lambda: closing_issues(in_main)), default=set())
     closing = closing if isinstance(closing, set) else set()
-    board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), closing, iss.get("settled", []),
+    strips = {**strips, "hygiene": hygiene(iss.get("open", []), cfg().labels, closing)}
+    board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), iss.get("settled", []),
                         None if strips.get("landed") is None else set(strips["landed"]), None if strips.get("on_main") is None else set(strips["on_main"]))
     return {"board": board, "off": off_map_problems(iss.get("board", [])), "iss": iss, "strips": strips, "trees": trees, "land": land,
             "crew": crew, "tst": tst, "m": m}
@@ -1154,13 +1256,16 @@ def state():
     got = read_board()
     board, off, iss, strips, land, crew, tst, m = (got[k] for k in ("board", "off", "iss", "strips", "land", "crew", "tst", "m"))
     problems = doctor.scan(board, off)
+    record = safe(releases, default=[])
+    record = record if isinstance(record, list) else []
     return {"time": datetime.datetime.now().strftime("%H:%M:%S"), "project": safe(project_info, default={}),
             "profile": safe(lambda: profile.describe(cfg(), has_statuses(iss.get("board", []))), default=None),
             "projects": [{"repo": c.repo, "name": c.name, "slug": slug(c.repo), "waiting": safe(lambda c=c: waiting(c), default=0)}
                          for c in projects()],
             "milestones": strips.get("milestones", []), "closed_milestones": strips.get("closed_milestones", []),
-            "hygiene": strips.get("hygiene", []), "problems": problems,
-            "board": board, "kanban": safe(lambda: build_kanban(board, int(m.group(2)) if m else None, strips.get("closed_milestones", [])), default=False),
+            "hygiene": strips.get("hygiene", []), "problems": problems, "releases": record,
+            "board": board, "kanban": safe(lambda: build_kanban(board, int(m.group(2)) if m else None, strips.get("closed_milestones", []), record),
+                                           default=False),
             "crew": crew, "roster": safe(lambda: roster(defined_agents(), crew), default=[]), "resources": resources(),
             "landing": land, "tests": tst, "phases": [], "ci": safe(lambda: cached("ci", 600, ci)),
             "saani": safe(lambda: cached("saani", 300, saani_version), default={})}

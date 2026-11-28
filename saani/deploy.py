@@ -47,13 +47,13 @@ def cfg():
 # ---------------------------------------------------------------- pure functions
 
 def expand(command, show_key=False, sha=""):
-    """A command list from the settings with `{python}`, `{sha}` (the commit to deploy) and `{key}` replaced. `show_key`: `{key}` becomes
+    """A command list from the settings with `{python}`, `{sha}` (the commit to deploy), `{root}`, `{deploy_dir}` and `{key}` replaced. `show_key`: `{key}` becomes
     `<key>` (for printing)."""
     c = cfg()
     if any("{key}" in part for part in command) and not c.deploy_key:
         raise Stop("a [deploy] command uses {key} but [deploy] key is empty: set the path of the deploy key in saani.toml")
     key = "<key>" if show_key else c.deploy_key
-    return [part.replace("{python}", sys.executable).replace("{sha}", sha).replace("{key}", key) for part in command]
+    return [c.expand_text(part.replace("{python}", sys.executable).replace("{sha}", sha).replace("{key}", key)) for part in command]
 
 
 def issues_in(log):

@@ -106,6 +106,11 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    --wait <minutes>` (the landing lock; always with its value, `--wait` alone is refused) or `saani auto status --check`. Never end a turn with a text-only message while an issue is in flight. If
    `auto wait` fails, call it again; run git as `git -C <worktree> <command>` and `saani` with `--worktree`, never
    `cd` to a folder outside the worktrees.
+0b. **Fix the issues' profiles, once, before the first pick.** Run `saani doctor --fix` (alone; no numbers). For each issue with an incorrect
+   profile Saani reads its history (timeline, comments, git), then sets its labels and status right (the owner's latest manual change wins,
+   the rest follows the order of trust), or, when that cannot settle it, leaves it and comments a question with both readings. It never
+   reopens, closes or moves a milestone. Each fix is journaled and the report lists them. If the guard refuses the command, or it fails, say
+   so in the report and go on with the pick: a profile left wrong never stops the run.
 1. **The pipeline, several issues at once.** You are Claude Code, the main session: you brief, decide and land; the coder and the reviewer do the reading
    and the writing (docs/PLUGIN.md, "The pipeline from an issue to dev"). Loop:
    - `saani auto pick --json` says `slots` (how many issues may start now: `[auto] parallel`: default sized from the machine, at most 2; a fixed number up to 10, a `warning` above 5; less the issues this run started: the owner's own worktrees, listed in `owner_running`,

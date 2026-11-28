@@ -618,7 +618,7 @@ def journal(issue, kind, now=None, note=None):
     session works from the main checkout and names the worktree). Lines with no issue (`stop`, `pick`, `stale`) are written as before."""
     try:
         rec = read_record()
-        if rec and issue is not None and kind == "started":
+        if rec and issue is not None and kind in ("started", "fix"):      # the run's own commands only: the owner's attended ones are not the run's
             ok = in_run_folder(rec)
         elif rec and issue is not None:
             ok = int(issue) in {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
@@ -1100,7 +1100,7 @@ def left_issues(rec, journal_rows, landed=()):
         seen.clear()
     last = {}
     for row in journal_rows:
-        if row.get("issue") is not None and row.get("kind") != "stop":
+        if row.get("issue") is not None and row.get("kind") not in ("stop", "fix"):
             last[row["issue"]] = row["kind"]
     for n, kind in last.items():
         if kind in ("question", "blocked") and n not in seen and n not in out:
@@ -1238,6 +1238,10 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
         out += ["| Issue | Kind | Title |", "|---|---|---|"] + [f"| #{n} | {k} | {esc(t)} |" for n, (k, t) in sorted(left.items())]
     else:
         out.append("- none")
+    fixed = [r for r in journal_rows if r.get("kind") == "fix" and r.get("issue") is not None]
+    if fixed:
+        out += ["", f"## Profiles fixed or asked at the start ({len(fixed)})"]
+        out += [f"- #{r['issue']}: {esc(r.get('note') or 'fixed')}" for r in fixed]
     out += ["", f"## Refusals by the guard ({sum(by_reason.values())})"]
     out += [f"- {esc(r)}: {n}" for r, n in sorted(by_reason.items(), key=lambda x: -x[1])] or ["- none"]
     out += ["", "## Cost", "```", cost, "```", "(an estimate from Claude Code's transcripts, by whole days from the start's date; saani/cost.py)"]

@@ -200,8 +200,8 @@ def prunable(merged, in_worktrees):
 
 def hotfix_pr_body(number):
     c = cfg()
-    after = c.hints.get("hotfix_after_merge", f"After the merge: deploy from `{c.production}`, then merge `{c.production}` back into "
-                                              f"`{c.integration}`.")
+    after = c.expand_text(c.hints.get("hotfix_after_merge", f"After the merge: deploy from `{c.production}`, then merge `{c.production}` back "
+                                                            f"into `{c.integration}`."))
     return (f"Hotfix, refs #{number}: from the `{c.prod_tag}` tag into `{c.production}`.\n\n{after}\n\n"
             "\U0001F916 Generated with [Claude Code](https://claude.com/claude-code)")
 

@@ -27,7 +27,7 @@ names = { backlog = "Backlog", todo = "Todo", started = "In progress", review = 
 [pipeline]
 # When an issue's signals disagree on its place, the first of these wins (the default; ["labels"] = the labels first, as before):
 trust = ["status", "git", "labels"]
-# An order of its own for one place (backlog, todo, you, works, proving, yard, depot, tower, pad, archive, outpost, citadel):
+# An order of its own for one place (backlog, todo, you, works, proving, yard, depot, tower, pad, outpost, citadel):
 # [pipeline.place]
 # depot = ["labels", "git", "status"]
 
@@ -56,14 +56,15 @@ checks = []                      # command lists run first, each must exit 0, e.
                                  # (a second key, allowed only the checks and the dry run, so a mistake there cannot deploy)
 log_ok = ""                      # a regex the deploy's output must match to count as a success
 key = ""                         # the PATH of the deploy key, never its content, e.g. "~/.ssh/webshop_deploy"
+folder = "../webshop-main"      # the deploy checkout, `{deploy_dir}` in the commands above ({root} is the main checkout); absolute, ~/... or relative to this file's folder
 timeout_minutes = 30
-paths = []                       # path prefixes the project deploys (the map: an issue touching none is "To close")
+paths = []                       # path prefixes the project deploys (the map: an open issue on main touching none is flagged "On main, still open")
 
 [release]
 version_file = ""                # the file holding the version (`version = "1.2.0"`): when a merged dev -> main pull request changes it, `saani merge` creates the GitHub release v<version>; empty: no release
 
 [board]
-folders = { work = "C:/work/webshop", deploy = "C:/work/webshop-main", auto = "C:/work/webshop-auto" }
+folders = { work = ".", deploy = "../webshop-main", auto = "../webshop-auto" }   # absolute, ~/... or relative to this file's folder
 session_match = "webshop"        # Claude Code sessions whose project folder name contains this are listed
 port = 8771
 
@@ -86,4 +87,4 @@ relabel = []                     # a command that swaps in-dev for in-main after
 jobs = { pr-ci = { minutes = 20, heavy = true, what = "the CI of the dev -> main pull request" } }
 
 [hints]
-hotfix_after_merge = "After the merge: deploy from main, then merge main back into dev."
+hotfix_after_merge = "After the merge: deploy from {deploy_dir} (main), then merge main back into dev."
