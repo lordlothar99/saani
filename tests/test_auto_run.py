@@ -395,7 +395,7 @@ def test_the_report_without_anything(world, monkeypatch):
     fake_world(monkeypatch)
     auto.cmd_report(args())
     text = (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
-    assert text.count("- none") == 3 and "(0)" in text and "`/saani:merge`" in text
+    assert text.count("- none") == 4 and "(0)" in text and "`/saani:merge`" in text
 
 
 def test_the_git_log_is_asked_for_the_integration_branch_since_the_start(world, monkeypatch):
@@ -1445,7 +1445,9 @@ def test_the_report_says_none_when_the_last_pick_left_nothing(world, monkeypatch
 def test_a_run_whose_last_pick_found_an_issue_did_not_finish_the_list():
     rows = [{"time": "t", "issue": 3, "kind": "started"}, {"time": "t", "issue": 3, "kind": "landed"},
             {"time": "t", "kind": "pick", "note": "eligible - not taken: #150 eligible; #132 eligible"}]
-    assert auto.idle_reason(rows) == "ended with issues still eligible: #132, #150" or auto.idle_reason(rows) == "ended with issues still eligible: #150, #132"
+    assert auto.idle_reason(rows) == "ended with issues still eligible: #150, #132"
+    mixed = rows[:2] + [{"time": "t", "kind": "pick", "note": "eligible - not taken: #150 eligible; #151 blocked by #129"}]
+    assert auto.idle_reason(mixed) == "ended with issues still eligible: #150"
     taken = rows + [{"time": "t", "issue": 150, "kind": "started"}, {"time": "t", "issue": 132, "kind": "started"}]
     assert auto.idle_reason(taken) is None
 

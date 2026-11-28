@@ -351,7 +351,9 @@ def eligible_note(got):
     """The `pick` line of a pick that has issues to start: they are named, so a run that ends with them can say so (#153), else None."""
     if not got.get("eligible") or got["slots"] <= 0:
         return None
-    return "eligible" + NOT_TAKEN_MARK + "; ".join(f"#{e['number']} eligible" for e in got["eligible"])
+    skipped = [(s["number"], s["reason"]) for s in got.get("skipped", []) if s.get("todo")]
+    first = "; ".join(f"#{e['number']} eligible" for e in got["eligible"])
+    return "eligible" + NOT_TAKEN_MARK + first + (("; " + not_taken_text(sorted(skipped)).removeprefix(NOT_TAKEN_MARK)) if skipped else "")
 
 
 def pick_note(got):
@@ -1259,7 +1261,7 @@ def idle_reason(journal_rows):
     started no issue at all; else None. A run whose last pick found issues it did not then start did not finish the list: it says so (#153)."""
     notes = [r for r in journal_rows if r.get("kind") == "pick" and r.get("note")]
     if notes and notes[-1]["note"].startswith("eligible" + NOT_TAKEN_MARK):
-        left = [n for n, _ in not_taken_of(journal_rows) if n is not None]
+        left = [n for n, why in not_taken_of(journal_rows) if n is not None and why == "eligible"]
         if left:
             return "ended with issues still eligible: " + ", ".join(f"#{n}" for n in left)
     if any(r.get("kind") == "started" for r in journal_rows):

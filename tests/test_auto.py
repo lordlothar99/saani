@@ -513,6 +513,12 @@ def test_a_pick_with_something_to_start_writes_no_note_but_names_what_it_found(m
     assert notes == ["eligible - not taken: #1 eligible"]
 
 
+def test_the_eligible_line_keeps_the_skipped_todo_issues_with_their_reasons():
+    got = {"slots": 1, "parallel": 1, "running": [], "eligible": [{"number": 7}],
+           "skipped": [{"number": 150, "reason": "overlaps #7 (saani/auto.py)", "todo": True}, {"number": 151, "reason": "in Backlog"}]}
+    assert auto.eligible_note(got) == "eligible - not taken: #7 eligible; #150 overlaps #7 (saani/auto.py)"
+
+
 def test_a_nothing_eligible_line_names_each_skipped_todo_issue_with_its_reason():
     base = {"slots": 1, "parallel": 1, "running": [], "eligible": []}
     skipped = [{"number": 150, "reason": "overlaps #129 (saani/auto.py)", "todo": True}, {"number": 151, "reason": "in Backlog"},
