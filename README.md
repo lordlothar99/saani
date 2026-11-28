@@ -145,7 +145,7 @@ deploys. Every option: [docs/SAANI.md](docs/SAANI.md#commands).
 
 ## The plugin
 A slash command for every `saani` command, the auto skill, the worker subagents `saani:coder`, `saani:reviewer`, `saani:tester`,
-`saani:scribe`, `saani:researcher` and `saani:deployer` (each on a model that fits the job), and the guard hook. Details:
+`saani:planner`, `saani:designer`, `saani:researcher` and `saani:deployer` (each on a model that fits the job), and the guard hook. Details:
 [docs/PLUGIN.md](docs/PLUGIN.md).
 
 ## Status

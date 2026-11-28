@@ -20,6 +20,8 @@ comment.
 
 ## Sync
 
+The sync is the job of the `saani:designer` agent (`agents/designer.md`); the steps below are its protocol.
+
 1. **Read the artifact's page** (the page the issue names, through the Design connector). Never edit the artifact from a copy that was
    not just read.
 2. **Strip the host's wrapper.** The host adds markup around the page (a frame, scripts, styles of its own). Remove exactly what the host

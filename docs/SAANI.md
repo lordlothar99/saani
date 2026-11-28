@@ -43,11 +43,12 @@ flowchart TB
         coder["Coder"]
         tester["Tester"]
         reviewer["Reviewer"]
-        scribe["Scribe"]
+        planner["Planner"]
+        designer["Designer"]
         researcher["Researcher"]
         deployer["Deployer"]
     end
-    architect --> coder & tester & reviewer & scribe & researcher & deployer
+    architect --> coder & tester & reviewer & planner & designer & researcher & deployer
     subgraph pc["The owner's PC"]
         queue[["Test queue<br/>one job at a time"]]
         lock{{"Landing lock<br/>one landing at a time"}}
@@ -784,7 +785,7 @@ cost of "?". `--baseline` adds the window of the same length just before (git hi
    what it means.
 2. **Judgement stays on the strongest model.** Claude Code's main session and the Reviewer keep a top model; a weak review lets bugs
    through.
-3. **Routine roles go to the cheapest model that passes.** The Scribe, the Researcher's first pass, the Tester's summary and simple coding
+3. **Routine roles go to the cheapest model that passes.** The Researcher's first pass, the Tester's summary and simple coding
    tasks are candidates for cheaper models, from any provider. Chosen by a trial, never by a price list alone.
 4. **Through a harness that keeps the rules.** Whatever the tool, a worker gets the same limits: its own worktree, no push except through
    the landing, no keys. A tool that cannot enforce that runs read-only.
