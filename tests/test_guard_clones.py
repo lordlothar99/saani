@@ -147,6 +147,7 @@ def test_no_write_tool_in_a_clone_and_its_secrets_stay_refused(cctx):
     {"path": "{work}/.git"},                                                             # a worktree's .git file too
     {"path": "{clone}"},                                                                 # unnarrowed: it could read .git/config
     {"path": "{clone}", "glob": "config"}, {"path": "{clone}", "glob": "HEAD"}, {"path": "{clone}", "glob": "*"},
+    {"path": "{clone}", "type": "py"}, {"path": "{clone}", "glob": "!*.md"},                 # #141: judged without them
     {"path": "{clone}", "glob": "packed-*"}, {"path": "{clone}", "glob": "**/*.py"}, {"path": "{clone}", "glob": "src/*.py"},
 ])
 def test_grep_never_reads_a_git_folder(cctx, inp):
@@ -160,7 +161,8 @@ def test_grep_never_reads_a_git_folder(cctx, inp):
 
 @pytest.mark.parametrize("glob,verdict", [
     ("*.py,.env", "secret"), ("*.py .env", "secret"), ("*.py, config", "secret"), ("*.py,*.env", "secret"), ("*.md\t*.env", "secret"),
-    ("*.py,!*.md", "grep option"), ("*.{{py,env}}", "secret"), ("*.py", "allow"), ("*.py,*.md", "allow"), ("*.py *.md", "allow"),
+    ("*.py,!*.md", "allow"), ("!*.md", "secret"), ("*.py,!.env", "allow"), ("a,!{{.env}}", "secret"), ("*.py,!x.env", "secret"),
+    ("*.{{py,env}}", "secret"), ("*.py", "allow"), ("*.py,*.md", "allow"), ("*.py *.md", "allow"),
 ])
 def test_a_glob_with_spaces_or_commas_is_several_patterns(cctx, glob, verdict):
     """Claude Code's Grep splits its glob on spaces and commas into several --glob patterns: each is judged."""
