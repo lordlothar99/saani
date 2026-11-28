@@ -663,16 +663,19 @@ it cannot tell Saani's change from the owner's), and it records no status change
 ends with one hidden machine line (`saani/stagelog.py`, written by `stagelog.line()`, read back in order and with its time by
 `stagelog.read()`):
 
-`<!-- saani:stage v=1 from=todo to=works labels=+in-dev,-in-main status=In progress by=saani cmd=start run=2026-11-27_2036 -->`
+`<!-- saani:stage v=1 from=todo to=works status=In progress by=saani cmd=start run=2026-11-27_2036 -->`
 
 `from` and `to` are places (the ids of the profile table, "Where an issue is"; `from=?` when the step does not know it), `labels` what was
-added (+) or removed (-), `status` the status the step sets, `by` who, `cmd` the command, `run` the auto run's id when one is on. `v` is the
-format's version (only `v=1` is read). A step writes it when it changes a label, a status or the place, and only then: `start`, `comment
-review` and the other kinds that set a label or a status, `land`, `ci pr`, `ci merged`, `merge`, `deploy`. A status change alone
-(`status sync --apply`) has a short comment of its own, `### ↪ Stage` (from, to, why), with the line. The dry runs print the line they
-would write. The `status` field is the status the step sets (the configured name): a step that finds the issue already further leaves the
-status alone, and the line still names it. A comment the owner edited so that its line no longer parses is ignored, with a warning;
-comments from before this change have no line. Reading the log to find an issue's stage is not done here.
+added (+) or removed (-), `status` the status the step really sets, `by` who, `cmd` the command, `run` the auto run's id when one is on. `v` is
+the format's version (only `v=1` is read). It is the last line of the comment. A step writes it when it changes a label, a status or the
+place, and only then: `start`, `comment review` and the other kinds that set a label or a status, `land`, `ci pr`, `ci merged`, `merge`,
+`deploy`. A step run with `--no-comment`, or whose comment gh refuses, writes no line. A status change alone (`status sync --apply`) has a
+short comment of its own, `### ↪ Stage` (from, to, why), with the line. The dry runs print the line they would write. The `status` field is
+read from the issue just before the comment: it is left out when nothing will move (the issue is already at or past the step, statuses are
+off or unreadable). Only the comments of the owner, a member or a collaborator are read back, and only a line that ends the comment (an
+example in a code block is not one). A comment the owner edited so that its line no longer parses is ignored, with a warning; comments from
+before this change have no line. Known limit: the `run` field is the auto run recorded for the repository, so an attended command run in
+the same repository while a run is on carries that run's id. Reading the log to find an issue's stage is not done here.
 
 ## Deploy
 `saani deploy` (`saani merge --deploy` runs it after the merge; the `saani:deployer` agent runs only its `--dry-run`, reads the logs and

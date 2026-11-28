@@ -85,11 +85,12 @@ def run_id():
         return None
 
 
-def machine_line(kind, stage=None, cmd=None):
-    """The hidden machine line (saani/stagelog.py) of a comment of `kind`, or None when the kind changes no stage. The labels are the kind's
-    label change, the status the step its comment moves the issue to (the configured name; only forward, so an issue already further is
-    not moved: the line says what the step sets). `stage`: {from, to, labels (signed names), status} overrides what the caller knows better;
-    `cmd`: the command (default: the one that posts the kind)."""
+def machine_line(kind, stage=None, cmd=None, number=None, io=None):
+    """The hidden machine line (saani/stagelog.py) of a comment of `kind` on issue `number`, or None when the kind changes no stage (or
+    the line cannot be written: that only warns). The labels are the kind's label change; the status is the one the step will set
+    (`status.planned`, a read of the issue's current status through `io`), left out when nothing will move: statuses off or unreadable, the
+    issue already at or past the step. `stage`: {from, to, labels (signed names), status} overrides what the caller knows better; `cmd`:
+    the command (default: the one that posts the kind)."""
     base = STAGE.get(kind)
     if not base and not stage:
         return None
@@ -97,12 +98,16 @@ def machine_line(kind, stage=None, cmd=None):
     stage = stage or {}
     add, remove = label_changes(kind)
     step = STATUS_STEP.get(kind)
-    named = cfg().status_names.get(step) if step and status.enabled() else None
+    will_set = status.planned(number, step, io) if step and number is not None else None
     to, frm = stage.get("to", to), stage.get("from", frm)
-    labels, set_status = stage.get("labels", stagelog.signed(add, remove)), stage.get("status", named)
+    labels, set_status = stage.get("labels", stagelog.signed(add, remove)), stage.get("status", will_set)
     if frm == to and not labels and not set_status:               # nothing moved: no line
         return None
-    return stagelog.line(to, cmd or default_cmd, frm, labels, set_status, run_id())
+    try:
+        return stagelog.line(to, cmd or default_cmd, frm, labels, set_status, run_id())
+    except ValueError as e:                                       # never undo the step the comment reports
+        print(f"warning: no stage line on the comment of #{number} ({e})")
+        return None
 
 
 def parse_fields(pairs):
@@ -207,7 +212,7 @@ def post(number, kind, fields=None, text="", io=None, labels=True, once=None, ne
         if (needs and not have & set(needs)) or (once and has_comment(bodies, kind, once)):
             return False
     body = render(kind, fields, text)
-    mark = machine_line(kind, stage, cmd)
+    mark = machine_line(kind, stage, cmd, number, io)
     io.write("gh", "issue", "comment", str(number), "--repo", cfg().repo, "--body", body + "\n\n" + mark if mark else body)
     if labels:
         apply_labels(number, kind, io)

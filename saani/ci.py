@@ -481,8 +481,9 @@ def comment_on_main(run, number, pr, cmd="ci merged"):
     fields = {"PR": f"#{number}", **({"Merge commit": oid[:7]} if oid else {})}
     for n in issues_named(pr):
         if n != number:
-            comments.try_post(n, "on-main", fields, io=run, labels=False, once=f"#{number}", needs={c.labels["in_main"], c.labels["in_dev"]},
-                              stage=merge_stage(n, pr), cmd=cmd)
+            # an issue the merge ends (the Citadel) has lost in-dev by now, in the relabel that ran just before: it is said all the same
+            needs = None if merge_stage(n, pr) else {c.labels["in_main"], c.labels["in_dev"]}
+            comments.try_post(n, "on-main", fields, io=run, labels=False, once=f"#{number}", needs=needs, stage=merge_stage(n, pr), cmd=cmd)
 
 
 def relabel_issues(run, number, pr):
@@ -530,7 +531,7 @@ def preview_status(run, number):
             continue
         info = run.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "labels") or {}
         have = {x["name"] for x in info.get("labels", [])}
-        if not have & {dev, main}:
+        if not have & {dev, main} and not merge_stage(n, pr):         # no comment would be posted on it
             continue
         if n in closes:
             if dev in have:
@@ -539,7 +540,9 @@ def preview_status(run, number):
             if dev in have:
                 print(f"dry-run: #{n}: {dev} -> {main}")
             status.advance(n, "review", run)
-        print(f"dry-run: #{n}: the comment ends with {comments.machine_line('on-main', merge_stage(n, pr), 'merge')}")
+        mark = comments.machine_line("on-main", merge_stage(n, pr), "merge", n, run)
+        if mark:
+            print(f"dry-run: #{n}: the comment ends with {mark}")
 
 
 def run_command(args):

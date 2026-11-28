@@ -114,6 +114,25 @@ def plan(current, step, statuses):
     return target, None
 
 
+def planned(number, step, io=None):
+    """The name of the status `advance(number, step)` would set right now, or None when it would set none (statuses off or unreadable, the
+    issue not found, already at or past the step). A read only: it writes nothing and prints nothing."""
+    io = io or io_default()
+    statuses = available(io)
+    if not statuses:
+        return None
+    owner, name = cfg().repo.split("/", 1)
+    try:
+        issue = (graphql(io, QUERY_ISSUE, o=owner, r=name, n=int(number)).get("repository") or {}).get("issue") or {}
+        if not issue.get("id"):
+            return None
+        current = issue.get("status") and {"name": issue["status"]["name"], "category": (issue["status"].get("category") or {}).get("key")}
+        target, _ = plan(current, step, statuses)
+        return target["name"] if target else None
+    except (SystemExit, OSError, ValueError):
+        return None
+
+
 def advance(number, step, io=None):
     """Move issue `number` to the step's status, only forward (an In review issue is never put back In progress, a closed one never
     reopened). Never fails the calling command: a refusal, and a no-op (statuses off, not available, unreadable, or the `plan()` reason),
@@ -189,14 +208,20 @@ def read_open_issues(io):
     return [{**r, "status": from_rest(r.get("status"))} for r in (json.loads(line) for line in out.splitlines() if line.strip())]
 
 
-STEP_PLACE = {"backlog": "backlog", "todo": "todo", "started": "works", "review": "works"}     # the place a status alone puts an issue in
+def place_at(issue, started, status_name):
+    """The place (saani/profile.py, the one resolver) of an open `issue` ({number, labels, milestone}) whose status is `status_name` (None:
+    no status): its labels and worktree stay as they are, only the status differs, so a status change alone moves it only where the
+    profile says so (an issue labelled in-dev stays in Caravan Depot whatever its status). `?` for an issue off the map."""
+    from . import profile
+    got = {**issue, "status": {"name": status_name, "category": None} if status_name else None}
+    found = profile.resolve(profile.read(got, worktree={"ahead": 1} if issue["number"] in started else None, statuses_on=True))
+    return found.place if found else "?"
 
 
-def stage_of(old, step, new):
-    """The `stage` of the comment of a status change alone (comments.post): the places of the old status name (None: no status; `?`
-    when it is not one of Saani's steps) and of `step`, and the status set."""
-    before = STEP_PLACE.get(step_of({"name": old, "category": None}) if old else None) or ("backlog" if not old else "?")
-    return {"from": before, "to": STEP_PLACE[step], "labels": [], "status": new}
+def stage_of(issue, started, old, new):
+    """The `stage` of the comment of a status change alone (comments.post): the places the issue is in before (status `old`) and after
+    (status `new`), no label, and the status set."""
+    return {"from": place_at(issue, started, old), "to": place_at(issue, started, new), "labels": [], "status": new}
 
 
 def cmd_sync(args):
@@ -211,11 +236,13 @@ def cmd_sync(args):
     folders = [p.name for p in c.wt_dir.iterdir()] if c.wt_dir.is_dir() else []
     branches = core.git("branch", "-a", "--format=%(refname:short)", check=False).stdout.splitlines()
     started, _ = auto.started_issues(folders, branches)
-    rows = sync_plan(read_open_issues(io), set(started), statuses)
+    issues = read_open_issues(io)
+    by_number = {i["number"]: i for i in issues}
+    rows = sync_plan(issues, set(started), statuses)
     for n, old, new, step, why in rows:
         print(f"  #{n:<5} {old or 'no status':12} -> {new:12} ({why})")
         if not args.apply:
-            print(f"          the comment would end with {comments.machine_line('stage', stage_of(old, step, new), 'status sync')}")
+            print(f"          the comment would end with {comments.machine_line('stage', stage_of(by_number[n], set(started), old, new), 'status sync')}")
     if not rows:
         print("every open issue already has its status")
         return 0
@@ -227,7 +254,7 @@ def cmd_sync(args):
         name = advance(n, step, io)
         if name:
             moved += 1
-            comments.try_post(n, "stage", {"From": old or "no status", "To": name, "Why": why}, io=io, stage=stage_of(old, step, name),
+            comments.try_post(n, "stage", {"From": old or "no status", "To": name, "Why": why}, io=io, stage=stage_of(by_number[n], set(started), old, name),
                               cmd="status sync")      # a status change alone: GitHub does not record it, so the comment does
     print(f"{moved} of {len(rows)} issue(s) moved")
     return 0 if moved == len(rows) else 1

@@ -22,10 +22,11 @@ to In review (only forward; docs/SAANI.md, Issue statuses).
 on-dev, in-pr, on-main, deployed, linked), as a one-row table of the fields, a blank line, then the text, and sets the matching label.
 
 **The machine line.** A comment that changes a stage (started, review, question, on-dev, in-pr, on-main, deployed, stage) ends with one
-hidden line, written by `saani/stagelog.py`: `<!-- saani:stage v=1 from=todo to=works labels=+in-dev status=In progress by=saani cmd=start -->`
-(`from`, `to`: places of the profile table; `labels`: added `+` and removed `-`; `status`: the status set; `cmd`; `run`: the auto run's id). It is
-there because GitHub does not record status changes and its actor for a label is always the owner. Do not edit it: a line that no longer
-parses is ignored. Progress, Blocked and Linked change no stage and have none.
+hidden line, written by `saani/stagelog.py`: `<!-- saani:stage v=1 from=yard to=depot labels=+in-dev status=In review by=saani cmd=land -->`
+(`from`, `to`: places of the profile table; `labels`: added `+` and removed `-`; `status`: the status the step really sets, left out when none
+moves; `cmd`; `run`: the auto run's id). It is the last line of the comment, there because GitHub does not record status changes and its actor
+for a label is always the owner. Do not edit it: a line that no longer parses is ignored. A comment skipped (`--no-comment`) or refused by
+gh has none. Progress, Blocked and Linked change no stage and have none.
 
 **A decision of the owner** (#102) is a `Progress` comment with a `Decision` column: `saani comment <n> progress --field Decision="<what the owner decided>" [--text "<why, context>"]`. It is the one shape `saani auto pick` reads: the latest `Decision` of an issue is in the coder's brief.
 

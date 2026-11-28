@@ -612,7 +612,11 @@ def cmd_land(args):
         print(f"would land {branch} ({len(changed)} files) into {c.integration}: lock, merge {base}, "
               f"rebuild {', '.join(c.generated) or 'nothing'}, landing tests, push HEAD:{c.integration}, "
               f"{'keep' if args.keep else 'remove'} the worktree")
-        status.advance(m.group(2), "review", comments.Direct(True))
+        dry = comments.Direct(True)
+        status.advance(m.group(2), "review", dry)
+        mark = None if getattr(args, "no_comment", False) else comments.machine_line("on-dev", None, "land", m.group(2), dry)
+        if mark:
+            print(f"the On dev comment would end with {mark}")
         return 0
 
     clean_leftovers(cwd)

@@ -7,7 +7,7 @@ import pathlib
 
 import pytest
 
-from saani import core
+from saani import comments, core
 
 
 
@@ -408,6 +408,18 @@ def test_land_ignores_commits_already_on_production_and_still_asks_the_workers_o
     with pytest.raises(SystemExit) as e:
         _land(wt)
     assert "Own work without trailers" in str(e.value) and "Edit the template" not in str(e.value)
+
+
+def test_the_dry_run_of_land_prints_the_stage_line_of_the_comment(origin_clone, git, tmp_path, monkeypatch, capsys):
+    main, wt, ident = _land_world(origin_clone, git, tmp_path, monkeypatch, "task/95-line", "dev")
+    _commit(git, wt, ident, "a.txt", "Own work (refs #95)\n\nWhy: x\nUndo: y")
+    monkeypatch.setattr(comments.Direct, "read", lambda self, *cmd: "")
+    ns = type("A", (), {"worktree": str(wt), "keep": True, "dry_run": True, "wait": 1, "no_comment": False})()
+    assert core.cmd_land(ns) == 0
+    assert "the On dev comment would end with <!-- saani:stage v=1 from=yard to=depot labels=+in-dev by=saani cmd=land" in capsys.readouterr().out
+    ns.no_comment = True
+    assert core.cmd_land(ns) == 0
+    assert "would end with" not in capsys.readouterr().out
 
 
 def test_land_of_a_plain_worker_branch_still_refuses_a_commit_without_trailers(origin_clone, git, tmp_path, monkeypatch):

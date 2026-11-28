@@ -170,6 +170,28 @@ def step_ci(gh, sha):
                f"(saani ci pr), merge it (saani merge), then saani deploy again")
 
 
+class Labels(list):
+    """The label names of an issue of the range, with its `state` (OPEN or CLOSED) when the read gave it: still a plain list for callers."""
+    state = None
+
+    def __init__(self, names, state=None):
+        super().__init__(names)
+        self.state = state
+
+
+def deployed_stage(labels):
+    """The `stage` of the `Deployed` comment of an issue with these labels: it leaves the Launch Pad (when it carried in-main) for the place
+    the profile gives it without the labels the deploy removes: the Citadel when it is closed, else (an open `refs` issue waits for the
+    owner) the place its other signals say, never the Citadel."""
+    from . import profile
+    c = cfg()
+    drop = labels_to_drop(labels)
+    left = [x for x in labels if x not in drop]
+    found = profile.resolve(profile.read({"labels": left, "state": getattr(labels, "state", None) or "OPEN"}, git="production", statuses_on=False))
+    return {"from": "pad" if c.labels["in_main"] in labels else stagelog.UNKNOWN, "to": found.place if found else stagelog.UNKNOWN,
+            "labels": stagelog.signed(None, drop)}
+
+
 def step_issues(gh, sha):
     """Step 2: the issues in production since the prod tag. Returns [(number, label names)] of the range."""
     c = cfg()
@@ -179,18 +201,18 @@ def step_issues(gh, sha):
         # of the release pull request closed most of them).
         print(f"2. no {c.prod_tag} tag: a first deploy; the {c.labels['in_main']} issues (open or closed) are read for the marker and recorded")
         for issue in gh.json("gh", "issue", "list", "--repo", c.repo, "--label", c.labels["in_main"], "--state", "all", "--limit", "200",
-                             "--json", "number,body,labels") or []:
+                             "--json", "number,body,labels,state") or []:
             text = says_do_not_deploy(issue.get("body"))
             if text:
                 blocked.append((issue["number"], text))
-            found.append((issue["number"], [lab.get("name") for lab in issue.get("labels", [])]))
+            found.append((issue["number"], Labels([lab.get("name") for lab in issue.get("labels", [])], issue.get("state"))))
     else:
         for n in issues_in(gh.read("git", "log", "--format=%B%x1e", f"{c.prod_tag}..{sha}")):
-            issue = gh.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "number,body,labels") or {}
+            issue = gh.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "number,body,labels,state") or {}
             text = says_do_not_deploy(issue.get("body"))
             if text:
                 blocked.append((n, text))
-            found.append((n, [lab.get("name") for lab in issue.get("labels", [])]))
+            found.append((n, Labels([lab.get("name") for lab in issue.get("labels", [])], issue.get("state"))))
     if blocked:
         listing = "\n".join(f"   #{n}: Deploy: {t}" for n, t in blocked)
         raise Stop(f"issues in {c.production} say not to deploy:\n{listing}\n"
@@ -272,7 +294,7 @@ def step_after(gh, sha, found, log_name):
         drop = labels_to_drop(labels)
         try:
             posted = comments.try_post(n, "deployed", {"Commit": sha[:7], "Log": log_name}, io=gh, labels=False, once=sha[:7],
-                                   stage={"labels": stagelog.signed(None, drop)})
+                                   stage=deployed_stage(labels))
             if drop:
                 gh.write("gh", "issue", "edit", str(n), "--repo", c.repo, *[x for label in drop for x in ("--remove-label", label)])
             print(f"   #{n}: " + ("commented ✔ Deployed" if posted else "already commented (or the comment failed)")
@@ -325,6 +347,9 @@ def preview(found, sha):
     for n, labels in found:
         drop = labels_to_drop(labels)
         print(f"dry-run: #{n}: comment ### ✔ Deployed ({sha[:7]})" + (f"; remove {', '.join(drop)}" if drop else "") + "; the issue is not closed here")
+        mark = comments.machine_line("deployed", deployed_stage(labels), "deploy", n)
+        if mark:
+            print(f"dry-run: #{n}: the comment ends with {mark}")
     print(f"dry-run: GitHub Deployment of {sha[:7]} to {c.deploy_environment}, then its success status")
 
 
