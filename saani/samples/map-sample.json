@@ -1147,17 +1147,15 @@
   {
    "number": 124,
    "title": "Test tiers for the API",
-   "state": "OPEN",
-   "labels": [
-    "in-main"
-   ],
+   "state": "CLOSED",
+   "labels": [],
    "milestone": "v2.0.0",
    "worktree": null,
    "agents": [],
    "need": null,
    "prompt": null,
    "runs": [],
-   "step": "close",
+   "step": "done",
    "status": {
     "name": "In review",
     "category": "started"
@@ -1193,17 +1191,15 @@
   {
    "number": 125,
    "title": "Release notes template",
-   "state": "OPEN",
-   "labels": [
-    "in-main"
-   ],
+   "state": "CLOSED",
+   "labels": [],
    "milestone": "v2.0.0",
    "worktree": null,
    "agents": [],
    "need": null,
    "prompt": null,
    "runs": [],
-   "step": "close",
+   "step": "done",
    "status": {
     "name": "In review",
     "category": "started"
@@ -1916,11 +1912,6 @@
     "from": "the open `dev` -> `main` pull request (its commits and description)"
    },
    {
-    "id": "deploy",
-    "title": "Deploy",
-    "from": "`[deploy] paths` and `[deploy] command`"
-   },
-   {
     "id": "milestone",
     "title": "Milestone",
     "from": "the issue's milestone"
@@ -2233,10 +2224,6 @@
      [
       "Labels",
       "`in-main`"
-     ],
-     [
-      "Deploy",
-      "something to deploy (a commit changes a file under `[deploy] paths`, or the project sets no paths)"
      ]
     ],
     "note": "",
@@ -2250,44 +2237,12 @@
    {
     "id": "archive",
     "name": "The Archive",
-    "stage": "To close",
-    "rows": [
-     [
-      "Issue",
-      "open"
-     ],
-     [
-      "Worktree and branch",
-      "none, a Claude session on it (no worktree) or an empty worktree (just started)"
-     ],
-     [
-      "Live checks",
-      "not the live checks of a released milestone"
-     ],
-     [
-      "GitHub status",
-      "In progress, In review, no status or Done"
-     ],
-     [
-      "Git",
-      "its commits are on `main`"
-     ],
-     [
-      "Labels",
-      "`in-main`"
-     ],
-     [
-      "Deploy",
-      "nothing to deploy: none of its commits changes a file under `[deploy] paths`"
-     ]
-    ],
-    "note": "",
-    "next": "You close it, citing the merge commit: it moves to The Citadel.",
-    "trust": [
-     "GitHub status",
-     "Git",
-     "Labels"
-    ]
+    "stage": "Released",
+    "rows": [],
+    "note": "The release record: the project's GitHub releases, newest first, each with the issues of its milestone by Type, and those closed as not planned or as a duplicate apart. It holds no issue of its own: an issue on `main` goes where its stage places it (closed: The Citadel; open: Launch Pad, the strip flags one left open with nothing to deploy).",
+    "next": "",
+    "trust": [],
+    "record": true
    },
    {
     "id": "outpost",
@@ -2346,8 +2301,110 @@
    "Labelled `idea` with no worktree: not on the map at all.",
    "First the facts, in this order, each keeping the places that fit it: the worktree and branch (tests running: Proving Ground; landing tests green: The Loading Yard; commits or edits: The Workshops), the live checks of a released milestone (The Far Outpost), the issue's state (closed: The Citadel, or Launch Pad), the labels `help wanted` and `owner-action` (Council Rock).",
    "Then the signals in the order of trust: GitHub status, then Git, then Labels (`[pipeline]` in saani.toml). A signal that fits none of the places left is set aside: it contradicts the place, which is then probable, not sure.",
-   "Then the release pull request (The Refinery or Caravan Depot), the deploy (Launch Pad or The Archive) and, without GitHub statuses, the milestone (The Granary or the Wayfarers' Tents).",
-   "Of the places left, the first of: Proving Ground, The Loading Yard, The Far Outpost, The Citadel, The Archive, Launch Pad, The Refinery, Caravan Depot, Council Rock, The Workshops, The Granary, Wayfarers' Tents."
+   "Then the release pull request (The Refinery or Caravan Depot) and, without GitHub statuses, the milestone (The Granary or the Wayfarers' Tents).",
+   "The Archive holds no issue: it is the release record. An issue on `main` is at Launch Pad while open, at The Citadel once closed.",
+   "Of the places left, the first of: Proving Ground, The Loading Yard, The Far Outpost, The Citadel, Launch Pad, The Refinery, Caravan Depot, Council Rock, The Workshops, The Granary, Wayfarers' Tents."
   ]
- }
+ },
+ "releases": [
+  {
+   "tag": "v1.1.0",
+   "name": "v1.1.0",
+   "date": "2026-11-20",
+   "url": "https://github.com/acme/webshop/releases/tag/v1.1.0",
+   "milestone": "v1.1.0",
+   "types": [
+    {
+     "type": "Feature",
+     "issues": [
+      {
+       "number": 128,
+       "title": "Product reviews moderation",
+       "url": "https://github.com/acme/webshop/issues/128"
+      },
+      {
+       "number": 130,
+       "title": "Invoice PDF layout",
+       "url": "https://github.com/acme/webshop/issues/130"
+      }
+     ]
+    },
+    {
+     "type": "Bug",
+     "issues": [
+      {
+       "number": 96,
+       "title": "Cart total rounds the VAT twice",
+       "url": "https://github.com/acme/webshop/issues/96"
+      }
+     ]
+    }
+   ],
+   "not_planned": [
+    {
+     "number": 97,
+     "title": "Gift wrapping option",
+     "url": "https://github.com/acme/webshop/issues/97"
+    }
+   ],
+   "open": [
+    {
+     "number": 123,
+     "title": "New checkout address form",
+     "url": "https://github.com/acme/webshop/issues/123"
+    },
+    {
+     "number": 126,
+     "title": "v1.2 live checks: the checklist of the live system",
+     "url": "https://github.com/acme/webshop/issues/126"
+    }
+   ]
+  },
+  {
+   "tag": "v1.0.0",
+   "name": "v1.0.0",
+   "date": "2026-11-02",
+   "url": "https://github.com/acme/webshop/releases/tag/v1.0.0",
+   "milestone": "v1.0.0",
+   "types": [
+    {
+     "type": "Feature",
+     "issues": [
+      {
+       "number": 90,
+       "title": "Product catalogue",
+       "url": "https://github.com/acme/webshop/issues/90"
+      },
+      {
+       "number": 91,
+       "title": "Checkout with card payments",
+       "url": "https://github.com/acme/webshop/issues/91"
+      }
+     ]
+    },
+    {
+     "type": "Bug",
+     "issues": [
+      {
+       "number": 94,
+       "title": "Prices shown without VAT",
+       "url": "https://github.com/acme/webshop/issues/94"
+      }
+     ]
+    },
+    {
+     "type": "Task",
+     "issues": [
+      {
+       "number": 93,
+       "title": "CI on every pull request",
+       "url": "https://github.com/acme/webshop/issues/93"
+      }
+     ]
+    }
+   ],
+   "not_planned": [],
+   "open": []
+  }
+ ]
 }

@@ -26,10 +26,13 @@ def criteria_block():
 
 
 def test_every_place_has_criteria():
-    """Every place of the map that holds issues has a profile, in the map's flow order; the Hollow (camp) holds none."""
-    assert [z for z in zone_ids() if z != "camp"] == list(profile.IDS)
+    """Every place of the map that holds issues has a profile, in the map's flow order; the Hollow (camp) holds none, and The Archive is
+    the release record (#147): described, with no rows."""
+    assert [z for z in zone_ids() if z not in ("camp", "archive")] == list(profile.IDS)
     places = profile.describe()["places"]
-    assert [p["id"] for p in places] == list(profile.IDS) and all(p["rows"] for p in places)
+    assert [p["id"] for p in places] == [z for z in zone_ids() if z != "camp"]
+    assert all(p["rows"] for p in places if p["id"] != "archive")
+    assert next(p for p in places if p["id"] == "archive")["record"]
 
 
 def test_the_map_keeps_no_copy_of_the_rules():

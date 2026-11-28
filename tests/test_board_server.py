@@ -148,8 +148,8 @@ def test_two_running_subagents_of_one_role_keep_both_runs_with_their_issues_and_
 
 
 def test_the_columns_have_short_names_and_their_explanations_are_tooltips():
-    """Ready, Building, Testing, Ready to land, Merged on dev, To deploy, To close, Deployed; the explanations as tooltips."""
-    assert [t for _, t, _ in fp.COLUMNS] == ["Waiting for you", "Ready", "Building", "Testing", "Ready to land", "Merged", "To deploy", "To close", "Live checks", "Deployed"]
+    """Ready, Building, Testing, Ready to land, Merged on dev, To deploy, Deployed (To close is gone, #147); the explanations as tooltips."""
+    assert [t for _, t, _ in fp.COLUMNS] == ["Waiting for you", "Ready", "Building", "Testing", "Ready to land", "Merged", "To deploy", "Live checks", "Deployed"]
     assert "Last 7 days" in fp.COLUMNS[-1][2]
     assert '"data-tip":c.hint' in fp.page() and "content:attr(data-tip)" in fp.page()
 
@@ -355,7 +355,7 @@ def test_a_refresh_button_asks_everything_again_and_the_pull_request_tasks_start
     assert "issues" not in fp._cache
 
 
-STEPS = {"backlog", "todo", "you", "started", "building", "testing", "tested", "landing", "dev", "pr", "deploy", "close", "checks", "done"}
+STEPS = {"backlog", "todo", "you", "started", "building", "testing", "tested", "landing", "dev", "pr", "deploy", "checks", "done"}
 
 
 def test_the_board_is_served_with_its_skeleton_and_its_sample(monkeypatch):
@@ -438,7 +438,7 @@ def test_the_sample_shows_every_zone_and_keeps_out_private_text():
     """The sample is synthetic, every step is a known one, and it holds no session text or path."""
     mock = json.loads(fp.MOCK_FILE.read_text(encoding="utf-8"))
     steps = {c["step"] for c in mock["cards"]}
-    assert steps <= STEPS and {"backlog", "todo", "you", "started", "testing", "tested", "pr", "deploy", "close", "checks", "done"} <= steps
+    assert steps <= STEPS and {"backlog", "todo", "you", "started", "testing", "tested", "pr", "deploy", "checks", "done"} <= steps and "close" not in steps
     assert set(mock["sample"]["staged"]) == {c["number"] for c in mock["cards"] if c.get("staged")}
     raw = json.dumps(mock)
     assert "C:\\Users" not in raw and "/Users/" not in raw and "@" not in raw.replace("@pytest", "")
@@ -455,22 +455,24 @@ def test_the_status_page_hides_the_configured_labels_not_hardcoded_names(monkeyp
     assert fp.project_info()["labels"]["act"] == "creator-action"
 
 
-def test_an_issue_on_production_that_touches_nothing_deployed_is_to_close(monkeypatch):
-    """[deploy] paths names what a served project deploys; an in-main issue whose commits touch none of it is "To close" with a close
-    prompt, the others stay "To deploy"; without paths nothing changes."""
+def test_an_open_issue_on_production_that_touches_nothing_deployed_is_on_the_launch_pad_and_flagged(monkeypatch):
+    """#147: "To close" is gone. [deploy] paths names what a served project deploys; an open in-main issue whose commits touch none of it
+    is at Launch Pad like the others, and the hygiene strip flags it (`open_on_main`); without paths nothing is flagged."""
     from saani import config
-    i = lambda n: {"number": n, "labels": ["in-main"], "state": "OPEN"}
-    assert fp.column_for(i(6), closing={6}) == "close" and fp.column_for(i(7), closing={6}) == "main" and fp.column_for(i(6)) == "main"
+    i = lambda n: {"number": n, "labels": ["in-main"], "state": "OPEN", "milestone": "v1"}
+    assert fp.column_for(i(6)) == "main" and "close" not in [k for k, _, _ in fp.COLUMNS]
     assert fp.touches_deployed(["server/app.py", "docs/a.md"], ("server/",)) and not fp.touches_deployed(["docs/a.md", "tests/t.py"], ("server/",))
     monkeypatch.setattr(config, "_current", config.Config(repo="acme/webshop", deploy_paths=("server/", "web/")))
     files = {6: "docs/a.md\ntests/t.py\n", 7: "docs/a.md\nserver/app.py\n", 8: ""}
     monkeypatch.setattr(fp, "run", lambda *a, **k: files[int(a[a.index("-E") + 1].split("#")[1].rstrip("\b\\"))])
-    assert fp.closing_issues([6, 7, 8]) == {6}                                     # no commit found: not claimed to close
+    assert fp.closing_issues([6, 7, 8]) == {6}                                     # no commit found: not claimed to be left open
+    labels = fp.cfg().labels
+    assert fp.hygiene([i(6), i(7)], labels, {6}) == [{"kind": "open_on_main", "issues": [6]}]
+    assert fp.hygiene([{**i(6), "labels": []}], labels, {6}) == []               # no longer in-main: nothing to flag
     monkeypatch.setattr(config, "_current", config.Config(repo="acme/webshop"))
-    assert fp.closing_issues([6, 7]) == set()
-    board = {c["id"]: c for c in fp.build_board([i(6)], [], set(), [], [], closing={6})}
-    assert [c["number"] for c in board["close"]["cards"]] == [6] and board["main"]["cards"] == []
-    assert "Close #6" in board["close"]["prompt"]
+    assert fp.closing_issues([6, 7]) == set() and fp.hygiene([i(6)], fp.cfg().labels) == []
+    board = {c["id"]: c for c in fp.build_board([i(6)], [], set(), [], [])}
+    assert [c["number"] for c in board["main"]["cards"]] == [6]
     assert fp.cfg().deploy_paths == ()
 
 
@@ -843,7 +845,7 @@ def closed_issue(n, status):
     return {**listed(n, status), "state": "CLOSED"}
 
 
-PLACES = ["backlog", "todo", "you", "works", "proving", "yard", "depot", "tower", "pad", "archive", "outpost", "citadel"]
+PLACES = ["backlog", "todo", "you", "works", "proving", "yard", "depot", "tower", "pad", "outpost", "citadel"]
 
 
 def map_places():
@@ -860,8 +862,9 @@ def test_the_columns_are_the_maps_places_in_order():
 
 
 def test_the_columns_are_the_places_of_the_map_that_hold_issues():
-    """A place added to or renamed in ZONES shows up here: the Hollow never holds issues, the others each have a column."""
-    never = {"camp"}
+    """A place added to or renamed in ZONES shows up here: the Hollow and The Archive (the release record, #147) never hold issues, the
+    others each have a column."""
+    never = {"camp", "archive"}
     zones = [(i, n) for i, n in map_places() if i not in never]
     assert zones == [(c["id"], c["title"]) for c in kanban([listed(1, TODO)])[0]["columns"]]
     assert {i for i, _ in map_places()} == set(PLACES) | never
@@ -938,7 +941,7 @@ def test_the_closed_issues_of_a_milestone_with_live_checks_are_fetched_whatever_
     got = fp.issues()
     assert [i["number"] for i in got["settled"]] == [1] and not [i for i in got["closed"] if i["number"] == 1]    # not placed on the board
     assert sum("--milestone" in c for c in calls) == 2
-    board = fp.build_board(got["board"], [], set(), [], [], None, (), got["settled"])
+    board = fp.build_board(got["board"], [], set(), [], [], None, got["settled"])
     placed = {c["id"]: [x["number"] for x in c["cards"]] for c in board}
     assert placed["checks"] == [9] and placed["ready"] == [19] and placed["live"] == []
 
@@ -1007,8 +1010,8 @@ def test_dev_and_production_have_their_own_places_and_prompts():
     # the status lags behind the label: the status is trusted before the labels by default (#123, the owner's decision of 2026-11-28),
     # so the issue waits in the Granary, probable (its label contradicts it); a project that trusts the labels first keeps it on dev
     stale = listed(2, TODO, labels=["in-dev"])
-    to_deploy, to_close = listed(3, REVIEW, labels=["in-main"]), listed(4, REVIEW, labels=["in-main"])
-    board = fp.build_board([on_dev, stale, to_deploy, to_close], [], set(), [], [], None, closing={4})
+    to_deploy = listed(3, REVIEW, labels=["in-main"])
+    board = fp.build_board([on_dev, stale, to_deploy], [], set(), [], [], None)
     built = fp.build_kanban(board)
     cols = {c["id"]: c for c in built["columns"]}
     assert [c["number"] for c in cols["depot"]["cards"]] == [1] and [c["number"] for c in cols["pad"]["cards"]] == [3]
@@ -1016,8 +1019,8 @@ def test_dev_and_production_have_their_own_places_and_prompts():
     fp.cfg().trust = ("labels", "status", "git")
     labels_first = {c["id"]: c for c in fp.build_kanban(fp.build_board([on_dev, stale], [], set(), [], []))["columns"]}
     assert [(c["number"], c["confidence"]) for c in labels_first["depot"]["cards"]] == [(1, "sure"), (2, "probable")]
-    assert [c["number"] for c in cols["archive"]["cards"]] == [4]
-    assert all(cols[p]["prompt"] for p in ("depot", "pad", "archive"))          # one prompt per place, as the Merged / To deploy / To close columns had
+    assert "archive" not in cols                                                 # the release record holds no card (#147)
+    assert all(cols[p]["prompt"] for p in ("depot", "pad"))                      # one prompt per place, as the Merged / To deploy columns had
     assert not cols["tower"]["prompt"] and cols["tower"]["pr"] is None
 
 

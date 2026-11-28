@@ -17,7 +17,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | `[status]` | `enabled` | `auto` | GitHub's issue statuses (docs/SAANI.md, Issue statuses): `auto` = used when the repo has them, `off` = labels only |
 | | `names` | `{backlog = "Backlog", todo = "Todo", started = "In progress", review = "In review", done = "Done"}` | the status of each step, by name; a step whose name is not found takes the status of its category (review: the last `started` one). Other keys are refused |
 | `[pipeline]` | `trust` | `["status", "git", "labels"]` | the order of trust: when an issue's signals disagree on its place, the first of these wins (docs/SAANI.md, "Where an issue is"). A list may name only some (`["labels"]`: the labels first, as before, then status, then git); each signal once; any other name is refused with the allowed ones |
-| | `place` | `{}` | an order of trust for one place, e.g. `depot = ["labels", "git", "status"]` (under `[pipeline.place]`); the places: `backlog`, `todo`, `you`, `works`, `proving`, `yard`, `depot`, `tower`, `pad`, `archive`, `outpost`, `citadel` (an unknown one is refused with the list); the others keep `trust` |
+| | `place` | `{}` | an order of trust for one place, e.g. `depot = ["labels", "git", "status"]` (under `[pipeline.place]`); the places: `backlog`, `todo`, `you`, `works`, `proving`, `yard`, `depot`, `tower`, `pad`, `outpost`, `citadel` (an unknown one is refused with the list); the others keep `trust` |
 | `[commits]` | `trailers` | `["Why", "Undo"]` | the lines each commit on a worker's branch or the integration branch must carry |
 | `[tests]` | `landing` | `[]` | before every landing: the tests a change can affect (empty: no tests at landing). The old name `tier1` is still read, with a message to rename it; both at once are refused |
 | | `full` | `[]` | everything: before a release, and the PC's CI |
@@ -35,7 +35,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `log_ok` | `""` | a regex the deploy's output must match to count as a success (with exit 0) |
 | | `key` | `""` | the path of the deploy key, never its content: only passed through as `{key}` (printed as `<key>`) |
 | | `timeout_minutes` | `30` | the deploy is stopped after this long |
-| | `paths` | `[]` | path prefixes a served project deploys; an issue on production whose commits touch none of them shows as "To close" on the map (empty: everything on production is "To deploy") |
+| | `paths` | `[]` | path prefixes a served project deploys; an issue on production whose commits touch none of them, still open, is flagged by the map's hygiene strip ("On main, still open"; empty: nothing is flagged) |
 | | `environment` | `"production"` | the environment of the GitHub Deployment `saani deploy` records (a `success` status on the deployed commit) |
 | `[board]` | `folders` | `{}` | `work`, `deploy`, `auto`: the folders the map's prompts name (read by `saani ui`; the section keeps its old name, `board`). Only these three keys: any other is refused, and the old `longrun` is refused with its new name, `auto` |
 | | `session_match` | the repo name | Claude Code sessions whose project folder name contains this are listed |

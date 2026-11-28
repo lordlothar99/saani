@@ -193,7 +193,7 @@ def test_without_a_deploy_command_a_closed_issue_is_never_to_deploy(cfg):
     labels; an open in-main issue stays where it is (#115)."""
     assert not cfg.deploy_command
     assert fp.column_for(card(1, ["in-main"])) == "live" and fp.column_for(card(2, ["in-main"], state_reason="NOT_PLANNED")) == "live"
-    assert fp.column_for(card(3, ["in-main"], "OPEN")) == "main" and fp.column_for(card(4, ["in-main"], "OPEN"), closing={4}) == "close"
+    assert fp.column_for(card(3, ["in-main"], "OPEN")) == "main"
     board = fp.build_board([card(1, ["in-main"]), card(2, ["in-main"], state_reason="NOT_PLANNED"), card(3, ["in-main"], "OPEN")], [], set(), [], [])
     kanban = {c["id"]: c for c in fp.build_kanban(board)["columns"]}
     assert [c["number"] for c in kanban["pad"]["cards"]] == [3]

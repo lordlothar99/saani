@@ -72,6 +72,10 @@ h2 i{white-space:normal;font:400 11px/1.3 var(--body);letter-spacing:.04em;text-
 .sec em{font:500 12px/1 var(--mono);font-style:normal;letter-spacing:0;color:var(--bone)}
 .fold{opacity:.72}.fold summary{cursor:pointer;padding:10px 2px 6px;font:400 9.5px/1.3 var(--display);letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
 .fold[open]>summary{margin-bottom:4px}.fold .card{margin-bottom:9px}
+.released{opacity:1}.rel{margin:0 0 12px;padding:8px 10px;border:1px solid var(--edge);border-radius:6px}
+.rel-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}.rel-head a{font-weight:600;color:inherit}
+.rel-head small,.rel-group>small,.rel-none{color:var(--mute)}.rel-group{margin-top:6px}.rel-group ul{margin:2px 0 0;padding-left:16px}
+.rel-group li{font-size:12.5px;line-height:1.4}.rel-group a{color:inherit}
 .pinned{margin:0 0 14px;padding:10px 12px 12px;border:1px solid var(--ember);background:linear-gradient(180deg,rgba(226,85,63,.10),rgba(20,13,8,.4))}
 .pinned h3{display:flex;gap:10px;align-items:baseline;margin:0 0 9px;font:400 10px/1.35 var(--display);letter-spacing:.2em;text-transform:uppercase;color:var(--ember)}
 .pinned h3 em{font:500 16px/1 var(--mono);font-style:normal;letter-spacing:0;color:var(--bone)}
@@ -235,9 +239,19 @@ function haystack(c){const w=c.worktree||{};return["#"+c.number,c.title,(c.label
  w.branch,w.folder,...(c.badges||[]).map(b=>b.text),...(c.problems||[]),...(c.agents||[]).map(a=>[a.name,a.branch,a.model,...a.subagents.map(s=>s.type+" "+s.description)].join(" "))].join(" ").toLowerCase()}
 function matches(c){const words=query.toLowerCase().split(/\s+/).filter(Boolean);if(!words.length)return true;const h=haystack(c);return words.every(x=>h.includes(x))}
 // A column with sections (In review: where the code is; Done: closed, not planned) draws a small heading before each one; the release PR is
-// its own section and keeps its card; not planned and duplicates are a closed <details>.
+// its own section and keeps its card; not planned and duplicates are a closed <details>; Released (#147, the Done column) is the release
+// record, an open <details>: each release by version, its issues by Type, each a link (the search narrows them).
+function relIssues(list){return(list||[]).filter(i=>matches({number:i.number,title:i.title}))}
+function releasedBody(s){const groups=r=>(r.types||[]).map(g=>[g.type,g.issues]).concat([["Not planned or duplicate",r.not_planned],["Still open (partly done)",r.open]]);
+ const rels=s.releases.map(r=>({r,gs:groups(r).map(([t,l])=>[t,relIssues(l)]).filter(([,l])=>l.length)})).filter(x=>!query||x.gs.length);
+ if(!rels.length)return null;
+ return el("details",{class:"fold released",open:""},el("summary",{"data-tip":s.hint},s.title+" · "+s.count),
+  ...rels.map(({r,gs})=>el("div",{class:"rel"},el("div",{class:"rel-head"},el("a",{href:r.url,target:"_blank",rel:"noopener"},r.name||r.tag),el("small",{},r.date||"")),
+   ...gs.map(([t,l])=>el("div",{class:"rel-group"},el("small",{},t+" · "+l.length),el("ul",{},...l.map(i=>el("li",{},el("a",{href:i.url,target:"_blank",rel:"noopener"},"#"+i.number)," "+i.title))))),
+   gs.length?null:el("small",{class:"rel-none"},r.milestone?"No issue in its milestone.":"No milestone of the same name."))))}
 function sectionBody(c,hits){const out=hits.filter(k=>!k.section).map(card);
- for(const s of c.sections){const mine=hits.filter(k=>k.section===s.id);if(!mine.length&&!(s.pr&&!query))continue;
+ for(const s of c.sections){if(s.releases){const b=releasedBody(s);if(b)out.push(b);continue}
+  const mine=hits.filter(k=>k.section===s.id);if(!mine.length&&!(s.pr&&!query))continue;
   if(s.id==="notplanned"){out.push(el("details",{class:"fold"},el("summary",{},s.title+" · "+mine.length),mine.map(card)));continue}
   out.push(el("div",{class:"sec","data-tip":s.hint},el("span",{},s.title),el("em",{},String(mine.length))));
   if(s.prompt&&!s.pr){const b=el("button",{class:"copy colcopy",type:"button",title:s.prompt},"Copy prompt · all "+s.count);b.onclick=()=>copy(s.prompt,b,"Copy prompt · all "+s.count);out.push(b)}
