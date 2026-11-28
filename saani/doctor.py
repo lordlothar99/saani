@@ -145,7 +145,7 @@ def cmd_doctor(args):
 
 
 def add_parsers(sub):
-    p = sub.add_parser("doctor", help="list the issues whose profile is incorrect (read-only): the issue, its probable place and each contradiction; "
+    p = sub.add_parser("doctor", help="list the issues whose profile is incorrect (read-only unless --fix): the issue, its probable place and each contradiction; "
                                       "exit code 1 when one is not correct. With issue numbers or --why: where each one's path went wrong, from its "
                                       "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
     p.add_argument("numbers", nargs="*", type=int, metavar="N", help="only these issues (default: every issue with an incorrect profile)")

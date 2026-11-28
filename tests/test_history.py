@@ -385,6 +385,30 @@ def test_a_question_adds_no_label_and_is_journaled_only_when_posted(monkeypatch)
     assert history.handle(7, card, h, STATUSES, again, True, False)[0] == "asked" and again.written == [] and rows == [7]
 
 
+def test_the_question_s_machine_line_names_no_label_so_the_next_run_still_asks(monkeypatch):
+    """The review of #129: a question whose line said `+answer` read as Saani's last label change, so the owner's removal stopped being an
+    anchor and the next `--fix` re-added the label while the question was unanswered."""
+    i = issue(status=IN_REVIEW)
+    h = {"timeline": [label("2026-11-27T10:00:30Z", "in-dev"), label(D28, "in-dev", added=False)],
+         "comments": [line_comment(D27, status="In review")], "commits": [commit(D27)]}
+    signals, found = fp.place_of(i, landed={7}, statuses_on=True)
+    card = {**i, "signals": signals, "problems": doctor.problems(i, signals, found)}
+    monkeypatch.setattr(history, "journal", lambda n, note, dry: None)
+    io = FakeIo()
+    assert history.handle(7, card, h, STATUSES, io, True, False)[0] == "asked"
+    body = io.written[0][io.written[0].index("--body") + 1]
+    line = next(ln for ln in body.splitlines() if ln.startswith("<!-- saani:stage"))
+    assert "labels=" not in line and "cmd=fix" in line, line
+    later = {**h, "comments": h["comments"] + [{"body": body, "createdAt": "2026-11-29T09:00:00Z", "authorAssociation": "OWNER"}]}
+    assert plan_of(i, later, STATUSES, landed={7})[0] == "ask"                       # still the owner's call, never settled by itself
+
+
+def test_git_times_are_compared_in_utc():
+    assert history.utc("2026-11-28T21:05:00+01:00") == "2026-11-28T20:05:00Z"
+    assert history.utc("2026-11-28T20:05:00Z") == "2026-11-28T20:05:00Z"
+    assert history.utc("not a time") == "not a time"
+
+
 def test_the_git_read_ignores_case_and_the_pull_requests_are_listed_deeply():
     seen = []
 

@@ -170,6 +170,18 @@ def status_change(issue_status_name, lines, closed=False, category=None):
             "legacy": False, "source": "log"}
 
 
+
+def utc(when):
+    """An ISO time with an offset (git's %cI, `2026-11-28T21:05:00+01:00`) as GitHub writes times (`2026-11-28T20:05:00Z`), so the
+    events of the three sources sort and compare as text; a time that does not parse is kept as it is."""
+    try:
+        t = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
+    except ValueError:
+        return when
+    if t.tzinfo is None:
+        return when
+    return t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
 # ---------------------------------------------------------------- the diagnosis
 
 def manual_anchors(events, lines, state, status_event, c=None):
@@ -426,7 +438,7 @@ def read_history(number, io=None, c=None, shared=None):
         for ln in raw.splitlines():
             when, _, subject = ln.partition("|")
             if when:
-                commits.append({"time": when, "branch": branch, "subject": subject})
+                commits.append({"time": utc(when), "branch": branch, "subject": subject})
     prs = [{"number": p["number"], "time": p.get("mergedAt")} for p in (shared or {}).get("prs", [])
            if re.search(rf"#{number}(?!\d)", (p.get("title") or "") + " " + (p.get("body") or ""))]
     return {"timeline": timeline, "comments": data.get("comments") or [], "commits": commits, "prs": prs}
@@ -506,11 +518,13 @@ def handle(number, card, history, statuses, io, fix, dry, c=None):
         return "left", f"{diag.text}\n  left as it is: {got[1]}"
     if got[0] == "ask":
         fields, text = ask_comment(diag, got[1], got[2])
-        # labels=False: asking must not change the profile (the `question` kind would add the answer label)
-        posted = comments.try_post(number, "question", fields, text, io=io, once=MARK, cmd="fix", labels=False)
+        # labels=False: asking must not change the profile (the `question` kind would add the answer label); and its machine line says
+        # so (labels []): a line naming `+answer` would read as Saani's last label change and hide the owner's, so a later run would
+        # settle the issue without the owner's answer.
+        posted = comments.try_post(number, "question", fields, text, io=io, once=MARK, cmd="fix", labels=False, stage={"labels": []})
         if posted:
             journal(number, "asked the owner (profile)", dry)
-        return "asked", f"{diag.text}\n  left as it is, " + ("asked on the issue" if posted else "already asked") + ": " + " ".join(got[1]) + f" Recommendation: {got[2]}."
+        return "asked", f"{diag.text}\n  left as it is, " + (("would ask on the issue" if dry else "asked on the issue") if posted else "already asked") + ": " + " ".join(got[1]) + f" Recommendation: {got[2]}."
     changes = words_of(got[1], statuses)
     if not apply(number, card, diag, got[1], statuses, io, c):
         return "failed", f"{diag.text}\n  not fixed (see the warning)"

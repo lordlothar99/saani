@@ -253,7 +253,7 @@ its own order, and of the places that win under their own order, the first in th
 place is refused, naming the allowed ones.
 
 ### Issues with an incorrect profile
-`saani doctor` (read-only, `--json` for scripts) lists every issue whose profile is incorrect: the issue, its probable place (the
+`saani doctor` (read-only unless `--fix`, below; `--json` for scripts) lists every issue whose profile is incorrect: the issue, its probable place (the
 resolver's) and each contradiction in plain words. It reads the issues once, like the board (`gh`; a refused call stops it, it never
 says "all clean" because it could not look). Exit code 0 when every profile is clean, 1 when one is not. Each contradiction is one of:
 - closed, yet labelled `in-dev` (or `in-main`, when nothing is left to deploy: no `[deploy] command`, or closed as not planned);
