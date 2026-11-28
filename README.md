@@ -1,4 +1,4 @@
-# Saani
+# <img src="saani/favicon.svg" alt="" width="32" height="32"> Saani
 
 **Hand Claude Code your GitHub backlog, go to bed, and find one green pull request and a report in the morning: parallel agents, no
 collisions, tests that don't fight, a guard that keeps the run inside its lane.**

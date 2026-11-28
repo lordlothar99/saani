@@ -54,6 +54,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SAANI_PY = HERE.parent / "saani.py"
 PAGE_FILE = HERE / "status.html"
 MAP_FILE = HERE / "map.html"
+FAVICON_FILE = HERE / "favicon.svg"
 MOCK_FILE = HERE / "samples" / "map-sample.json"
 CLAUDE_PROJECTS = pathlib.Path.home() / ".claude" / "projects"
 SESSION_HOURS = 6                      # sessions touched in the last hours are listed
@@ -107,7 +108,8 @@ PS_SAMPLE = ("$o=Get-CimInstance Win32_OperatingSystem;"
              "m=[math]::Round(($_.Group|Measure-Object WorkingSet64 -Sum).Sum/1MB)}}|Sort-Object m -Descending|Select-Object -First 8;"
              "@{cpu=$c;free=$o.FreePhysicalMemory;total=$o.TotalVisibleMemorySize;procs=@($p)}|ConvertTo-Json -Compress -Depth 3")
 SKELETON = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body>')
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+            '<link rel="icon" type="image/svg+xml" href="/favicon.svg"></head><body>')
 _cache = {}
 _lock = threading.Lock()
 _resources = {"now": None, "history": collections.deque(maxlen=HISTORY_POINTS)}
@@ -1115,7 +1117,9 @@ class Handler(BaseHTTPRequestHandler):
             body, kind = (text or "").encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/", "/index.html", "/map", "/map/", "/board", "/board/"):      # the map is the default page; /board is its old address
             body, kind = board_page().encode("utf-8"), "text/html; charset=utf-8"
-        elif path in ("/mock-state.json", "/map/mock-state.json", "/board/mock-state.json"):
+        elif path in ("/favicon.svg", "/favicon.ico"):       # the icon is an SVG; the browser's automatic /favicon.ico gets it too
+            body, kind = FAVICON_FILE.read_bytes(), "image/svg+xml"
+        elif path in ("/mock-state.json","/map/mock-state.json", "/board/mock-state.json"):
             body, kind = MOCK_FILE.read_bytes(), "application/json"
         elif path == "/api/issue":                           # one issue's context, criteria and history, asked for when its panel opens
             number = (params.get("n") or [""])[0]

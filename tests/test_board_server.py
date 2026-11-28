@@ -377,6 +377,23 @@ def test_the_board_is_served_with_its_skeleton_and_its_sample(monkeypatch):
     assert '"/api/state"' in source and "fetch(stateUrl()" in source and 'fetch("mock-state.json"' in source
 
 
+def test_the_favicon_is_served_at_both_paths_and_both_pages_link_it():
+    """the browser's automatic /favicon.ico no longer gets a 404; the map skeleton and the kanban page link the SVG."""
+    server = fp.ThreadingHTTPServer(("127.0.0.1", 0), fp.Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for path in ("/favicon.svg", "/favicon.ico"):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as r:
+                assert r.status == 200 and r.headers["Content-Type"] == "image/svg+xml"
+                assert r.read() == (fp.HERE / "favicon.svg").read_bytes()
+    finally:
+        server.shutdown()
+    link = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+    assert link in fp.SKELETON and link in (fp.HERE / "status.html").read_text(encoding="utf-8")
+    assert "<svg" in (fp.HERE / "favicon.svg").read_text(encoding="utf-8")
+
+
 def test_one_board_shows_the_listed_projects_and_the_selector_picks_one(monkeypatch, tmp_path):
     """one address for every listed project: /api/state?project=owner/name answers for that project, the home one without it,
     and an unlisted one is a 404; a project is listed once, whatever the folder, and one that no longer loads is left out."""

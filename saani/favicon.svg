@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Saani</title>
+  <clipPath id="c"><rect width="64" height="64" rx="14"/></clipPath>
+  <g clip-path="url(#c)">
+    <rect width="64" height="64" fill="#140d08"/>
+    <path d="M0 44 C14 36 26 38 36 42 C46 46 56 42 64 36 V64 H0 Z" fill="#d6ad78"/>
+    <path d="M0 54 C16 50 30 54 44 56 C52 57 58 55 64 52 V64 H0 Z" fill="#b88a58"/>
+    <path d="M12 56 C12 44 30 46 32 34 C34 22 50 26 52 13" fill="none" stroke="#e8b54a" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="52" cy="12" r="6" fill="#e0662a"/>
+    <circle cx="52" cy="12" r="2.5" fill="#efe3cc"/>
+  </g>
+</svg>
