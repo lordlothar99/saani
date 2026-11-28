@@ -187,15 +187,22 @@ def test_pc_forces_the_pull_request_ci_onto_the_pc_whatever_the_budget_says(monk
     assert code == 0 and logged[0]["place"] == "pc" and logged[0]["why"] == "forced with --pc"
 
 
-def where_run(monkeypatch, where="cloud", public=False, left=1500, github="passed", forced=False):
-    """cmd_pr with `[ci] where`, the repository's visibility, the minutes left and GitHub's answer set; what was asked of GitHub is returned."""
+VISIBILITY = ("gh", "api", "repos/acme/webshop")
+
+
+def where_run(monkeypatch, where="cloud", public=False, left=1500, github="passed", forced=False, refused_before=False):
+    """cmd_pr with `[ci] where`, the repository's visibility, the minutes left and GitHub's answer set; what was asked of GitHub is returned
+    (`asked`: billing and GitHub runs; `calls`: every gh command, the visibility read included)."""
     fci.cfg().ci_where = where
     asked, logged = [], []
     run = FakeGh(True)
     run_json = run.json
-    run.json = lambda *cmd: ({"private": not public} if cmd[:3] == ("gh", "api", "repos/acme/webshop") else run_json(*cmd))
+
+    def answer(*cmd):
+        return ({"private": not public} if cmd == VISIBILITY and not run.calls.append(cmd) else run_json(*cmd))
+    run.json = answer
     monkeypatch.setattr(fci, "current_budget", lambda r: asked.append("billing") or fci.budget(2000 - left, DAY))
-    monkeypatch.setattr(fci, "refused_this_month", lambda r: False)
+    monkeypatch.setattr(fci, "refused_this_month", lambda r: refused_before)
     monkeypatch.setattr(fci, "on_pc", lambda sha: ("passed", 4))
     monkeypatch.setattr(fci, "on_github", lambda *a: asked.append("github") or (github, None, 3))
     monkeypatch.setattr(fci, "set_status", lambda *a, **k: None)
@@ -223,8 +230,20 @@ def test_a_job_github_refuses_falls_back_to_the_pc_for_a_public_and_a_private_re
 def test_local_runs_on_the_pc_and_asks_neither_the_billing_nor_the_workflow(monkeypatch):
     for public in (True, False):
         asked, place_, calls = where_run(monkeypatch, "local", public=public)
-        assert asked == [] and place_ == "pc"
-        assert not [c for c in calls if "billing" in " ".join(c) or "workflows" in " ".join(c)]
+        assert asked == [] and place_ == "pc"                  # no billing read, no GitHub run
+        assert not [c for c in calls if c[:3] == VISIBILITY or "workflows" in " ".join(c)]   # nor visibility, nor workflow file
+
+
+def test_the_visibility_is_read_once_with_the_exact_read_only_call(monkeypatch):
+    calls = where_run(monkeypatch, public=True)[2]
+    assert calls.count(VISIBILITY) == 1
+    calls = where_run(monkeypatch, public=False)[2]
+    assert calls.count(VISIBILITY) == 1 and not [c for c in calls if "-X" in c and c[:3] == VISIBILITY]
+
+
+def test_cloud_public_with_a_run_github_refused_this_month_goes_to_the_pc(monkeypatch):
+    asked, place_, _ = where_run(monkeypatch, public=True, refused_before=True)
+    assert asked == [] and place_ == "pc"
 
 
 def test_pc_still_forces_the_pc_under_cloud_for_a_public_repo(monkeypatch):

@@ -307,11 +307,9 @@ def cmd_pr(run, head=None, force_pc=False):
     missing = not pc_only and not workflow_exists(run)
     refused = False if pc_only or missing else refused_this_month(run)
     job = "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
-    where, why = ("pc", "") if pc_only else place(job, b, refused)
+    where, why = place(job, b, refused)                  # `local` answers the PC here
     if force_pc:
         where, why = "pc", "forced with --pc"
-    elif pc_only:
-        where, why = place(job, None)
     elif missing:
         where, why = "pc", f"the workflow {c.ci_workflow} is not on {c.repo}'s default branch: GitHub cannot run it"
     print(f"pull request #{number} at {sha[:7]}: {where} ({why})", flush=True)

@@ -17,8 +17,9 @@ The status of each feature lives in its GitHub issue (epic: Saani v1), never in 
 - **The right model for each job, from any provider.** A worker is defined by its role and its contract (a task in; a result and its cost
   out), never by a vendor. Each role gets the cheapest model that meets its quality bar, measured. No model at all where a script does the
   job.
-- **GitHub CI within the free minutes, the PC for the rest.** GitHub Actions as much as the free plan allows (2,000 minutes a month for
-  private repositories, one pool for the whole account), the PC for the rest, decided job by job (`saani ci`). A pull request does not start
+- **GitHub CI within the free minutes, the PC for the rest.** `[ci] where` chooses: `cloud` is GitHub Actions as much as the free plan
+  allows (2,000 minutes a month for private repositories, one pool for the whole account; a public repository has no budget), the PC for
+  the rest, decided job by job (`saani ci`); `local` is always the PC. A pull request does not start
   CI by itself: Saani starts it.
 - **One worktree per task.** Each task gets its own folder, `<wt>/<issue>-<slug>`, on a branch `<type>/<issue>-<slug>` made from the
   integration branch. Two workers never share a folder. The type comes from the issue's GitHub Type (`[issues] types`); an issue without a
