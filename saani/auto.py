@@ -135,7 +135,7 @@ def order_key(issue):
 
 def choose(issues, started, running, today, labels=None, types=None, only=None, branched=(), statuses=None):
     """Splits the open `issues` ([{number, title, labels, milestone, body, type}]) into those a run may take now and those it leaves.
-    `statuses`: the repo's GitHub issue statuses (saani/status.py): every ready issue is taken except those in Backlog (no status, Todo and the
+    `statuses`: the repo's GitHub issue statuses (saani/status.py): every ready issue is taken except those in Backlog or with no status (Todo and the
     others are eligible; also with `only`); None (the repo has none, or they are off): no status filter.
     An issue whose place (saani/profile.py) is on dev or main, or that a signal says is there, is left (`already on dev`, `already on main`).
     `started`: issue numbers with a worktree folder; `branched`: with a worker branch only; `only`: take just these (set before the overlap pass); `running`: {issue number: [paths its worktree changed]}.
@@ -168,6 +168,8 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
             reason = "needs the owner or is an idea (label " + ", ".join(sorted(have & owner_labels)) + ")"
         elif found and found.place == "backlog" and step == "backlog":
             reason = "in Backlog"
+        elif statuses is not None and step is None and not i.get("status"):
+            reason = "no status (Backlog)"   # nobody triaged it: like the map, which puts it in Backlog
         elif found and found.place == "backlog" and step in ("done", "closed"):
             reason = "status: " + i["status"]["name"] + " (open, but marked finished)"   # reopened with Done, or left open as Not planned
         elif fit == "no":
