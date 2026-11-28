@@ -7,7 +7,7 @@
 Counted here:
 - commits on origin/<integration> (no merges) and the issues they name (`refs #n`), per day: "issues landed per day";
 - landings (build/saani-landings.jsonl of the main checkout, written by `saani land`): landed, stopped, the ones that met a conflict,
-  conflicts per landing, and the conflicts by file;
+  conflicts per landing, the conflicts by file, and the flaky tests (failed, then passed alone in the landing's single rerun);
 - test jobs (build/saani-tests.jsonl, the test queue): per kind, jobs, median wait and median run;
 - tokens and estimated cost per issue, role and model, from Claude Code's transcripts (saani/cost.py).
 
@@ -75,7 +75,9 @@ def landing_kpis(rows, since, until):
     done = [r for r in mine if r.get("result") == "landed"]
     by_file = collections.Counter(f for r in done for f in (r.get("conflicts") or []))
     seconds = [r["seconds"] for r in done if isinstance(r.get("seconds"), (int, float))]
+    flaky = collections.Counter(f.get("test", "?") for r in done for f in (r.get("flaky") or []) if isinstance(f, dict))
     return {"landed": len(done), "stopped": len(mine) - len(done),
+            "flaky": sum(flaky.values()), "flaky_tests": dict(flaky.most_common()),
             "with_conflicts": len([r for r in done if r.get("conflicts")]),
             "conflicts_per_landing": round(sum(by_file.values()) / len(done), 2) if done else 0.0,
             "by_file": dict(by_file.most_common()),
@@ -126,7 +128,9 @@ def text(r):
              f"  dev: {g['commits']} commits, {g['issues']} issues, {g['issues_per_day']} issues per day (each issue once per day it moved)",
              f"  landings: {land['landed']} landed, {land['stopped']} stopped, {land['with_conflicts']} met a conflict, "
              f"{land['conflicts_per_landing']} conflicts per landing, median {land['median_seconds']} s",
-             "  conflicts by file: " + (", ".join(f"{f} {n}" for f, n in land["by_file"].items()) or "none")]
+             "  conflicts by file: " + (", ".join(f"{f} {n}" for f, n in land["by_file"].items()) or "none"),
+             f"  flaky tests (failed, then passed alone at landing): {land['flaky']}"
+             + (" (" + ", ".join(f"{t} {n}" for t, n in land["flaky_tests"].items()) + ")" if land["flaky"] else "")]
     for kind, k in r["tests"].items():
         lines.append(f"  tests {kind}: {k['jobs']} jobs ({k['failed']} failed), median wait {k['median_wait']} s, run {k['median_run']} s")
     if not r["tests"]:

@@ -33,8 +33,9 @@ Landing, step by step:
 3. `git merge origin/<integration>`; a conflict only in generated files is solved by taking the integration copy, they are rebuilt next;
    any other conflict stops the landing, the lock is released, the worker resolves, commits and lands again;
 4. the generated files are rebuilt (settings `[land] rebuild`) and committed if they changed;
-5. the landing tests (settings `[tests] landing`), through the test queue with the landing's priority (kind `land`); red stops the
-   landing;
+5. the landing tests (settings `[tests] landing`), through the test queue with the landing's priority (kind `land`), after waiting up
+   to 10 minutes for test runs outside the queue; a red run whose failed tests can be read is rerun once on those tests alone (flaky
+   tests are recorded, saani/flaky.py); red after that stops the landing;
 6. `git push origin HEAD:<integration>`, never forced: on a refusal it merges again and retries, the landing tests again only when the
    new commits touch the branch's files, at most `push_attempts` times;
 7. the lock is released, the landing is recorded (build/saani-landings.jsonl of the main checkout), the worktree and its local branch
@@ -54,7 +55,7 @@ import subprocess
 import sys
 import time
 
-from . import activity, comments, config, queue, status
+from . import activity, comments, config, flaky, queue, status
 
 LOCK_NAME = "saani-landing.lock"
 LANDINGS = "saani-landings.jsonl"
@@ -643,8 +644,10 @@ def cmd_land(args):
                 return stop(lock, branch, row, problem)
             tested = git("rev-parse", base, cwd=cwd)
             if need_tests and c.landing:
-                if queued_run("land", c.command("landing"), cwd) != 0:
-                    return stop(lock, branch, row, "the landing tests are red: fix it on the branch, commit, land again")
+                wait_outside_runs(cwd)
+                ok, why = landing_tests(cwd, c.command("landing"), row)
+                if not ok:
+                    return stop(lock, branch, row, why)
             push = git("push", "origin", f"HEAD:{c.integration}", cwd=cwd, check=False)
             if push.returncode == 0:
                 break
@@ -912,6 +915,8 @@ def clean_leftovers(cwd=None):
 def landing_fields(row):
     c = cfg()
     tests = "landing tests green" if c.landing else "no landing tests configured"
+    if row.get("flaky"):
+        tests += f" after a rerun of the failed tests alone (flaky: {flaky.comment_text(row['flaky'])})"
     return {"Commit": row["head"], "Tests": f"{tests}, landed in {row['seconds']} s", "Next": f"goes to {c.production} with the next pull request"}
 
 
@@ -1237,8 +1242,68 @@ def clean_tree(cwd):
 def queued_run(kind, command, cwd, fresh=False):
     """Run a test command through the test queue from the worktree `cwd`; its exit code. A clean checkout whose tree and command have a green
     result in the queue's store reuses it (`fresh`: run anyway; saani/queue.py)."""
+    # The run inside `saani land` keeps its output for the rerun of failed tests (saani/flaky.py); the others run as they always did.
+    extra = {"runner": flaky.tee_runner} if queue.kind_of(kind) == "land" else {}
     return queue.run(kind, command, lock_path(cwd).parent, cwd, git("rev-parse", "HEAD", cwd=cwd),
-                     main_checkout(cwd) / "build" / TESTS_LOG, tree=lambda: clean_tree(cwd), fresh=fresh)
+                     main_checkout(cwd) / "build" / TESTS_LOG, tree=lambda: clean_tree(cwd), fresh=fresh, **extra)
+
+
+OUTSIDE_WAIT_MINUTES = 10
+OUTSIDE_POLL_SECONDS = 15
+
+
+def wait_outside_runs(cwd=None, minutes=OUTSIDE_WAIT_MINUTES, poll=OUTSIDE_POLL_SECONDS, sleep=time.sleep, now=time.time):
+    """Before the landing tests: a test run outside the queue (started by hand, not by `saani test`) slows them and breaks browser tests, so
+    warn and wait for it, at most `minutes`, then go on. Best effort: when the process list cannot be read, go on at once."""
+    deadline, told = now() + minutes * 60, False
+    while True:
+        procs = activity.processes()
+        if procs is None:
+            return False
+        folder = lock_path(cwd).parent / queue.QUEUE_DIR
+        jobs = queue.jobs_in(folder) if folder.is_dir() else []
+        busy = queue.read_json(folder / queue.RUNNER) if folder.is_dir() else None
+        outside = activity.outside_runs(procs, [j.get("pid") for j in jobs] + [(busy or {}).get("pid")], activity.known_commands(cfg()))
+        if not outside:
+            return True
+        if now() >= deadline:
+            print(f"saani land: tests still run outside the queue after {minutes} min ({len(outside)}): going on with the landing tests")
+            return False
+        if not told:
+            print(f"saani land: {len(outside)} test run(s) outside the queue (see saani status): waiting up to {minutes} min for them "
+                  f"before the landing tests")
+            told = True
+        sleep(poll)
+
+
+def landing_tests(cwd, command, row):
+    """The landing tests with one rerun: (True, "") when they pass, or the failed tests alone pass at once more; else (False, why). A red run
+    whose failed tests can be read (saani/flaky.py) is rerun ONCE on those tests alone, inside the queue; the tests that failed and then
+    passed are recorded in row["flaky"] (the landing comment, `saani kpis`). Anything else red stops, as it always did."""
+    flaky.last_output.clear()
+    code = queued_run("land", command, cwd)
+    first, problem, reran = flaky.read_run(flaky.last_output)
+    if code == 0:
+        found = flaky.flaky_records(first, reran)
+        if found:                                      # the project's runner reran a test alone and it passed
+            row.setdefault("flaky", []).extend(found)
+            print(f"saani land: flaky, recorded ({flaky.comment_text(found)})")
+        return True, ""
+    action, ids = flaky.plan(first, problem, reran)
+    if action == "stop":
+        print(f"saani land: the landing tests are red; {ids}")
+        return False, "the landing tests are red: fix it on the branch, commit, land again"
+    print(f"saani land: the landing tests are red; {len(ids)} failed test(s) run again alone, once: {', '.join(ids)}")
+    flaky.last_output.clear()
+    again = queued_run("land", [*command, *ids], cwd, fresh=True)
+    second = flaky.read_run(flaky.last_output)[0]
+    if again == 0:
+        found = flaky.flaky_records(first, reran, ids)
+        row.setdefault("flaky", []).extend(found)
+        print(f"saani land: they passed alone: flaky, recorded ({flaky.comment_text(found)})")
+        return True, ""
+    return False, (f"the landing tests are red, and the failed tests are red again alone. First run: {flaky.errors_text(first)}. "
+                   f"Second run: {flaky.errors_text(second)}. Fix it on the branch, commit, land again")
 
 
 def test_kind(kind):

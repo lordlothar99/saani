@@ -119,9 +119,20 @@ flowchart TB
   the landing and releases the lock: the worker resolves it, commits, and lands again.
 - **Generated files** (`[land] generated`, rebuilt by `[land] rebuild`) are rebuilt at landing and committed there, so workers never commit
   them.
-- **Landing tests red, or a push refused** (the integration branch moved): the landing merges again and retries, the landing tests
+- **Landing tests red (after the one rerun below), or a push refused** (the integration branch moved): the landing merges again and retries, the landing tests
   again only when the new commits touch the branch's files, at most `push_attempts` times; otherwise it stops and nothing reaches the
   integration branch.
+- **Flaky tests: one rerun.** A red landing run whose failed tests can be read is rerun ONCE, on those tests alone, inside the queue
+  (`<landing command> <test id>...`); if they pass the landing goes on and each one is recorded as flaky, if they fail again it stops
+  with both runs' errors. The ids come from the output lines `FAILED <test id> - <first error line>` (pytest's short summary; any runner
+  can print them). Not rerun, the landing stops as before: an `ERROR ...` line (a collection or setup error), no failed id (a crash, a
+  timeout of the whole stage), or more than 5 failed tests (something real broke). A project whose runner already reruns a failed test
+  alone prints `saani-reran: passed <test id>` or `saani-reran: failed <test id>`; Saani reads that outcome instead of rerunning twice
+  (`passed`: recorded as flaky; `failed`: a real failure, no rerun). The record (test id, stage, first error line) is in the landing's
+  row of `build/saani-landings.jsonl`, in the landing comment, and `saani kpis` counts it over the window.
+- **Tests outside the queue.** Before the landing tests, `saani land` looks for a test run started outside the queue (the ones
+  `saani status` lists): it warns, waits up to 10 minutes for it to end, then goes on (best effort: when the process list cannot be read
+  it goes on at once).
 - **Landing while a pull request is open**: a finished task lands at once. Each landing makes that pull request's CI stale; the CI runs once
   more right before the merge, and that run is the one that counts.
 - **The measure**: each landing appends a line to `build/saani-landings.jsonl` of the main checkout; `saani status --stats` sums it, `saani kpis`
