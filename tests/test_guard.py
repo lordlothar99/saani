@@ -74,6 +74,8 @@ ALLOWED = [
     "gh release view v1.2.0 -R acme/other -q .body --json body",
     "gh release list --repo acme/acme.github.io", "gh release view v1 -R acme/acme.github.io",
     "saani start 12 --slug cart-total --no-comment", "saani land --worktree {work} --no-comment --wait 5",
+    "saani comment 12 review --worktree {work}", "saani comment 12 review --worktree={work}", "saani comment 12 review --worktree '{run}'",
+    "saani review diff 12", "saani review diff 12 --worktree {work}", "saani review diff 12 --worktree=\"{work}\"",
     "python -I {plugin}/saani.py status", "{plugin}/bin/saani status",
     "cd {work}", "cd {run} && saani start 12", "cd {wt}/12-cart-total/src", "cd ../auto-2026-01-02_0300",
     "ls -la", "cat src/app.py", "head -n 5 README.md", "tail -20 build/log.txt", "grep -n total src/app.py", "grep -e x -e y a.txt",
@@ -105,6 +107,8 @@ ALLOWED = [
     "git -C {work} status", "git --no-pager log", "git diff --exit-code",
     "python -m pytest -q", "python -m pytest -q tests/test_cart.py", "python -m pytest -q -x -k cart", "python -m pytest -q --tb=short",
     "npm test", "'{python_exe}' -m pytest -q",
+    "python -m pytest -q -x -p no:cacheprovider {work}/tests", "python -m pytest -q -pno:cacheprovider",          # #141: turns the cache off
+    "saani test --worktree {work} -- python -m pytest -q -p no:cacheprovider",
     "gh issue view 12", "gh issue view https://github.com/acme/webshop/issues/12", "gh issue list --label bug", "gh issue list -lbug -L5", "gh pr view 3", "gh pr list", "gh pr checks 3",
     "gh pr diff 3", "gh run view 9", "gh run list", "gh run watch 9", "gh api repos/acme/webshop/issues/12",
     "gh api repos/acme/webshop/pulls --jq .title", "gh api -i repos/acme/webshop/pulls", "gh api --paginate repos/acme/webshop/pulls",
@@ -125,6 +129,16 @@ ALLOWED = [
 def test_the_run_s_own_work_is_allowed_without_a_prompt(ctx, command):
     decision, reason, code, word = sh(ctx, command)
     assert decision == "allow", (command, reason)
+
+
+@pytest.mark.parametrize("command", ["saani comment 12 review --worktree {}", "saani review diff 12 --worktree {}"])
+def test_a_review_may_name_its_worktree_with_backslashes(ctx, command):
+    """#136: the auto skill tells a run to name the issue's worktree; on Windows the path comes with backslashes, quoted."""
+    work, main = (ctx.places[k].replace("/", "\\") for k in ("work", "main"))
+    assert sh(ctx, command.format(f'"{work}"'))[0] == "allow"
+    assert sh(ctx, command.format(f"'{work}'"))[0] == "allow"
+    decision, reason, code, _ = sh(ctx, command.format(f'"{main}"'))
+    assert decision == "deny" and code == "cd outside the worktrees", reason
 
 
 # ---------------------------------------------------------------- Bash: refused, with the reason that is logged
@@ -229,6 +243,13 @@ DENIED = [
     ("saani progress watch f --out x", "saani command"), ("saani progress show", "saani command"),
     ("saani start 12 --hotfix", "saani command"), ("saani start 12 --hot", "saani command"), ("saani start x", "saani command"),
     ("saani land --work {work}", "saani command"), ("saani land --worktree {main}", "cd outside the worktrees"),
+    ("saani comment 12 review --worktree {main}", "cd outside the worktrees"),
+    ("saani comment 12 review --worktree {home}", "cd outside the worktrees"), ("saani comment 12 review --worktree", "saani command"),
+    ("saani comment 12 review --work {work}", "saani command"), ("saani comment 12 review --worktree {wt}/*", "glob"),
+    ("saani review diff 12 --worktree {main}", "cd outside the worktrees"), ("saani review diff 12 --worktree={home}", "cd outside the worktrees"),
+    ("saani review diff 12 --base origin/main", "saani command"), ("saani review diff 12 --wt {work}", "saani command"),
+    ("saani review diff", "saani command"), ("saani review diff x", "saani command"), ("saani review diff 12 13", "saani command"),
+    ("saani review", "saani command"), ("saani review show 12", "saani command"), ("saani review diff 12 --worktree", "saani command"),
     ("saani land extra", "saani command"), ("saani auto --id x", "saani command"), ("saani auto", "saani command"),
     ("saani kpis --out x", "saani command"), ("saani ui --json=1", "saani command"), ("saani ci pr --head feat/1-x", "saani command"),
     ("saani comment 12", "saani command"), ("saani progress show .env", "secret"), ("saani status -h", "saani command"),
@@ -267,6 +288,9 @@ DENIED = [
     ("python -m pytest -q --rootdir=/", "test option"), ("python -m pytest -q -c x.ini", "test option"),
     ("python -m pytest -q -o addopts=-pevil", "test option"), ("python -m pytest -q -qp evil", "test option"),
     ("saani test -- python -m pytest -q -p evil", "test option"),
+    ("python -m pytest -q -p no:other", "test option"), ("python -m pytest -q -pevil", "test option"), ("python -m pytest -q -p", "test option"),
+    ("python -m pytest -q -pno:other", "test option"), ("python -m pytest -q -p=no:cacheprovider", "test option"),
+    ("python -m pytest -q -p no:cacheprovider -p evil", "test option"), ("python -m pytest -q -p no:cacheprovider {main}/tests", "test option"),
     ("cd {main}", "cd outside the worktrees"), ("cd {home}", "cd outside the worktrees"), ("cd", "cd outside the worktrees"),
     ("cd {wt}", "cd outside the worktrees"), ("cd -", "cd outside the worktrees"), ("cd -P {work}", "cd outside the worktrees"),
     ("cd src*", "glob"),

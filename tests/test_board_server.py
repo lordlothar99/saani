@@ -377,6 +377,23 @@ def test_the_board_is_served_with_its_skeleton_and_its_sample(monkeypatch):
     assert '"/api/state"' in source and "fetch(stateUrl()" in source and 'fetch("mock-state.json"' in source
 
 
+def test_the_favicon_is_served_at_both_paths_and_both_pages_link_it():
+    """the browser's automatic /favicon.ico no longer gets a 404; the map skeleton and the kanban page link the SVG."""
+    server = fp.ThreadingHTTPServer(("127.0.0.1", 0), fp.Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for path in ("/favicon.svg", "/favicon.ico"):
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as r:
+                assert r.status == 200 and r.headers["Content-Type"] == "image/svg+xml"
+                assert r.read() == (fp.HERE / "favicon.svg").read_bytes()
+    finally:
+        server.shutdown()
+    link = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+    assert link in fp.SKELETON and link in (fp.HERE / "status.html").read_text(encoding="utf-8")
+    assert "<svg" in (fp.HERE / "favicon.svg").read_text(encoding="utf-8")
+
+
 def test_one_board_shows_the_listed_projects_and_the_selector_picks_one(monkeypatch, tmp_path):
     """one address for every listed project: /api/state?project=owner/name answers for that project, the home one without it,
     and an unlisted one is a 404; a project is listed once, whatever the folder, and one that no longer loads is left out."""
@@ -407,11 +424,14 @@ def test_one_board_shows_the_listed_projects_and_the_selector_picks_one(monkeypa
 
 
 def test_a_ready_issue_with_no_agent_waits_in_the_tents_or_the_granary_not_the_workshops():
-    """the map page puts a Ready card in the Wayfarers' Tents (queue backlog) or the Granary (queue todo, also when it has none) until an
-    agent works on it, then in the Workshops."""
+    """A Ready card waits in the Wayfarers' Tents or the Granary until an agent works on it, then it is in the Workshops (still in the Ready
+    column: no worktree yet). The server's resolver says so (`place`); the map draws the place it gets, with no rule of its own (#123)."""
+    session = {"branch": "task/2-x", "folder": "C:/x", "focus": None}
+    board = {c["id"]: c for c in fp.build_board([listed(1, TODO), listed(2, TODO), listed(3, BACKLOG)], [], set(), [session], [])}
+    assert {c["number"]: c["place"] for c in board["ready"]["cards"]} == {1: "todo", 2: "works", 3: "backlog"}
     source = fp.MAP_FILE.read_text(encoding="utf-8")
-    assert 'col.id === "ready" && (c.agents || []).length ? "started"' in source and 'ready: "todo"' in source
-    assert 'col.id === "ready" && c.queue === "backlog" ? "backlog"' in source
+    assert 'step: c.place === "works" && col.id !== "building" ? "started" : STEP_OF_PLACE[c.place]' in source
+    assert "c.queue" not in source.split("function normalize(d) {", 1)[1].split("\n}", 1)[0]
 
 
 def test_the_sample_shows_every_zone_and_keeps_out_private_text():
@@ -614,6 +634,7 @@ def test_the_state_names_the_closed_milestones_from_the_one_milestone_fetch(monk
     monkeypatch.setattr(fp, "milestone_rows", lambda: fetches.append(1) or [{"title": "v1.0.0", "state": "closed", "open_issues": 0, "closed_issues": 3},
                                                                            {"title": "v1.1.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
     monkeypatch.setattr(fp, "landed_refs", lambda: set())
+    monkeypatch.setattr(fp, "main_refs", lambda: None)
     monkeypatch.setattr(fp, "tasks", lambda: [])
     monkeypatch.setattr(fp, "landing", lambda: None)
     monkeypatch.setattr(fp, "agents", lambda: [])
@@ -639,14 +660,13 @@ def test_the_map_reads_the_closed_milestones_of_the_state():
     assert "DATA.closed_milestones" in page
 
 
-def test_the_hygiene_strip_lists_only_what_needs_tidying():
+def test_the_hygiene_strip_keeps_only_the_missing_milestone():
+    """The profile's contradictions (closed and still in-dev, commits on dev and no in-dev) are `problems` now (saani/doctor.py)."""
     lab = {"in_dev": "in-dev", "in_main": "in-main", "idea": "idea"}
     open_ = [{"number": 1, "labels": [], "milestone": None}, {"number": 2, "labels": ["idea"], "milestone": None},
              {"number": 3, "labels": [], "milestone": "v1"}, {"number": 4, "labels": ["in-dev"], "milestone": "v1"}]
-    closed = [{"number": 7, "labels": ["in-main"]}, {"number": 8, "labels": []}]
-    assert fp.hygiene(open_, closed, {3, 4}, lab) == [{"kind": "closed_labelled", "issues": [7]}, {"kind": "no_milestone", "issues": [1]},
-                                                       {"kind": "landed_unlabelled", "issues": [3]}]
-    assert fp.hygiene([], [], set(), lab) == []
+    assert fp.hygiene(open_, lab) == [{"kind": "no_milestone", "issues": [1]}]
+    assert fp.hygiene([], lab) == []
 
 
 def test_an_issues_context_criteria_and_history_are_read_from_its_markdown():
@@ -985,12 +1005,18 @@ def test_landing_green_reads_the_queue_result_of_the_worktree_tree(monkeypatch, 
 
 def test_dev_and_production_have_their_own_places_and_prompts():
     on_dev = listed(1, REVIEW, labels=["in-dev"])
-    stale = listed(2, TODO, labels=["in-dev"])                                  # the status lags behind the label: the place on dev wins
+    # the status lags behind the label: the status is trusted before the labels by default (#123, the owner's decision of 2026-11-28),
+    # so the issue waits in the Granary, probable (its label contradicts it); a project that trusts the labels first keeps it on dev
+    stale = listed(2, TODO, labels=["in-dev"])
     to_deploy, to_close = listed(3, REVIEW, labels=["in-main"]), listed(4, REVIEW, labels=["in-main"])
     board = fp.build_board([on_dev, stale, to_deploy, to_close], [], set(), [], [], None, closing={4})
     built = fp.build_kanban(board)
     cols = {c["id"]: c for c in built["columns"]}
-    assert [c["number"] for c in cols["depot"]["cards"]] == [1, 2] and [c["number"] for c in cols["pad"]["cards"]] == [3]
+    assert [c["number"] for c in cols["depot"]["cards"]] == [1] and [c["number"] for c in cols["pad"]["cards"]] == [3]
+    assert [(c["number"], c["confidence"], c["contradict"]) for c in cols["todo"]["cards"]] == [(2, "probable", ["labels"])]
+    fp.cfg().trust = ("labels", "status", "git")
+    labels_first = {c["id"]: c for c in fp.build_kanban(fp.build_board([on_dev, stale], [], set(), [], []))["columns"]}
+    assert [(c["number"], c["confidence"]) for c in labels_first["depot"]["cards"]] == [(1, "sure"), (2, "probable")]
     assert [c["number"] for c in cols["archive"]["cards"]] == [4]
     assert all(cols[p]["prompt"] for p in ("depot", "pad", "archive"))          # one prompt per place, as the Merged / To deploy / To close columns had
     assert not cols["tower"]["prompt"] and cols["tower"]["pr"] is None
@@ -1104,6 +1130,136 @@ def test_the_state_carries_the_kanban_beside_the_board(monkeypatch, tmp_path):
     assert [c["id"] for c in state["board"]] == [k for k, _, _ in fp.COLUMNS]
     assert [c["id"] for c in state["kanban"]["columns"]] == PLACES
     assert [c["number"] for c in state["kanban"]["columns"][1]["cards"]] == [1]
+
+
+def test_after_a_merge_the_board_fetches_before_it_reads_git_so_an_in_main_issue_is_on_the_launch_pad(monkeypatch, tmp_path):
+    """The git signal reads the local refs: right after a merge done elsewhere they still say #5 waits on dev. The strips fetch the two
+    branches first (quietly; offline, the local refs are read), so the merged issue is on the Launch Pad, not back in Caravan Depot."""
+    monkeypatch.setenv("SAANI_HOME", str(tmp_path / "home"))
+    merged = listed(5, REVIEW, labels=["in-main"])
+    listing = {"board": [merged], "open": [merged], "closed": []}
+    calls, fetched = [], []
+
+    def fake_run(*args, **kw):
+        calls.append(args[:2])
+        if args[:2] == ("git", "fetch"):
+            assert "main" in args and "dev" in args
+            fetched.append(True)
+            return ""
+        if args[:2] == ("git", "rev-parse"):
+            return f"{len(calls)}\nbbb"                          # the heads moved with the fetch: not the cache's
+        if args[:2] == ("git", "log") and "origin/main..origin/dev" in args:
+            return "" if fetched else "Cart: round the total (refs #5)"
+        return "[]" if args[0] == "gh" else ""
+    monkeypatch.setattr(fp, "run", fake_run)
+    monkeypatch.setattr(fp, "cached", lambda key, seconds, fn: listing if key == "issues" else fn())
+    for name, value in (("tasks", []), ("agents", []), ("landing", None)):
+        monkeypatch.setattr(fp, name, lambda value=value: value)
+    monkeypatch.setattr(fp, "tests", lambda: {"runs": [], "tier1": []})
+    state = fp.state()
+    assert calls.index(("git", "fetch")) < calls.index(("git", "log"))
+    places = {c["id"]: [x["number"] for x in c["cards"]] for c in state["kanban"]["columns"]}
+    assert places["pad"] == [5] and places["depot"] == []
+    # offline: the fetch fails, the stale local refs are read, and the issue is only probable in the Depot (its label contradicts)
+    fetched.clear()
+    monkeypatch.setattr(fp, "fetch_branches", lambda: None)
+    card = next(c for col in fp.state()["kanban"]["columns"] for c in col["cards"])
+    assert (card["place"], card["confidence"], card["contradict"]) == ("depot", "probable", ["labels"])
+
+
+def fake_git(monkeypatch, heads, dev_only, on_main):
+    """A fake git that counts its calls: `heads` (a one-item list, changed by the test) is what rev-parse says, the logs are the commit
+    messages of production..integration and of production."""
+    counts = {"log": 0, "rev-parse": 0}
+    c = fp.cfg()
+
+    def run(*args, **kw):
+        counts[args[1]] = counts.get(args[1], 0) + 1
+        if args[1] == "rev-parse":
+            return heads[0]
+        assert args[1] == "log"
+        return dev_only if "origin/" + c.production + ".." + "origin/" + c.integration in args else on_main
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    return counts
+
+
+def test_the_git_signal_is_none_dev_or_main_from_the_commits_that_name_the_issue(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total (refs #2)\n\nCart: tax and shipping (refs #3, refs #4)",
+             "Cart: old thing (refs #5)\n\nCheckout\n\nCloses #6\n\nA first try (refs #2)")
+    landed, on_main = fp.landed_refs(), fp.main_refs()
+    assert landed == {2, 3, 4} and on_main == {5, 6, 2}
+    git = {n: fp.place_of({"number": n, "title": "t", "labels": []}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"] for n in range(1, 8)}
+    assert git == {1: "none", 2: "integration", 3: "integration", 4: "integration", 5: "production", 6: "production", 7: "none"}
+    # a commit that names several issues puts them all in the same place; some commits on dev still win over older ones on main
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed={1}, on_main=None, statuses_on=False)[0]["git"] == "integration"
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed=set(), on_main=None, statuses_on=False)[0]["git"] is None   # not read
+
+
+def test_the_git_logs_are_kept_while_neither_branch_head_moves(monkeypatch):
+    heads = ["aaa\nbbb"]
+    counts = fake_git(monkeypatch, heads, "Cart (refs #2)", "Old (refs #1)")
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2                                                   # a cache miss: one git log each
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2 and counts["rev-parse"] == 4                      # a cache hit: no new git log, one cheap rev-parse each
+    heads[0] = "aaa\nccc"                                                       # the integration branch moved
+    fp.landed_refs(), fp.main_refs()
+    assert counts["log"] == 4
+
+
+def git_of(n, landed, on_main, labels=()):
+    return fp.place_of({"number": n, "title": "t", "labels": list(labels)}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"]
+
+
+def test_git_that_cannot_name_the_branches_is_unread_never_none(monkeypatch):
+    """A branch missing on origin (rev-parse fails): both ranges are unread, whatever the log says; the integration range may be
+    legitimately empty (level branches) and is then read, not unread."""
+    counts = fake_git(monkeypatch, [""], "Cart (refs #2)", "Old (refs #1)")
+    assert fp.landed_refs() is None and fp.main_refs() is None and counts["log"] == 0
+    assert git_of(1, None, None) is None and git_of(1, set(), None) is None and git_of(1, None, {1}) is None
+    fake_git(monkeypatch, ["aaa\nbbb"], "", "Old (refs #1)")                    # level branches: an empty range is read
+    assert fp.landed_refs() == set() and git_of(1, set(), {1}) == "production" and git_of(3, set(), {1}) == "none"
+
+
+def test_a_log_that_times_out_leaves_the_git_unread_and_the_strips_alive(monkeypatch):
+    def run(*args, **kw):
+        if args[1] == "rev-parse":
+            return "aaa\nbbb"
+        raise fp.subprocess.TimeoutExpired("git", 60)
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    assert fp.landed_refs() is None and fp.main_refs() is None
+    monkeypatch.setattr(fp, "milestone_rows", lambda: [{"title": "v1.0.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
+    monkeypatch.setattr(fp, "fetch_branches", lambda: None)
+    monkeypatch.setattr(fp, "cached", lambda key, seconds, fn: {"board": [], "open": [], "closed": []} if key == "issues" else fn())
+    for name, value in (("tasks", []), ("agents", []), ("landing", None), ("pull_request", {"open": None})):
+        monkeypatch.setattr(fp, name, lambda *a, value=value: value)
+    monkeypatch.setattr(fp, "tests", lambda: {"runs": [], "tier1": []})
+    strips = fp.read_board()["strips"]
+    assert [m["title"] for m in strips["milestones"]] == ["v1.0.0"] and strips["landed"] is None and strips["on_main"] is None
+
+
+def test_closes_on_the_integration_range_is_a_commit_on_dev(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total\n\nCloses #8", "")
+    assert fp.landed_refs() == {8}
+
+
+def test_an_in_main_issue_that_production_does_not_name_is_unread_not_none(monkeypatch):
+    """A release merged by hand with a squash commit does not name its issues: they read "none" and `saani doctor` would show false
+    contradictions. Only an unlabelled issue is "none"."""
+    named = {5}
+    assert git_of(5, set(), named, ["in-main"]) == "production"
+    assert git_of(6, set(), named, ["in-main"]) is None
+    assert git_of(6, set(), named, ["in-dev"]) == "none" and git_of(6, set(), named) == "none"
+    assert git_of(6, {6}, named, ["in-main"]) == "integration"
+
+
+def test_a_failing_fetch_is_quiet(monkeypatch):
+    def boom(*a, **k):
+        raise fp.subprocess.TimeoutExpired("git", 30)
+    monkeypatch.setattr(fp, "run", boom)
+    assert fp.fetch_branches() is None
 
 
 def test_the_page_draws_the_kanban_with_a_pinned_row_sections_and_badges():

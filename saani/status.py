@@ -13,6 +13,7 @@ Saani's steps (the decision of #72), the status only ever moving forward:
 nothing here does anything (a step says so in one line), and Saani works from its labels alone. `gh` has no status flag (2.92): reads and writes go through `gh api`.
 
   saani status sync [--apply]    give each open issue the status its state implies (a dry run without --apply)
+  saani status set <n> <step>    the owner's own move: an open issue to the step's status, in any direction (--dry-run prints it)
 """
 import json
 
@@ -114,6 +115,25 @@ def plan(current, step, statuses):
     return target, None
 
 
+def planned(number, step, io=None):
+    """The name of the status `advance(number, step)` would set right now, or None when it would set none (statuses off or unreadable, the
+    issue not found, already at or past the step). A read only: it writes nothing and prints nothing."""
+    io = io or io_default()
+    statuses = available(io)
+    if not statuses:
+        return None
+    owner, name = cfg().repo.split("/", 1)
+    try:
+        issue = (graphql(io, QUERY_ISSUE, o=owner, r=name, n=int(number)).get("repository") or {}).get("issue") or {}
+        if not issue.get("id"):
+            return None
+        current = issue.get("status") and {"name": issue["status"]["name"], "category": (issue["status"].get("category") or {}).get("key")}
+        target, _ = plan(current, step, statuses)
+        return target["name"] if target else None
+    except (SystemExit, OSError, ValueError):
+        return None
+
+
 def advance(number, step, io=None):
     """Move issue `number` to the step's status, only forward (an In review issue is never put back In progress, a closed one never
     reopened). Never fails the calling command: a refusal, and a no-op (statuses off, not available, unreadable, or the `plan()` reason),
@@ -155,6 +175,90 @@ def from_rest(raw):
     return {"name": raw.get("name"), "category": raw.get("category")} if isinstance(raw, dict) and raw.get("name") else None
 
 
+# ---------------------------------------------------------------- saani status set
+
+def set_status(number, step, io=None):
+    """The owner's own move (`saani status set <n> <step>`): the status of an open issue to the step's, in any direction. Unlike `advance`,
+    it fails the command: an unknown step, no statuses, an issue not found or closed (closing and reopening are the owner's), no status for
+    the step. In a dry run it prints the status it would set. Returns the exit code."""
+    io = io or io_default()
+    if not str(number).isdigit():
+        print("usage: saani status set <issue number> <step: " + ", ".join(STEPS) + ">")
+        return 2
+    if step not in STEPS:
+        print(f"saani status set: unknown step {step!r} (one of {', '.join(STEPS)})")
+        return 2
+    statuses = available(io, strict=True)
+    if not statuses:
+        print("saani status set: issue statuses are " + ("off in saani.toml ([status] enabled)" if not enabled()
+                                                         else "not available for this repo: nothing to do"))
+        return 0
+    target = resolve(step, statuses)
+    if not target:
+        print(f"saani status set: the repo has no status for {step}")
+        return 1
+    owner, name = cfg().repo.split("/", 1)
+    issue = (graphql(io, QUERY_ISSUE, o=owner, r=name, n=int(number)).get("repository") or {}).get("issue") or {}
+    if not issue.get("id"):
+        print(f"saani status set: issue #{number} was not found")
+        return 1
+    if issue.get("state") != "OPEN":
+        print(f"saani status set: #{number} is closed: closing and reopening are the owner's, its status is left")
+        return 1
+    current = issue.get("status") and (issue["status"].get("name"))
+    if current == target["name"]:
+        print(f"status of #{number} unchanged: already {current}")
+        return 0
+    if getattr(io, "dry", False):
+        print(f"dry-run: #{number} status -> {target['name']}")
+        return 0
+    io.write("gh", "api", "graphql", "-f", "query=" + MUTATION, "-f", f"i={issue['id']}", "-f", f"s={target['id']}")
+    print(f"status of #{number}: {current or 'no status'} -> {target['name']}")
+    return 0
+
+
+# ---------------------------------------------------------------- saani status list
+
+def version_key(title):
+    """Sort key of a milestone title: its numbers (v1.10 after v1.9); no milestone last."""
+    import re
+    nums = [int(x) for x in re.findall(r"\d+", title or "")]
+    return (0, nums, title) if title else (1, [], "")
+
+
+def list_step(step, io=None):
+    """The open issues whose status is `step`, [{number, title, type, milestone, labels, status}], ordered by milestone (by version, none last), then
+    number. None when statuses are off or not available."""
+    io = io or io_default()
+    statuses = available(io, strict=True)
+    if not statuses:
+        return None
+    out = io.read("gh", "api", "--paginate", f"repos/{cfg().repo}/issues?state=open&per_page=100", "--jq",
+                  r'.[] | select(.pull_request | not) | {number, title, type: .type.name, labels: [.labels[].name], milestone: .milestone.title, status}')
+    rows = [{**r, "status": from_rest(r.get("status"))} for r in (json.loads(line) for line in out.splitlines() if line.strip())]
+    rows = [r for r in rows if step_of(r["status"], statuses) == step]
+    return sorted(rows, key=lambda r: (version_key(r.get("milestone")), r["number"]))
+
+
+def cmd_list(args):
+    step = (args.number or "backlog")
+    if step not in STEPS:
+        print(f"saani status list: unknown step {step!r} (one of {', '.join(STEPS)})")
+        return 2
+    rows = list_step(step)
+    if rows is None:
+        print("saani status list: issue statuses are " + ("off in saani.toml ([status] enabled)" if not enabled() else "not available for this repo"))
+        return 0
+    if args.json:
+        print(json.dumps(rows))
+        return 0
+    for r in rows:
+        print(f"  #{r['number']:<5} {r.get('milestone') or '-':10} {r.get('type') or '-':8} {r['title']}")
+    if not rows:
+        print(f"nothing in {step}")
+    return 0
+
+
 # ---------------------------------------------------------------- saani status sync
 
 def sync_target(issue, started):
@@ -189,8 +293,24 @@ def read_open_issues(io):
     return [{**r, "status": from_rest(r.get("status"))} for r in (json.loads(line) for line in out.splitlines() if line.strip())]
 
 
+def place_at(issue, started, status_name):
+    """The place (saani/profile.py, the one resolver) of an open `issue` ({number, labels, milestone}) whose status is `status_name` (None:
+    no status): its labels and worktree stay as they are, only the status differs, so a status change alone moves it only where the
+    profile says so (an issue labelled in-dev stays in Caravan Depot whatever its status). `?` for an issue off the map."""
+    from . import profile
+    got = {**issue, "status": {"name": status_name, "category": None} if status_name else None}
+    found = profile.resolve(profile.read(got, worktree={"ahead": 1} if issue["number"] in started else None, statuses_on=True))
+    return found.place if found else "?"
+
+
+def stage_of(issue, started, old, new):
+    """The `stage` of the comment of a status change alone (comments.post): the places the issue is in before (status `old`) and after
+    (status `new`), no label, and the status set."""
+    return {"from": place_at(issue, started, old), "to": place_at(issue, started, new), "labels": [], "status": new}
+
+
 def cmd_sync(args):
-    from . import auto, core
+    from . import auto, comments, core
     io = io_default()
     statuses = available(io, strict=True)
     if not statuses:
@@ -201,16 +321,26 @@ def cmd_sync(args):
     folders = [p.name for p in c.wt_dir.iterdir()] if c.wt_dir.is_dir() else []
     branches = core.git("branch", "-a", "--format=%(refname:short)", check=False).stdout.splitlines()
     started, _ = auto.started_issues(folders, branches)
-    rows = sync_plan(read_open_issues(io), set(started), statuses)
-    for n, old, new, _, why in rows:
+    issues = read_open_issues(io)
+    by_number = {i["number"]: i for i in issues}
+    rows = sync_plan(issues, set(started), statuses)
+    for n, old, new, step, why in rows:
         print(f"  #{n:<5} {old or 'no status':12} -> {new:12} ({why})")
+        if not args.apply:
+            print(f"          the comment would end with {comments.machine_line('stage', stage_of(by_number[n], set(started), old, new), 'status sync')}")
     if not rows:
         print("every open issue already has its status")
         return 0
     if not args.apply:
         print(f"{len(rows)} issue(s) would move: run again with --apply")
         return 0
-    moved = sum(1 for n, _, _, step, _ in rows if advance(n, step, io))
+    moved = 0
+    for n, old, new, step, why in rows:
+        name = advance(n, step, io)
+        if name:
+            moved += 1
+            comments.try_post(n, "stage", {"From": old or "no status", "To": name, "Why": why}, io=io, stage=stage_of(by_number[n], set(started), old, name),
+                              cmd="status sync")      # a status change alone: GitHub does not record it, so the comment does
     print(f"{moved} of {len(rows)} issue(s) moved")
     return 0 if moved == len(rows) else 1
 

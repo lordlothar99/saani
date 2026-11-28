@@ -115,6 +115,13 @@ def test_blocked_by_an_open_issue_or_a_future_date_is_left():
     assert why == {2: "blocked by #1", 4: "blocked by a date"}
 
 
+def test_a_blocker_already_on_dev_or_main_counts_as_done():
+    got, why = choose([issue(1, labels=["in-dev"]), issue(2, labels=["in-main"]), issue(3, text=body(blocked="#1")),
+                       issue(4, text=body(blocked="#2, #5")), issue(5)])
+    assert why == {1: "already on dev", 2: "already on main", 4: "blocked by #5"}
+    assert got == [3, 5]
+
+
 def test_the_owner_labels_and_the_needs_the_owner_row_leave_an_issue():
     got, why = choose([issue(1, labels=["help wanted"]), issue(2, labels=["owner-action"]), issue(3, labels=["idea"]),
                        issue(4, text=body(owner="Answer: which one?")), issue(5, text=body(owner="Act: pay"))])
@@ -296,6 +303,43 @@ def test_pick_says_the_slots_the_running_issues_and_the_rest(monkeypatch):
     assert got["parallel"] == 2 and got["slots"] == 1 and got["running"] == [5]
     assert [e["number"] for e in got["eligible"]] == [2, 1]
     assert got["skipped"] == [{"number": 3, "reason": "already on dev"}, {"number": 5, "reason": "already in a worktree"}]
+
+
+def test_pick_warns_when_the_main_checkout_is_not_at_the_landed_code(monkeypatch, capsys):
+    """#138: one `git rev-parse` (HEAD, origin/<integration>, the branch); a main checkout on dev behind origin/dev is a warning."""
+    fake_world(monkeypatch, [issue(1)])
+    calls = []
+
+    def fake_git(*a, cwd=None, check=True):
+        calls.append(a)
+        out = "a" * 40 + "\n" + "b" * 40 + "\ndev\n" if a[0] == "rev-parse" else ""
+        return subprocess.CompletedProcess(a, 0, stdout=out, stderr="")
+    monkeypatch.setattr(core, "git", fake_git)
+    got = auto.pick("2026-11-22")
+    assert "the main checkout is at aaaaaaaa, behind origin/dev at bbbbbbbb" in got["warning"]
+    assert [a for a in calls if a[0] == "rev-parse"] == [("rev-parse", "HEAD", "origin/dev", "--abbrev-ref", "HEAD")]
+    assert [a for a in calls if a[0] == "merge-base"] == [("merge-base", "--is-ancestor", "a" * 40, "b" * 40)]
+    assert not [a for a in calls if a[0] == "fetch"]
+    args = type("A", (), {"wait": None, "only": None, "limit": None, "json": True})()
+    assert auto.cmd_pick(args) == 0
+    assert "origin/dev at bbbbbbbb" in json.loads(capsys.readouterr().out)["warning"]
+
+
+def test_the_stale_warning_is_only_for_a_main_checkout_on_the_integration_branch_that_is_not_at_it():
+    a, b, root = "a" * 40, "b" * 40, pathlib.Path("C:/work/web shop")
+    note = auto.stale_note(a, b, "dev", "dev", True, root)
+    assert note.startswith("warning: the main checkout is at aaaaaaaa, behind origin/dev at bbbbbbbb")
+    assert f'git -C "{root}" merge --ff-only origin/dev' in note       # the path quoted
+    assert auto.stale_note(a, b, "dev", "dev", False, root) is None    # ahead or diverged: not stale
+    assert auto.stale_note(a, a, "dev", "dev", True, root) is None     # at the landed code
+    assert auto.stale_note(a, b, "feat/9-x", "dev", True, root) is None   # another branch: the owner's choice
+    assert auto.stale_note(a, b, "HEAD", "dev", True, root) is None    # detached
+    assert auto.stale_note("", b, "dev", "dev", True, root) is None
+
+
+def test_a_rev_parse_that_fails_gives_no_stale_warning(monkeypatch):
+    monkeypatch.setattr(core, "git", lambda *a, cwd=None, check=True: subprocess.CompletedProcess(a, 128, stdout="", stderr="bad"))
+    assert auto.stale_checkout_warning() is None
 
 
 def test_pick_shows_the_latest_decision_of_each_eligible_issue(monkeypatch, capsys):

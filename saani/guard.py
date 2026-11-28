@@ -634,11 +634,12 @@ def grep_tool(inp, ctx):
     glob_ = inp.get("glob") or ""
     # Claude Code's Grep splits its glob on spaces and commas into several --glob patterns: each is judged, a file is searched when any
     # of them matches it.
-    globs = [g for g in re.split(r"[\s,]+", glob_) if g]
-    if inp.get("type"):
-        return deny("grep option", "Grep with a type (its file kinds are ripgrep's, the guard does not read them)", how="give a glob, like *.py")
-    if any(g.startswith("!") for g in globs):
-        return deny("grep option", "Grep with a negated glob (it searches everything else)", how="give a glob of the files to search")
+    # A negated glob (`!tests/**`) and a type (`py`) only take files out of the search, so the search is judged without them: the files
+    # it could read are never more than the files judged (with no other glob: every file below the path, the full walk below). A type is
+    # a plain name, never an option ripgrep would read.
+    globs = [g for g in re.split(r"[\s,]+", glob_) if g and not g.startswith("!")]
+    if inp.get("type") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,30}", inp["type"]):
+        return deny("grep option", "Grep with a type that is not a plain name", how="give a glob, like *.py")
     if secret_name(inp.get("path") or "", root) or any(secret_name(g) for g in globs):
         return deny("secret", "Grep in secret files", how=SECRETS_HOW)
     if ".git" in git_parts(inp.get("path") or "") or ".git" in git_parts(root):
@@ -654,7 +655,10 @@ def grep_tool(inp, ctx):
         # whatever ripgrep would skip: a search that could read any file in it is refused (an unnarrowed search, or a glob matching a
         # name there: config, packed-refs...).
         import fnmatch
-        plain = bool(globs) and not any(re.search(r"[/\\{}]|\*\*", g) for g in globs)
+        # Braces or a separator Grep may not split on (a control character Python's \s takes) anywhere in the whole glob: the tokens the
+        # guard sees may not be the ones ripgrep gets (`a,!{.env}` can be one glob), so nothing narrows the walk.
+        plain = (bool(globs) and not re.search(r"[{}\x00-\x08\x0e-\x1f\x85\xa0  -     　]", glob_)
+                 and not any(re.search(r"[/\\]|\*\*", g) for g in globs))
 
         real_root = os.path.realpath(root)
 
@@ -914,6 +918,10 @@ def test_command(words, ctx, cwd, who):
         if w in TEST_FLAGS or w.split("=", 1)[0] in TEST_VALUED:
             k += 1
             continue
+        # -p loads a plugin (a module: code from anywhere); only turning pytest's cache off, which loads nothing, is allowed.
+        if w == "-pno:cacheprovider" or (w == "-p" and extras[k + 1:k + 2] == ["no:cacheprovider"]):
+            k += 1 if w != "-p" else 2
+            continue
         return deny("test option", f"the test option {w[:30]} (options like --basetemp, -p, --rootdir, -c and -o change where tests write "
                     "or what they load)", who, how="run the test command as saani.toml has it, with -q, -x, -k, a test path")
     if scan(ctx, extras, cwd):
@@ -1008,7 +1016,8 @@ SAANI_SPEC = {
     ("start",): ({"--slug": True, "--no-assign": False, "--no-comment": False}, [r"\d+"]),
     ("land",): ({"--keep": False, "--wait": True, "--dry-run": False, "--worktree": True, "--no-comment": False}, []),
     ("status",): ({"--stats": False}, []),
-    ("comment",): ({"--text": True, "--field": True, "--dry-run": False}, [r"\d+", r"[a-z-]+"]),
+    ("comment",): ({"--text": True, "--field": True, "--dry-run": False, "--worktree": True}, [r"\d+", r"[a-z-]+"]),
+    ("review", "diff"): ({"--worktree": True}, [r"\d+"]),          # read-only; no --base: a ref given to git is not checked here
     ("kpis",): ({"--since": True, "--until": True, "--baseline": False, "--ref": True, "--json": False}, []),
     ("ui",): ({"--port": True, "--open": False, "--json": False}, []),
     ("progress", "show"): ({}, [r".+"]),
@@ -1080,7 +1089,7 @@ def saani_command(args, ctx, cwd):
     key = (sub, args[1]) if (sub, args[1] if len(args) > 1 else "") in SAANI_SPEC else (sub,)
     if key not in SAANI_SPEC:
         return deny("saani command", f"saani {' '.join(safe_word(a) for a in args[:2])}".strip() + " in an auto run (merge, prune, deploy, "
-                    "projects, progress run, the other ci commands... are the owner's)", "saani", how="the owner runs it")
+                    "projects, progress run, the other ci and review commands... are the owner's)", "saani", how="the owner runs it")
     options, patterns = SAANI_SPEC[key]
     rest, positional, paths, k = list(args[len(key):]), [], [], 0
     while k < len(rest):
@@ -1105,7 +1114,7 @@ def saani_command(args, ctx, cwd):
             if takes and name not in SAANI_TEXT:
                 paths.append(Word(value))
             if name == "--worktree" and not ctx.cd_ok(ctx.path(value, cwd)):
-                return deny("cd outside the worktrees", "saani land --worktree outside a worktree", "saani")
+                return deny("cd outside the worktrees", f"saani {' '.join(key)} --worktree outside a worktree", "saani")
         else:
             positional.append(w)
             paths.append(w)

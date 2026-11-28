@@ -200,6 +200,7 @@ def test_dry_run_prints_the_comments_the_label_changes_and_the_deployment_and_wr
     assert "dry-run: #1: comment ### ✔ Deployed (ccccccc); remove in-main; the issue is not closed here" in out
     assert "dry-run: #2: comment ### ✔ Deployed (ccccccc); the issue is not closed here" in out
     assert "dry-run: GitHub Deployment of ccccccc to production, then its success status" in out
+    assert "dry-run: #1: the comment ends with <!-- saani:stage v=1 from=pad to=" in out and "labels=-in-main by=saani cmd=deploy" in out
     assert not world.gh.wrote("gh", "issue", "comment") and not world.gh.wrote("gh", "issue", "edit") and not world.gh.wrote("gh", "api", "repos/acme/webshop/deployments")
 
 

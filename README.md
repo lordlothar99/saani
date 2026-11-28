@@ -1,4 +1,4 @@
-# Saani
+# <img src="saani/favicon.svg" alt="" width="32" height="32"> Saani
 
 **Hand Claude Code your GitHub backlog, go to bed, and find one green pull request and a report in the morning: parallel agents, no
 collisions, tests that don't fight, a guard that keeps the run inside its lane.**
@@ -134,8 +134,9 @@ saani land --worktree ../webshop-wt/42-<slug>   # lock → merge dev → rebuild
 | `saani release pr [--dry-run]` | `/saani:release pr` | opens or updates the one dev -> main release pull request: the notes, `Closes #n` / `refs #n` lines, the milestone; refuses unless the version is bumped |
 | `saani release create <version>` | `/saani:release create 1.2.0` | the GitHub release by hand (`saani merge` makes it by itself) |
 | `saani prune [--dry-run]` | `/saani:prune` | delete merged branches and finished auto runs (Claude shows the list and asks first) |
-| `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | hybrid CI: GitHub Actions within the free minutes, the PC for the rest |
+| `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | CI where `[ci] where` says: GitHub Actions (a private repo within its free minutes, a public one without a budget) with the PC as fallback, or always the PC (`local`) |
 | `saani kpis [--baseline]` | `/saani:kpis` | issues landed per day, conflicts by file, test waits, tokens and estimated cost |
+| `saani doctor [--json]` | `/saani:doctor` | the issues whose profile is incorrect (a label, status, worktree or commit that contradicts their place), each with its probable place and the contradictions in words; read-only, exit code 1 when one is found |
 | `saani progress run\|show\|watch` | `/saani:progress` | progress bar and time left for a background test run |
 
 `saani check-msg` (the commit-msg hook) and `saani guard` (the plugin's hook) are run by git and Claude Code, not by you. Claude never
@@ -145,11 +146,11 @@ deploys. Every option: [docs/SAANI.md](docs/SAANI.md#commands).
 
 ## The plugin
 A slash command for every `saani` command, the auto skill, the worker subagents `saani:coder`, `saani:reviewer`, `saani:tester`,
-`saani:scribe`, `saani:researcher` and `saani:deployer` (each on a model that fits the job), and the guard hook. Details:
+`saani:planner`, `saani:designer`, `saani:researcher` and `saani:deployer` (each on a model that fits the job), and the guard hook. Details:
 [docs/PLUGIN.md](docs/PLUGIN.md).
 
 ## Status
-On `dev` after v1.4.3 (`saani --version` prints the release). Saani is developed with itself: this repo has its own [saani.toml](saani.toml), every
+On `dev` after v1.4.4 (`saani --version` prints the release). Saani is developed with itself: this repo has its own [saani.toml](saani.toml), every
 change goes through `saani start` and `saani land`, and its releases are made by `saani merge`. The roadmap is in the issues.
 
 ## Contributing

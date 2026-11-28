@@ -43,6 +43,8 @@ class Config:
     status_enabled: str = "auto"                 # GitHub's issue statuses: "auto" = used when the repo has them, "off" = labels only (saani/status.py)
     status_names: dict = dataclasses.field(default_factory=lambda: {"backlog": "Backlog", "todo": "Todo", "started": "In progress",
                                                                     "review": "In review", "done": "Done"})
+    trust: tuple = ("status", "git", "labels")  # [pipeline] trust: which signal wins when they disagree on an issue's place (saani/profile.py)
+    trust_by_place: dict = dataclasses.field(default_factory=dict)   # [pipeline] place: place -> its own order of trust
     folders: dict = dataclasses.field(default_factory=dict)     # work / deploy / auto: the folders named in the map's prompts
     session_match: str = ""                      # the map lists Claude Code sessions whose project folder name contains this
     deploy_paths: tuple = ()                     # path prefixes a served project deploys; an issue on production touching none of them is "to close"
@@ -60,6 +62,7 @@ class Config:
     keep_on_quiet_minutes: float = 60            # an auto run started with --keep-on: the quiet time (nothing running, nothing eligible) that ends it
     reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
     reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
+    ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
     ci_workflow: str = "ci.yml"
     ci_free_minutes: int = 2000
     ci_reserve_minutes: int = 50
@@ -123,6 +126,7 @@ def from_toml(data, root):
             ("worktrees", "folder"): "worktree_folder",
             ("issues", "types"): "types", ("issues", "hotfix_default_type"): "hotfix_default_type", ("issues", "labels"): "labels",
             ("status", "enabled"): "status_enabled", ("status", "names"): "status_names",
+            ("pipeline", "trust"): "trust", ("pipeline", "place"): "trust_by_place",
             ("commits", "trailers"): "trailers",
             ("tests", "landing"): "landing", ("tests", "full"): "full", ("tests", "check"): "check",
             ("tests", "timing_reports"): "timing_reports",
@@ -131,7 +135,7 @@ def from_toml(data, root):
             ("deploy", "paths"): "deploy_paths", ("deploy", "command"): "deploy_command", ("deploy", "dry_run"): "deploy_dry_run",
             ("deploy", "checks"): "deploy_checks", ("deploy", "log_ok"): "deploy_log_ok", ("deploy", "key"): "deploy_key",
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
-            ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
+            ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
             ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints"}
     for table, values in data.items():
@@ -168,6 +172,8 @@ def from_toml(data, root):
             flat[key] = tuple(flat[key])
     if "labels" in flat:
         flat["labels"] = {**Config().labels, **flat["labels"]}
+    if flat.get("ci_where", "cloud") not in ("cloud", "local"):
+        raise SystemExit(f'{FILE}: [ci] where must be "cloud" or "local", not {flat["ci_where"]!r}')
     if flat.get("status_enabled", "auto") not in ("auto", "off"):
         raise SystemExit(f'{FILE}: [status] enabled must be "auto" or "off"')
     if "status_names" in flat:
@@ -177,6 +183,12 @@ def from_toml(data, root):
             raise SystemExit(f"{FILE}: [status] names maps steps to status names; steps: {', '.join(Config().status_names)}"
                              + (f" (unknown: {', '.join(sorted(unknown))})" if unknown else ""))
         flat["status_names"] = {**Config().status_names, **names}
+    if "trust" in flat or "trust_by_place" in flat:
+        from . import profile                                  # the places and signals are the profile's (it reads these settings)
+        if "trust" in flat:
+            flat["trust"] = profile.check_trust(flat["trust"], "[pipeline] trust")
+        if "trust_by_place" in flat:
+            flat["trust_by_place"] = profile.check_places(flat["trust_by_place"], "[pipeline] place")
     par = flat.get("parallel", 0)
     if not isinstance(par, int) or isinstance(par, bool) or not 0 <= par <= MAX_PARALLEL:
         raise SystemExit(f"{FILE}: [auto] parallel must be a whole number from 0 to {MAX_PARALLEL}")

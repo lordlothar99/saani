@@ -5,7 +5,7 @@ description: Run a Saani auto run (Claude Code works for hours on the open GitHu
 
 # /saani:auto: a Saani auto run
 
-**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it (`--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
+**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
 separated by spaces or commas: only those issues; none: a full run). The run is switched off by itself when it is done; `--keep-on` is the
 **keep-on mode** (section "Keep-on mode"): the run stays on and takes new eligible issues when its list is empty (`/saani:auto away --keep-on`,
 `/saani:auto here --keep-on`).
@@ -59,6 +59,20 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    its folder. Run every command of the run from that folder (the session cannot change folder: `cd` in each call), and
    `saani start <n>` for each issue from there as usual. `[board] folders` `auto` is not needed. Make it now, while the session is still in
    present mode: once the run is on, the guard refuses plain `saani auto`.
+1b. **The Backlog review (on by default; skipped with `--no-review` or with issue numbers as arguments; never in the headless `run`).** List
+   the open issues whose status is Backlog with `saani status list backlog --json` (title, Type, milestone, labels; a repo without
+   statuses prints that they are not available: skip this step). None: say "nothing in Backlog" and go on. Otherwise one issue at a time, in the
+   order the list gives: milestone by version (those without a milestone last), then the issue number (`pick` does not order them; the
+   order is not by Type):
+   1. A short summary: the title, what it asks (one or two sentences), and why `auto` would not take it today (Auto no or partly, blocked
+      by #n, needs the owner, no Type, `idea`, or only that it is in Backlog).
+   2. One AskUserQuestion with a recommendation: **move to Todo**, **leave in Backlog**, or **stop the review, start the run** (the issues not
+      reviewed stay in Backlog). When the issue cannot be done by a run as it stands, ask what is missing (an answer, a decision, Auto no ->
+      yes) first, one question at a time.
+   3. Move to Todo: put the answer on the issue as in step 2 (a `Progress` comment with a `Decision`, the At a glance rows it changes), then
+      `saani status set <n> todo`. Leave in Backlog: nothing changes, nothing is posted.
+   An epic (Type or title says so), a decision record and an `idea` are not asked one by one: list them together at the end in one question
+   with several choices, recommending "leave in Backlog".
 2. **Questions while a question can still be answered.** List the open issues without the in-dev label (`[labels] in_dev` in saani.toml), in the run's order (`saani auto pick`). For
    each one the run would take but cannot do without the owner's answer, ask it now: one question at a time, with a recommendation. With
    issue numbers as arguments, only those. If the answer lists `owner_running` (the output says "the owner's worktrees #n are in
@@ -89,7 +103,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    **alone, one Bash call with the timeout set to 600000 ms**; it blocks with no model and returns when a coder of the run hands back, at a
    stop rule, or after the minutes, with JSON `reason`, `finished`, `in_flight`; then read the coders' results, review, land, pick again, and
    call it again while anything is in flight), `saani auto pick --wait <minutes>` (nothing running, nothing eligible), `saani land
-   --wait` (the landing lock) or `saani auto status --check`. Never end a turn with a text-only message while an issue is in flight. If
+   --wait <minutes>` (the landing lock; always with its value, `--wait` alone is refused) or `saani auto status --check`. Never end a turn with a text-only message while an issue is in flight. If
    `auto wait` fails, call it again; run git as `git -C <worktree> <command>` and `saani` with `--worktree`, never
    `cd` to a folder outside the worktrees.
 1. **The pipeline, several issues at once.** You are Claude Code, the main session: you brief, decide and land; the coder and the reviewer do the reading
@@ -101,8 +115,10 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    - For each free slot take the first eligible issue: `saani start <n>` (posts Started), then `saani:coder` in that worktree, **run in the
      background** so several issues progress at once. Model: sonnet; opus for an issue labelled or titled as hard or security. Brief it with
      the issue number, the worktree path and what the issue asks, not with file dumps. Also in the brief, the command forms (a refusal
-     counts toward the 40 and a refused `git commit` leaves the issue uncommitted): read with Read, search with Grep (no `sed`, `cat`,
-     `git grep`); git as `git -C <worktree> ...`, one plain command per call, not `cd`; no `$`, `$(...)`, backticks or redirections
+     counts toward the 40 and a refused `git commit` leaves the issue uncommitted): every path absolute with forward slashes
+     (`C:/<path>`; never a drive-relative `C:x` or a backslash path); read with Read, search with Grep (no `sed`, `cat`,
+     `git grep`); `saani comment` takes no `--worktree` (only `saani comment <n> review` does, and that is yours); tests only as
+     `saani test --worktree <worktree> --kind landing -- <the command of saani.toml>`, with no option added to the test command; git as `git -C <worktree> ...`, one plain command per call, not `cd`; no `$`, `$(...)`, backticks or redirections
      (only `2>&1`, `>/dev/null`, `2>/dev/null`; a quoted here-document is allowed for a commit message only, and a headless session's
      own permissions refused it once); the commit message written to a file in the worktree's `build/` folder, then `git -C <worktree> commit -F <file>`.
      Anything the owner decided that the coder needs (an answer, a rule) is on the issue (the `decision` of `pick`), never only in your memory: a headless

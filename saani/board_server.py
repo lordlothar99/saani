@@ -4,13 +4,18 @@ nothing); pure functions first (tests/test_board_server.py).
   saani ui                     serve http://127.0.0.1:<port>/ (this PC only), refreshed every 5 s: / is the isometric map (/map, and the old /board, open it too), /kanban the kanban page
   saani ui --open              the same, and open the map in the browser
   saani ui --json              print the state once and exit
+  saani ui --profile [json]    print the profile of each place (saani/profile.py) and this project's order of trust, and exit
   saani map / board ...        the same as saani ui (aliases)
 
 The status page answers four questions, in plain words:
-1. What waits for me, what is being done, what is ready to ship? One card per issue (column_for): Waiting for you (the `answer` label:
-   your answer; the `act` label: your action), Ready (open, nothing blocks it, nobody on it yet), Building (a worktree with work in it), Testing (tests
-   running in its worktree, or the final check of `saani land`), Merged on the integration branch (`in_dev`), To deploy (`in_main`),
-   Live checks (the open "Live checks ..." issue of a milestone whose release is merged), Deployed (closed in the last LIVE_DAYS days, folded). Issues labelled idea stay off. Each card gives a prompt to paste to Claude Code
+1. What waits for me, what is being done, what is ready to ship? One card per issue, in the column of the place the one resolver gives it
+   (column_for, saani/profile.py): the resolver weighs the issue's state, worktree, labels, GitHub status, git (commits `refs #n` on
+   the integration branch, not yet on production), the release pull request and the deploy, the order of trust deciding when they
+   disagree (`[pipeline]`; default: status, then git, then labels). The columns: Waiting for you (your answer or your action), Ready
+   (open, nothing blocks it, nobody on it yet), Building (a worktree with work in it), Testing (tests running in its worktree, or the
+   final check of `saani land`), Ready to land, Merged on the integration branch, To deploy, To close (nothing to deploy), Live checks
+   (the open "Live checks ..." issue of a milestone whose release is merged), Deployed (closed in the last LIVE_DAYS days, folded). Each
+   card carries its place and whether it is sure or probable. Issues labelled idea stay off. Each card gives a prompt to paste to Claude Code
    (prompt_for): the owner talks to one agent, Claude Code, which starts the workers.
 2. Who works on what? The Claude Code sessions of the project's folders active in the last hours, from the metadata of the session files in
    ~/.claude/projects/ (folder, branch, last activity, model, and the issue numbers of the worktree folders its lines name; only those
@@ -42,13 +47,14 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, core, glance, progress, queue
+from . import config, core, doctor, glance, profile, progress, queue
 from . import status as issue_status
 
 HERE = pathlib.Path(__file__).resolve().parent
 SAANI_PY = HERE.parent / "saani.py"
 PAGE_FILE = HERE / "status.html"
 MAP_FILE = HERE / "map.html"
+FAVICON_FILE = HERE / "favicon.svg"
 MOCK_FILE = HERE / "samples" / "map-sample.json"
 CLAUDE_PROJECTS = pathlib.Path.home() / ".claude" / "projects"
 SESSION_HOURS = 6                      # sessions touched in the last hours are listed
@@ -56,7 +62,7 @@ ACTIVE_SECONDS = 120                   # a file written in the last two minutes:
 IDLE_SECONDS = 30 * 60                 # under thirty minutes: idle; older: asleep
 TEST_LIVE_SECONDS = 120                # a test output written in the last two minutes: tests running
 TAIL_BYTES = 256 * 1024
-LIVE_DAYS = 7
+LIVE_DAYS = profile.LIVE_DAYS          # the Citadel shows the issues closed in the last days
 COLUMNS = [
     ("you", "Waiting for you", "Your answer or your action. Copy the card's prompt and paste it to Claude Code."),
     ("ready", "Ready", "Open, nothing blocks it, nobody on it yet: ready to build. Claude Code can start it. Command: /saani:start <issue>."),
@@ -77,7 +83,8 @@ PLANNED_ROLES = [
     ("Coder", "Sonnet or Opus", "writes the change for one issue in its own worktree"),
     ("Tester", "Haiku", "runs the tests and says what a failure means"),
     ("Reviewer", "Opus", "reviews the diff with fresh eyes, never the coder's reasoning"),
-    ("Scribe", "Haiku", "issue comments and labels"),
+    ("Planner", "Sonnet", "writes the plan in GitHub: body, Type, sub-issues, questions"),
+    ("Designer", "Sonnet", "keeps the UI and its Design artifact in step"),
     ("Researcher", "Sonnet", "reads docs and code, brings back the answer"),
     ("Sentinel", "Sonnet", "server diagnostics with a read-only key"),
     ("Deployer", "Sonnet", "deploys production after the owner's tap"),
@@ -102,8 +109,10 @@ PS_SAMPLE = ("$o=Get-CimInstance Win32_OperatingSystem;"
              "m=[math]::Round(($_.Group|Measure-Object WorkingSet64 -Sum).Sum/1MB)}}|Sort-Object m -Descending|Select-Object -First 8;"
              "@{cpu=$c;free=$o.FreePhysicalMemory;total=$o.TotalVisibleMemorySize;procs=@($p)}|ConvertTo-Json -Compress -Depth 3")
 SKELETON = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body>')
+            '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+            '<link rel="icon" type="image/svg+xml" href="/favicon.svg"></head><body>')
 _cache = {}
+_heads_cache = {}                # (repo, "refs", git range) -> (branch heads, issue numbers): the git signal, recomputed when a head moves
 _lock = threading.Lock()
 _resources = {"now": None, "history": collections.deque(maxlen=HISTORY_POINTS)}
 
@@ -287,10 +296,7 @@ def need_of(labels):
     return None
 
 
-def not_planned(issue):
-    """True for an issue closed as not planned or as a duplicate (its state reason, or its GitHub status category)."""
-    return (issue.get("state_reason") or "").upper() in ("NOT_PLANNED", "DUPLICATE") or \
-        ((issue.get("status") or {}).get("category") in ("not_planned", "duplicate"))
+not_planned = profile.not_planned          # closed as not planned or as a duplicate (its state reason, or its GitHub status category)
 
 
 def is_live_checks(issue):
@@ -320,32 +326,41 @@ def released_milestones(issues):
     return seen - held
 
 
-def column_for(issue, worktree=None, testing=(), closing=(), checks=()):
-    """The status page column of an issue (see the module's docstring), or None when it stays off the map. `checks`: the milestones whose
-    release is merged (`released_milestones`): their open "Live checks" issue is in the Live checks column (#120)."""
-    lab = cfg().labels
-    labels = set(issue.get("labels") or [])
-    if lab.get("idea", "idea") in labels and not worktree:
+def git_signal(n, issue, landed, on_main):
+    """"integration", "production", "none" or None (not read) for issue `n`. Unread (None) when either branch's refs are unread: never
+    "none" on a guess. An in-main issue that no commit names is unread too, not "none": a release merged by hand with a squash commit
+    would not name its issues (`saani merge` makes a merge commit, which keeps them)."""
+    if landed is None:
         return None
-    if issue["number"] in testing:
-        return "testing"
-    if worktree and worktree.get("green") and worktree.get("ahead") and not worktree.get("dirty"):
-        return "tested"
-    if worktree and (worktree.get("ahead") or worktree.get("dirty")):
-        return "building"
-    if issue.get("state", "OPEN") == "OPEN" and is_live_checks(issue) and issue["milestone"] in checks:
-        return "checks"
-    if issue.get("state") == "CLOSED":
-        # the merge closed it; until the deploy removes in-main it is not live yet. A project without `[deploy] command` never runs a deploy,
-        # so nothing would remove the label: there a closed issue is never To deploy, whatever its labels (#115)
-        return "main" if cfg().deploy_command and lab.get("in_main", "in-main") in labels and not not_planned(issue) else "live"
-    if lab.get("in_main", "in-main") in labels:
-        return "close" if issue["number"] in closing else "main"
-    if lab.get("in_dev", "in-dev") in labels:
-        return "dev"
-    if need_of(labels):
-        return "you"
-    return "building" if worktree else "ready"
+    if n in landed:
+        return "integration"
+    if on_main is None:
+        return None
+    if n in on_main:
+        return "production"
+    return None if cfg().labels.get("in_main", "in-main") in (issue.get("labels") or []) else "none"
+
+
+def place_of(issue, worktree=None, testing=(), closing=(), checks=(), carried=(), landed=(), session=False, statuses_on=None, on_main=None):
+    """(signals, Result) of an issue: its place from the one resolver (saani/profile.py), with what the board has read. `checks`: the
+    milestones whose release is merged (`released_milestones`, #120); `carried`: the issues the release pull request names; `landed`: the
+    issues commits `refs #n` name between production and the integration branch (`landed_refs`); `on_main`: the issues commits on
+    production name (`main_refs`; None: not read, so the git signal is only "integration" or not read); `session`: a Claude session works
+    on it; `statuses_on`: the repo has GitHub statuses (None: the issue's own status says). The Result is None for an idea with no worktree.
+    The git signal: integration (a commit waits on the integration branch), else production (all its commits are there), else none."""
+    n = issue["number"]
+    git = git_signal(n, issue, landed, on_main)
+    signals = profile.read(issue, worktree=worktree, testing=n in testing, session=session,
+                           checks=issue.get("state", "OPEN") == "OPEN" and is_live_checks(issue) and issue.get("milestone") in checks,
+                           closing=n in closing, carried=n in carried, git=git, statuses_on=statuses_on)
+    return signals, profile.resolve(signals)
+
+
+def column_for(issue, worktree=None, testing=(), closing=(), checks=(), **more):
+    """The status page column of an issue (see the module's docstring), or None when it stays off the map: the column of its place
+    (profile.column_of). A closed issue still labelled in-main is To deploy only with a `[deploy] command` (#115): its profile says so."""
+    signals, result = place_of(issue, worktree, testing, closing, checks, **more)
+    return profile.column_of(result, signals)
 
 
 def prompt_for(number, column, need=None):
@@ -475,16 +490,16 @@ def queue_for(issue, statuses_on):
     """Where a Ready card waits on the map: `backlog` (the Wayfarers' Tents: filed, not released) or `todo` (the Granary: released, an auto run
     takes it when it is ready). With statuses, by the issue's GitHub status: Todo, and In progress / In review with nobody working on it, are
     `todo`; Backlog, no status, and Done, Not planned or Duplicate on an open issue are `backlog` (`saani auto pick` takes none of those).
-    Without statuses, as `saani status sync` would set them: a milestone is `todo`, none is `backlog`."""
-    if statuses_on:
-        return "todo" if issue_status.step_of(issue.get("status")) in ("todo", "started", "review") else "backlog"
-    return "todo" if issue.get("milestone") else "backlog"
+    Without statuses, as `saani status sync` would set them: a milestone is `todo`, none is `backlog`. The resolver decides, among these
+    two places (saani/profile.py)."""
+    signals = {**profile.read(issue, statuses_on=bool(statuses_on)), "idea": False}
+    return profile.resolve(signals, among=("todo", "backlog")).place
 
 
 # ---------------------------------------------------------------- the kanban page: one column per place of the map (#118)
 
 # The owner, 2026-11-27: the kanban shows the map's places, in the map's flow order and with its names (the Hollow never
-# holds issues: no column). A card is in the column of its place on the map: `kanban_place` is `normalize()` of map.html.
+# holds issues: no column). A card is in the column of its place on the map: the place the resolver gave it (saani/profile.py).
 KANBAN_COLUMNS = [
     ("backlog", "Wayfarers' Tents", "Backlog", "Filed, not released: status Backlog or none. `saani auto pick` skips it: set its Type and milestone, then move it to Todo when a run may take it."),
     ("todo", "The Granary", "Todo", "Released: status Todo, nobody on it yet. An auto run takes it when it is ready; a badge says why it would not (Auto no, blocked, needs you)."),
@@ -499,19 +514,12 @@ KANBAN_COLUMNS = [
     ("outpost", "The Far Outpost", "Live checks", "The checklist of the live system (an open issue titled \"Live checks ...\") of a milestone whose release is merged: every other issue of it is closed or on production, and none waits for the deploy. Close it when you have checked the live system."),
     ("citadel", "The Citadel", "Done", f"Closed in the last {LIVE_DAYS} days: deployed, closed after merge, or not planned. The done issues of closed milestones are left out, as on the map. Folded by default."),
 ]
-KANBAN_PLACE_OF = {"you": "you", "building": "works", "testing": "proving", "tested": "yard", "dev": "depot", "main": "pad", "close": "archive",
-                   "checks": "outpost", "live": "citadel"}                                                        # board column -> place (the map's `normalize`)
 KANBAN_PROMPT_OF = {"depot": "dev", "pad": "main", "archive": "close"}                         # place -> the column prompt it uses
 
 
-def kanban_place(card, col, carried=()):
-    """The place of a card that sits in board column `col`, as the map puts it: in the release pull request -> the Refinery; a Ready card is
-    in the Workshops when a session works on it, else in the Wayfarers' Tents (its `queue` says backlog) or the Granary."""
-    if card["number"] in carried:
-        return "tower"
-    if col == "ready":
-        return "works" if card.get("agents") else "backlog" if card.get("queue") == "backlog" else "todo"
-    return KANBAN_PLACE_OF.get(col, "todo")
+def kanban_place(card):
+    """The place of a card: the one the resolver gave it in `build_board` (`place`), the same the map draws it at."""
+    return card["place"]
 
 
 def kanban_why(card):
@@ -537,15 +545,16 @@ def build_kanban(board, landing=None, closed_milestones=()):
     those, as the map does. Each card is the board's, plus `section` (the Citadel's not planned and duplicates) and `badges` (testing,
     landing, and for Backlog and Todo the reasons a run would not take it). The Refinery column carries the release pull request (`pr`)."""
     pr = next((c.get("pr") for c in board if c["id"] == "dev"), None)
-    carried = set((pr or {}).get("inside") or [])
     left_out = set(closed_milestones or ())
     cols, pinned = {key: [] for key, _, _, _ in KANBAN_COLUMNS}, {}
     for column in board:
         for card in column["cards"]:
-            place = kanban_place(card, column["id"], carried)
+            place = kanban_place(card)
             if place == "citadel" and card.get("milestone") in left_out:
                 continue
             badges = kanban_why(card) if place in ("backlog", "todo") else []
+            if card.get("problems"):                                      # the card sits at its probable place; the card lists why it is a guess
+                badges.insert(0, {"text": "incorrect profile", "kind": "warn", "why": card["problems"]})
             if column["id"] == "testing":
                 badges.append({"text": "testing", "kind": "info"})
             if column["id"] == "tested":
@@ -574,9 +583,11 @@ def build_kanban(board, landing=None, closed_milestones=()):
     return {"columns": out, "pinned": sorted(pinned.values(), key=order)}
 
 
-def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(), settled=()):
-    """Columns of cards: each issue once, with its worktree, its agents, its test runs, what it needs from the owner and the prompt.
-    `settled`: closed issues that are not placed, only counted for the release of their milestone (see `released_milestones`)."""
+def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(), settled=(), landed=(), on_main=None):
+    """Columns of cards: each issue once, with its worktree, its agents, its test runs, what it needs from the owner and the prompt, and
+    its place from the resolver (`place`, `confidence`, `agree`, `contradict`: saani/profile.py). `settled`: closed issues that are not
+    placed, only counted for the release of their milestone (see `released_milestones`); `landed`: the issues commits `refs #n` name
+    between production and the integration branch (the git signal); `on_main`: the issues commits on production name (None: not read)."""
     by_number = {}
     for i in issues:
         by_number.setdefault(i["number"], i)
@@ -591,25 +602,41 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, closing=(),
             crew.setdefault(n, []).append(s)
     columns = {key: [] for key, _, _ in COLUMNS}
     statuses_on = has_statuses(issues)
-    landed = {cfg().labels["in_dev"], cfg().labels["in_main"]}      # a blocker that reached dev no longer blocks: its code is there
-    open_numbers = {n for n, i in by_number.items() if i.get("state", "OPEN") == "OPEN" and not landed & set(i.get("labels") or [])}
+    on_dev = {cfg().labels["in_dev"], cfg().labels["in_main"]}      # a blocker that reached dev no longer blocks: its code is there
+    open_numbers = {n for n, i in by_number.items() if i.get("state", "OPEN") == "OPEN" and not on_dev & set(i.get("labels") or [])}
     released = released_milestones(list(by_number.values()) + [i for i in settled if i["number"] not in by_number])
+    carried = {g["issue"] for g in (pr or {}).get("contents", []) if g.get("issue")}
     for n, issue in by_number.items():
         w = trees.get(n)
-        col = column_for(issue, w, testing, closing, released)
+        signals, found = place_of(issue, w, testing, closing, released, carried, landed, bool(crew.get(n)), statuses_on, on_main)
+        col = profile.column_of(found, signals)
         if not col:
             continue
         need = need_of(issue.get("labels"))
         columns[col].append({**issue, **lifecycle(issue, open_numbers), "worktree": w, "agents": crew.get(n, []), "need": need,
                              **({"queue": queue_for(issue, statuses_on)} if col in ("ready", "you") else {}),
                              "prompt": prompt_for(n, col, need),
-                             "runs": [r for r in runs if w and r.get("checkout") == w["folder"]]})
+                             "runs": [r for r in runs if w and r.get("checkout") == w["folder"]],
+                             "place": found.place, "confidence": found.confidence, "agree": list(found.agree),
+                             "contradict": list(found.contradict), "problems": doctor.problems(issue, signals, found)})
     order = lambda c: (milestone_key(c.get("milestone")), c["number"])
-    carried = {g["issue"] for g in (pr or {}).get("contents", []) if g.get("issue")}
     return [{"id": key, "title": title, "hint": hint, "cards": sorted(columns[key], key=order),
              "prompt": column_prompt(key, [c["number"] for c in columns[key]], pr),
-             "pr": {**pr, "inside": sorted(c["number"] for c in columns[key] if c["number"] in carried)} if key == "dev" and pr else None}
+             "pr": {**pr, "inside": sorted(c["number"] for c in columns[key] if c["place"] == "tower")} if key == "dev" and pr else None}
             for key, title, hint in COLUMNS]
+
+
+def off_map_problems(issues):
+    """The entries (as `doctor.scan` reads them) for the issues the map leaves out (an `idea` with no worktree) that still have a problem
+    of their profile, such as an `idea` carrying a stage label."""
+    statuses_on = has_statuses(issues)
+    out = []
+    for issue in issues:
+        signals, found = place_of(issue, statuses_on=statuses_on)
+        if found is None and (words := doctor.problems(issue, signals, None)):
+            out.append(doctor.entry({"number": issue["number"], "title": issue.get("title", ""), "state": issue.get("state", "OPEN"),
+                                     "problems": words}))
+    return out
 
 
 def touches_deployed(files, paths):
@@ -943,26 +970,61 @@ def closed_milestones(rows):
     return [m["title"] for m in rows if m.get("state") == "closed" and m.get("title")]
 
 
-def hygiene(open_issues, closed_issues, landed, labels):
-    """What needs tidying: [{kind, issues}] without the empty ones. closed_labelled: closed but still labelled in-dev / in-main;
-    no_milestone: open (not an idea) with no milestone; landed_unlabelled: commits between production and the integration branch name
-    them, yet they carry neither in-dev nor in-main."""
-    life = {labels["in_dev"], labels["in_main"]}
-    # a closed issue keeps in-main until the deploy (To deploy), unless the project has no deploy or it was closed as not planned / duplicate
-    stale = lambda i: bool((life if not cfg().deploy_command or not_planned(i) else {labels["in_dev"]}) & set(i["labels"]))  # noqa: E731
-    found = {
-        "closed_labelled": [i["number"] for i in closed_issues if stale(i)],
-        "no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]],
-        "landed_unlabelled": [i["number"] for i in open_issues if i["number"] in landed and not life & set(i["labels"])],
-    }
+def hygiene(open_issues, labels):
+    """What needs tidying besides an incorrect profile: [{kind, issues}] without the empty ones. no_milestone: open (not an idea) with
+    no milestone. The profile's own contradictions (a closed issue still labelled in-dev, commits on the integration branch and no
+    in-dev...) are `problems` (saani/doctor.py)."""
+    found = {"no_milestone": [i["number"] for i in open_issues if not i.get("milestone") and labels["idea"] not in i["labels"]]}
     return [{"kind": k, "issues": sorted(v)} for k, v in found.items() if v]
 
 
-def landed_refs():
-    """Issue numbers that commits between production and the integration branch name (`refs #n`)."""
+def fetch_branches():
+    """`git fetch` of the production and integration branches, quietly, so the git signal (`landed_refs`) is not stale after a merge done
+    elsewhere (`saani merge` fetches nothing). Offline or refused: nothing is said, the local refs are read as they are."""
     c = cfg()
-    raw = run("git", "log", f"origin/{c.production}..origin/{c.integration}", "--format=%B", timeout=60)
-    return {int(n) for n in re.findall(r"refs #(\d+)", raw)}
+    try:
+        run("git", "fetch", "-q", "origin", c.production, c.integration, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def branch_heads():
+    """The commits the production and the integration branches point at (empty when git cannot say): the key of the git signal's cache."""
+    c = cfg()
+    return run("git", "rev-parse", f"origin/{c.production}", f"origin/{c.integration}", timeout=15)
+
+
+def refs_in(rng, empty_is_unread=False):
+    """Issue numbers that the commits of a git range name (`refs #n` or `Closes #n`), read by one `git log` and kept while neither branch
+    head moves (#131: no new `git log` between two merges, the board's refresh stays as fast). None (unread) when `git rev-parse` cannot
+    name both heads (a branch missing on origin: a range may legitimately be empty, so the output says nothing) or the `git log` times out."""
+    key = (cfg().repo, "refs", rng)
+    try:
+        heads = branch_heads()
+        if not heads:
+            return None
+        with _lock:
+            hit = _heads_cache.get(key)
+        if hit and hit[0] == heads:
+            return hit[1]
+        raw = run("git", "log", rng, "--format=%B", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = {int(n) for n in re.findall(r"(?:refs|closes) #(\d+)", raw, re.I)}
+    with _lock:
+        _heads_cache[key] = (heads, value)
+    return value
+
+
+def landed_refs():
+    """Issue numbers that commits between production and the integration branch name (`refs #n`, `Closes #n`); None when unread."""
+    c = cfg()
+    return refs_in(f"origin/{c.production}..origin/{c.integration}")
+
+
+def main_refs():
+    """Issue numbers that commits anywhere in the production branch's history name; None when that history cannot be read."""
+    return refs_in(f"origin/{cfg().production}")
 
 
 def issue_detail(body, comments, url):
@@ -1055,12 +1117,16 @@ def waiting(c):
             config.use(previous)
 
 
-def state():
+def read_board(strict=False):
+    """The board as the map and the kanban draw it, and what it was read from: {board, off, iss, strips, trees, land, crew, tst, m}. `off`: the
+    problems of issues the map leaves out (`off_map_problems`). `strict`: a failure to read the issues stops (`saani doctor`: never an
+    empty answer); else it leaves the board empty, as the page does."""
     trees = safe(tasks, default=[])
     land = safe(landing)
     crew = safe(agents, default=[])
     tst = safe(tests, default={"runs": [], "tier1": []})
-    iss = safe(lambda: cached("issues", 60, issues), default={"board": [], "open": [], "closed": []})
+    iss = (cached("issues", 60, issues) if strict else
+           safe(lambda: cached("issues", 60, issues), default={"board": [], "open": [], "closed": []}))
     lock = (land or {}).get("lock") if isinstance(land, dict) else None
     m = cfg().worker_branch.match((lock or {}).get("branch") or "")
     testing = testing_issues(trees, tst["runs"], int(m.group(2)) if m else None)
@@ -1068,18 +1134,32 @@ def state():
     pr = safe(lambda: cached("pr", 30, lambda: pull_request(titles)), default={"open": None})
     def strips_of():
         rows = milestone_rows()                                              # one fetch for the strip and the closed ones
+        fetch_branches()                                                     # cached with the strips: once every 120 s at most
+        landed = landed_refs()                                               # the hygiene strip and the git signal of each place
+        on_main = main_refs()                                                # the rest of the git signal: on production (None: unread)
         return {"milestones": milestones(rows, iss.get("open", [])), "closed_milestones": closed_milestones(rows),
-                "hygiene": hygiene(iss.get("open", []), iss.get("closed", []), landed_refs(), cfg().labels)}
-    strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "hygiene": []})
+                "hygiene": hygiene(iss.get("open", []), cfg().labels), "landed": None if landed is None else sorted(landed),
+                "on_main": None if on_main is None else sorted(on_main)}
+    strips = safe(lambda: cached("strips", 120, strips_of), default={"milestones": [], "closed_milestones": [], "hygiene": [], "landed": []})
     in_main = [i["number"] for i in iss.get("open", []) if cfg().labels["in_main"] in i["labels"]]
     closing = safe(lambda: cached("closing", 300, lambda: closing_issues(in_main)), default=set())
     closing = closing if isinstance(closing, set) else set()
-    board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), closing, iss.get("settled", []))
+    board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), closing, iss.get("settled", []),
+                        None if strips.get("landed") is None else set(strips["landed"]), None if strips.get("on_main") is None else set(strips["on_main"]))
+    return {"board": board, "off": off_map_problems(iss.get("board", [])), "iss": iss, "strips": strips, "trees": trees, "land": land,
+            "crew": crew, "tst": tst, "m": m}
+
+
+def state():
+    got = read_board()
+    board, off, iss, strips, land, crew, tst, m = (got[k] for k in ("board", "off", "iss", "strips", "land", "crew", "tst", "m"))
+    problems = doctor.scan(board, off)
     return {"time": datetime.datetime.now().strftime("%H:%M:%S"), "project": safe(project_info, default={}),
+            "profile": safe(lambda: profile.describe(cfg(), has_statuses(iss.get("board", []))), default=None),
             "projects": [{"repo": c.repo, "name": c.name, "slug": slug(c.repo), "waiting": safe(lambda c=c: waiting(c), default=0)}
                          for c in projects()],
             "milestones": strips.get("milestones", []), "closed_milestones": strips.get("closed_milestones", []),
-            "hygiene": strips.get("hygiene", []),
+            "hygiene": strips.get("hygiene", []), "problems": problems,
             "board": board, "kanban": safe(lambda: build_kanban(board, int(m.group(2)) if m else None, strips.get("closed_milestones", [])), default=False),
             "crew": crew, "roster": safe(lambda: roster(defined_agents(), crew), default=[]), "resources": resources(),
             "landing": land, "tests": tst, "phases": [], "ci": safe(lambda: cached("ci", 600, ci)),
@@ -1111,7 +1191,9 @@ class Handler(BaseHTTPRequestHandler):
             body, kind = (text or "").encode("utf-8"), "text/html; charset=utf-8"
         elif path in ("/", "/index.html", "/map", "/map/", "/board", "/board/"):      # the map is the default page; /board is its old address
             body, kind = board_page().encode("utf-8"), "text/html; charset=utf-8"
-        elif path in ("/mock-state.json", "/map/mock-state.json", "/board/mock-state.json"):
+        elif path in ("/favicon.svg", "/favicon.ico"):       # the icon is an SVG; the browser's automatic /favicon.ico gets it too
+            body, kind = FAVICON_FILE.read_bytes(), "image/svg+xml"
+        elif path in ("/mock-state.json","/map/mock-state.json", "/board/mock-state.json"):
             body, kind = MOCK_FILE.read_bytes(), "application/json"
         elif path == "/api/issue":                           # one issue's context, criteria and history, asked for when its panel opens
             number = (params.get("n") or [""])[0]
@@ -1181,6 +1263,14 @@ def already_running(port):
 def run_command(args):
     global _home
     _home = cfg()
+    if getattr(args, "profile", None):
+        if args.profile == "json":
+            print(json.dumps(profile.describe(cfg()), indent=1, ensure_ascii=False))
+        else:
+            print(profile.markdown())
+            print("\nOrder of trust here: " + profile.trust_words(tuple(cfg().trust))
+                  + "".join(f"; {profile.NAME[p]}: {profile.trust_words(o)}" for p, o in cfg().trust_by_place.items()))
+        return 0
     if args.json:
         safe(sample_resources)
         print(json.dumps(state(), indent=1))
@@ -1213,6 +1303,8 @@ def add_parsers(sub):
     p.add_argument("--port", type=int)
     p.add_argument("--open", action="store_true", help="open the map in the browser")
     p.add_argument("--json", action="store_true", help="print the state once and exit")
+    p.add_argument("--profile", nargs="?", const="markdown", choices=["markdown", "json"],
+                   help="print the profile of each place (the table of docs/SAANI.md, or json: the rules the map shows for this project) and exit")
     p.set_defaults(run=run_command)
     p = sub.add_parser("projects", help="the projects the map offers in its selector: list, add [FOLDER], remove OWNER/NAME")
     p.add_argument("what", nargs="?", choices=["list", "add", "remove"], default="list")

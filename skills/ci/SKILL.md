@@ -1,6 +1,6 @@
 ---
 name: ci
-description: Saani hybrid CI - GitHub Actions within the free minutes, the PC for the rest. Use when the owner types /saani:ci, /saani:ci status, /saani:ci pr, /saani:ci sync, /saani:ci place <job> or /saani:ci merged <pr>.
+description: Saani CI - where `[ci] where` says: GitHub Actions (a private repo within its free minutes) with the PC as fallback, or always the PC. Use when the owner types /saani:ci, /saani:ci status, /saani:ci pr, /saani:ci sync, /saani:ci place <job> or /saani:ci merged <pr>.
 argument-hint: "[status|sync|pr|place <job>|merged <pr>] [--dry-run]"
 ---
 
@@ -11,7 +11,7 @@ argument-hint: "[status|sync|pr|place <job>|merged <pr>] [--dry-run]"
 | Sub-command | What it does |
 |---|---|
 | `status` | this month's GitHub Actions minutes, the reserve, and where each job would run now |
-| `sync` | switches the small automatic workflows on or off by the minutes left |
+| `sync` | switches the small automatic workflows on or off: by the minutes left (private repo), always on (public repo), always off (`[ci] where = "local"`) |
 | `pr` | the CI of the open integration -> production pull request, on GitHub or on the PC; the result becomes a commit status (`--head <branch>` for a hotfix branch) |
 | `place <job>` | prints `github` or `pc` for one job, and why |
 | `merged <pr>` | after a merge into production: relabels the issues (on GitHub, or here if GitHub did not) and removes the finished auto runs |

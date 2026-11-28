@@ -38,7 +38,10 @@ Landing, step by step:
 6. `git push origin HEAD:<integration>`, never forced: on a refusal it merges again and retries, the landing tests again only when the
    new commits touch the branch's files, at most `push_attempts` times;
 7. the lock is released, the landing is recorded (build/saani-landings.jsonl of the main checkout), the worktree and its local branch
-   are removed (--keep leaves them).
+   are removed (--keep leaves them);
+8. the main checkout is fast-forwarded to the landed commit (`git merge --ff-only --no-overwrite-ignore`) when it is on the integration
+   branch, holds no change, no untracked or ignored file in the way and no commit of its own; otherwise it is left, with one line saying
+   why (quietly when it already holds the landed commit).
 """
 import argparse
 import datetime
@@ -611,8 +614,12 @@ def cmd_land(args):
     if args.dry_run:
         print(f"would land {branch} ({len(changed)} files) into {c.integration}: lock, merge {base}, "
               f"rebuild {', '.join(c.generated) or 'nothing'}, landing tests, push HEAD:{c.integration}, "
-              f"{'keep' if args.keep else 'remove'} the worktree")
-        status.advance(m.group(2), "review", comments.Direct(True))
+              f"{'keep' if args.keep else 'remove'} the worktree, fast-forward the main checkout when it is clean on {c.integration}")
+        dry = comments.Direct(True)
+        status.advance(m.group(2), "review", dry)
+        mark = None if getattr(args, "no_comment", False) else comments.machine_line("on-dev", None, "land", m.group(2), dry)
+        if mark:
+            print(f"the On dev comment would end with {mark}")
         return 0
 
     clean_leftovers(cwd)
@@ -664,6 +671,11 @@ def cmd_land(args):
     # Every step after the push runs before the worktree goes (its own saani files are deleted with it), and each one on its own:
     # a failure prints the step it left undone, never skips the others.
     restore_generated(cwd)                 # the landing tests may rewrite them with other line endings
+    home = target = None
+    try:                                   # read now: the worktree may be gone when the main checkout is fast-forwarded, last
+        home, target = main_checkout(cwd), git("rev-parse", "HEAD", cwd=cwd)
+    except (Exception, SystemExit) as e:   # noqa: BLE001
+        print(f"the main checkout is not fast-forwarded: it could not be found ({e})")
     n = m.group(2)
     try:
         auto.journal(n, "landed")
@@ -689,7 +701,88 @@ def cmd_land(args):
             remove_landed_worktree(cwd, branch)
         except (Exception, SystemExit) as e:   # noqa: BLE001
             print(f"next: remove the worktree: git worktree remove {cwd}; git branch -D {branch} ({e})")
+    # Last, so the rest of this landing never runs a mix of the old and the new code when Saani lands on itself (#138).
+    if home and target:
+        try:
+            fast_forward_main(home, target)
+        except (Exception, SystemExit) as e:   # noqa: BLE001
+            print(f"the main checkout is not fast-forwarded ({e}): git -C \"{home}\" merge --ff-only origin/{c.integration}")
     return 0
+
+
+def fast_forward_refusal(branch, integration, changes, in_the_way, own, status_error=None):
+    """Why the main checkout is left as it is after a landing, or None when it may be fast-forwarded: it is on the integration branch,
+    `git status` could read it (`status_error` None), it holds no change (staged or not), no untracked or ignored file or folder where the
+    landed commits put a path, and no commit of its own. Pure."""
+    if branch != integration:
+        return f"it is on {'a detached HEAD' if branch in ('', 'HEAD') else branch}, not {integration}"
+    if status_error is not None:
+        return f"git status failed: {status_error or 'no message'}"
+    if changes:
+        return f"it has local changes ({len(changes)} file(s), e.g. {changes[0]})"
+    if in_the_way:
+        return f"an untracked or ignored file is in the way ({in_the_way[0]})"
+    if own:
+        return f"it has {own} commit(s) of its own, not on {integration}"
+    return None
+
+
+def paths_in_the_way(home, name_status):
+    """The paths of the main checkout a fast-forward would overwrite: `name_status` is `git diff --name-status -z --no-renames HEAD
+    <target>` (a rename is a deletion and an addition, so a renamed-to path counts). An added path that exists on disk (a file, a folder
+    or a link: tracked ones were checked by `git status`, so it is untracked or ignored), or a parent of it that exists as something other
+    than a folder and that the landed commits do not delete (an added `logs/x.txt` over an ignored file `logs`)."""
+    parts = [p for p in name_status.split("\0") if p]
+    pairs = list(zip(parts[0::2], parts[1::2]))
+    added = [p for s, p in pairs if s.startswith("A")]
+    deleted = {p for s, p in pairs if s.startswith("D")}
+    out = []
+    for p in added:
+        if os.path.lexists(pathlib.Path(home, p)):
+            out.append(p)
+            continue
+        segments = p.split("/")
+        for i in range(1, len(segments)):
+            parent = "/".join(segments[:i])
+            where = pathlib.Path(home, parent)
+            if parent not in deleted and os.path.lexists(where) and (where.is_symlink() or not where.is_dir()):
+                out.append(parent)
+                break
+    return out
+
+
+def fast_forward_main(home, target):
+    """After a landing: the main checkout `home` fast-forwarded to `target` (the commit just pushed into the integration branch), so the
+    code run from it (Saani's own, when Saani lands on itself) is the landed code (#138). Only `git merge --ff-only --no-overwrite-ignore`,
+    never a reset, a rebase, a merge commit or a force; a checkout that holds the owner's work is left, with one line saying why. Quiet
+    when it already holds the landed commit. Returns True when moved."""
+    c = cfg()
+    if git("rev-parse", "HEAD", cwd=home) == target:
+        return False
+    if git("merge-base", "--is-ancestor", target, "HEAD", cwd=home, check=False).returncode == 0:
+        return False                                  # it already holds the landed commit (a descendant): nothing to do
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=home)
+    changes, in_the_way, own, status_error = [], [], 0, None
+    if branch == c.integration:
+        st = git("status", "--porcelain", "--untracked-files=no", cwd=home, check=False)
+        if st.returncode != 0:
+            status_error = (st.stderr or st.stdout or "").strip()[-300:]
+        else:
+            changes = [line[3:] for line in st.stdout.splitlines() if line.strip()]
+        if status_error is None and not changes:
+            in_the_way = paths_in_the_way(home, git("diff", "--name-status", "-z", "--no-renames", "HEAD", target, cwd=home))
+            own = int(git("rev-list", "--count", f"{target}..HEAD", cwd=home) or 0)
+    why = fast_forward_refusal(branch, c.integration, changes, in_the_way, own, status_error)
+    if why:
+        print(f"the main checkout {home} is left as it is ({why}): it runs the code it holds until it is updated, "
+              f"e.g. git -C \"{home}\" merge --ff-only origin/{c.integration}")
+        return False
+    moved = git("merge", "--ff-only", "--no-overwrite-ignore", "-q", target, cwd=home, check=False)
+    if moved.returncode != 0:
+        print(f"the main checkout {home} is left as it is (git merge --ff-only refused: {(moved.stderr or moved.stdout).strip()[-300:]})")
+        return False
+    print(f"the main checkout {home} is fast-forwarded to {target[:8]} ({c.integration}): it runs the landed code")
+    return True
 
 
 def force_remove_folder(path, tries=6, pause=1.0):
@@ -1082,6 +1175,14 @@ def worktrees_warning(c, files=None):
 def cmd_status(args):
     if getattr(args, "action", None) == "sync":
         return status.cmd_sync(args)
+    if getattr(args, "action", None) == "list":
+        return status.cmd_list(args)
+    if getattr(args, "action", None) == "set":
+        if args.number is None or args.step is None:
+            raise SystemExit("usage: saani status set <issue number> <step: " + ", ".join(status.STEPS) + ">")
+        return status.set_status(args.number.lstrip("#"), args.step, comments.Direct(args.dry_run))
+    if getattr(args, "number", None) is not None:
+        raise SystemExit("saani status: unexpected argument (see `saani status sync`, `set`, `list`)")
     clean_leftovers()
     warning = worktrees_warning(cfg())
     if warning:
@@ -1101,6 +1202,9 @@ def cmd_status(args):
         from . import auto
         lines = activity.tasks(held, busy, waiting, auto.read_record(), wts, outside, job_since=lambda j: activity.job_since(j, folder))
         print("\n".join(activity.render(lines, wts, outside_unknown=procs is None, parked=auto.run_parked_issues())))
+        if getattr(args, "doctor", False):                 # reads the board from GitHub: only when asked, plain status stays offline
+            from . import doctor
+            print(doctor.status_line() or "every issue's profile is correct (or GitHub could not be read: run saani doctor)")
         return 0
     print("statistics:")
     log = main_checkout() / "build" / LANDINGS
@@ -1217,10 +1321,16 @@ def add_parsers(sub):
     p.add_argument("--no-comment", action="store_true", help="do not comment the landing on the issue or label it in-dev (print the step instead; the issue's GitHub status is still set)")
     p.set_defaults(run=cmd_land)
     p = sub.add_parser("status", help="what runs, what is blocked, what waits (or: everything is idle); `--stats`: landings and test queue medians; "
-                                      "`status sync`: the issues' GitHub statuses")
+                                      "`status sync`: the issues' GitHub statuses; `status set <n> <step>`: one issue's status")
     p.add_argument("--stats", action="store_true", help="print instead the landing counts, the merged branches waiting and the test queue's medians")
-    p.add_argument("action", nargs="?", choices=["sync"],
-                   help="sync: give each open issue the GitHub status its state implies (saani/status.py), a dry run without --apply")
+    p.add_argument("action", nargs="?", choices=["sync", "set", "list"],
+                   help="sync: give each open issue the GitHub status its state implies (saani/status.py), a dry run without --apply; "
+                        "set: the owner's own move of one issue to a step's status, in any direction")
+    p.add_argument("number", nargs="?", help="set: the issue number; list: the step (default backlog)")
+    p.add_argument("--doctor", action="store_true", help="also say how many issues have an incorrect profile (reads GitHub; see `saani doctor`)")
+    p.add_argument("--json", action="store_true", help="list: print the issues as JSON")
+    p.add_argument("step", nargs="?", help="set: backlog, todo, started, review or done")
+    p.add_argument("--dry-run", action="store_true", help="set: print the status it would set, write nothing")
     p.add_argument("--apply", action="store_true", help="sync: set the statuses (default: print what would move)")
     p.set_defaults(run=cmd_status)
     p = sub.add_parser("prune", help="delete the merged branches, locally and on GitHub (never the integration or production branch)")

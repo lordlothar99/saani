@@ -51,7 +51,7 @@ def world(monkeypatch):
         return state.gh
 
     monkeypatch.setattr(ci, "Run", make)
-    monkeypatch.setattr(ci, "cmd_merged", lambda run, n: (state.merged.append((n, list(state.gh.written))), 0)[1])
+    monkeypatch.setattr(ci, "cmd_merged", lambda run, n, cmd="ci merged": (state.merged.append((n, list(state.gh.written))), 0)[1])
     monkeypatch.setattr(merge, "deployer", lambda: None)
     return state
 

@@ -3,6 +3,7 @@ how many may run side by side, and why each of the others is left. A script, no 
 reading of GitHub, git and the machine is in `pick`. Standard library only.
 """
 import ctypes
+import dataclasses
 import datetime
 import json
 import math
@@ -14,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import config, core, glance, queue, status
+from . import config, core, glance, profile, queue, status
 
 MACHINE_PARALLEL = 2      # the most a machine-sized run (`[auto] parallel = 0`, the default) keeps in flight; a fixed n goes up to config.MAX_PARALLEL
 GB_PER_ISSUE = 4          # the free memory below which a run drops to 1 issue; each running issue gives this much back
@@ -136,29 +137,38 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
     """Splits the open `issues` ([{number, title, labels, milestone, body, type}]) into those a run may take now and those it leaves.
     `statuses`: the repo's GitHub issue statuses (saani/status.py): every ready issue is taken except those in Backlog (no status, Todo and the
     others are eligible; also with `only`); None (the repo has none, or they are off): no status filter.
+    An issue whose place (saani/profile.py) is on dev or main, or that a signal says is there, is left (`already on dev`, `already on main`).
     `started`: issue numbers with a worktree folder; `branched`: with a worker branch only; `only`: take just these (set before the overlap pass); `running`: {issue number: [paths its worktree changed]}.
     Returns (eligible, skipped): eligible [{number, title, milestone, type, flags, decision}] (`decision`: the issue's latest `Decision`, #102) in the run's order, skipped [{number, reason}]."""
     labels = labels or cfg().labels
     types = cfg().types if types is None else types
     owner_labels = {labels["answer"], labels["act"], labels["idea"]}
-    open_numbers = {i["number"] for i in issues}
+    here = dataclasses.replace(cfg(), labels=labels)
+    # a blocker still open but already on dev or main counts as done (the owner's rule): it holds nobody back
+    open_numbers = {i["number"] for i in issues
+                    if not profile.landed(profile.resolve(sg := profile.read(i, statuses_on=statuses is not None, statuses=statuses, c=here), here), sg)}
     eligible, skipped, named = [], [], {}
     for i in sorted(issues, key=order_key):
         n, have, flags = i["number"], set(i.get("labels") or []), []
         g = glance.parse(i.get("body"))
         fit = (g.get("auto") or {}).get("fit")
         reason = None
-        if labels["in_dev"] in have or labels["in_main"] in have:
-            reason = "already on dev" if labels["in_dev"] in have else "already on main"
+        # the place of the issue, from the one resolver (saani/profile.py): on dev or main by its place, or by a signal that contradicts it
+        signals = profile.read(i, statuses_on=statuses is not None, statuses=statuses, c=here)
+        found = profile.resolve(signals, here)
+        step = status.step_of(i.get("status"), statuses) if statuses is not None else None
+        on = profile.landed(found, signals)
+        if on:
+            reason = f"already on {on}"
         elif n in started or n in running:
             reason = "already in a worktree"
         elif n in branched:
             reason = "has a worker branch"
         elif have & owner_labels:
             reason = "needs the owner or is an idea (label " + ", ".join(sorted(have & owner_labels)) + ")"
-        elif statuses is not None and status.step_of(i.get("status"), statuses) == "backlog":
+        elif found and found.place == "backlog" and step == "backlog":
             reason = "in Backlog"
-        elif statuses is not None and status.step_of(i.get("status"), statuses) in ("done", "closed"):
+        elif found and found.place == "backlog" and step in ("done", "closed"):
             reason = "status: " + i["status"]["name"] + " (open, but marked finished)"   # reopened with Done, or left open as Not planned
         elif fit == "no":
             reason = "Auto: no"
@@ -356,10 +366,39 @@ def pick(today=None, only=None):
     parallel = parallel_size(c.parallel, os.cpu_count(), free_ram_gb(), len(own))
     got = {"slots": free_slots(parallel, len(own)), "parallel": parallel, "running": own, "owner_running": owner,
            "parked": sorted(parked), "eligible": eligible, "skipped": skipped}
-    warning = parallel_warning(parallel)
+    stale = stale_checkout_warning()
+    if stale:
+        journal_pick(stale, kind="stale")
+    warning = "; ".join(w for w in (parallel_warning(parallel), stale) if w)
     if warning:
         got["warning"] = warning
     return got
+
+
+def stale_note(head, landed, branch, integration, behind, root):
+    """The warning for a main checkout on the integration branch that is behind origin/<integration> (`behind`: its HEAD is a strict
+    ancestor of it, a landing it did not take), or None. Ahead (a commit of its own) or diverged is not a stale checkout: no warning, and
+    neither on another branch (the owner's choice). Pure."""
+    if branch != integration or not head or not landed or head == landed or not behind:
+        return None
+    return (f"warning: the main checkout is at {head[:8]}, behind origin/{integration} at {landed[:8]}: the code run from it is not the "
+            f"landed code (saani land fast-forwards it when it is clean; else git -C \"{root}\" merge --ff-only origin/{integration})")
+
+
+def stale_checkout_warning():
+    """`stale_note` for the project's main checkout, from one `git rev-parse` and, only when it is on the integration branch and not at
+    origin/<integration>, one `git merge-base --is-ancestor` (no fetch of its own: `pick` fetched already); None when git cannot say
+    (#138)."""
+    c = cfg()
+    r = core.git("rev-parse", "HEAD", f"origin/{c.integration}", "--abbrev-ref", "HEAD", cwd=c.root, check=False)
+    lines = r.stdout.split() if r.returncode == 0 else []
+    if len(lines) != 3:
+        return None
+    head, landed, branch = lines
+    if branch != c.integration or head == landed:
+        return None
+    behind = core.git("merge-base", "--is-ancestor", head, landed, cwd=c.root, check=False).returncode == 0
+    return stale_note(head, landed, branch, c.integration, behind, c.root)
 
 
 WAIT_EVERY_MINUTES = 3    # `pick --wait` looks again this often (GitHub and git are read each time, no model)
@@ -565,12 +604,27 @@ def journal_path(run_id):
     return build_dir() / f"saani-auto-{run_id}.jsonl"
 
 
+def in_run_folder(rec):
+    """True when the current folder is the run's folder or inside it: `saani start` is run from there by the run (skills/auto/SKILL.md);
+    the owner's session runs from the main checkout (#139)."""
+    from . import guard
+    return bool(rec.get("folder")) and guard.inside(guard.norm(os.getcwd()), guard.norm(rec["folder"]))
+
+
 def journal(issue, kind, now=None, note=None):
     """While a run is on, one JSON line {time, issue, kind[, note]} in build/saani-auto-<id>.jsonl (the report's timeline). Nothing otherwise,
-    and never an error: the journal never undoes the work it notes."""
+    and never an error: the journal never undoes the work it notes. The owner's own commands are not the run's (#139): a `started` line is
+    written only from the run's folder, and any other line of an issue only when this run started that issue (whatever the folder: the run's
+    session works from the main checkout and names the worktree). Lines with no issue (`stop`, `pick`, `stale`) are written as before."""
     try:
         rec = read_record()
-        if rec:
+        if rec and issue is not None and kind == "started":
+            ok = in_run_folder(rec)
+        elif rec and issue is not None:
+            ok = int(issue) in {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
+        else:
+            ok = bool(rec)
+        if ok:
             row = {"time": stamp(now or utc_now()), "issue": int(issue) if issue is not None else None, "kind": str(kind)}
             if note:
                 row["note"] = str(note)
@@ -580,14 +634,15 @@ def journal(issue, kind, now=None, note=None):
         pass
 
 
-def journal_pick(note):
-    """A `pick` journal line with the reason a pick gave nothing to start; not again while it is the same as the last such line."""
+def journal_pick(note, kind="pick"):
+    """A `pick` journal line with the reason a pick gave nothing to start (or a `stale` line: the main checkout is not at the landed
+    code); not again while it is the same as the last line of its kind."""
     try:
         rec = read_record()
         if rec:
-            last = [r for r in read_journal(rec["id"]) if r["kind"] == "pick"]
+            last = [r for r in read_journal(rec["id"]) if r["kind"] == kind]
             if not last or last[-1].get("note") != note:
-                journal(None, "pick", note=note)
+                journal(None, kind, note=note)
     except (Exception, SystemExit):
         pass
 
@@ -923,6 +978,10 @@ def cmd_status(args):
         print(gone)
     if not args.check:
         return 0
+    stale = stale_checkout_warning()
+    if stale:
+        print(stale)
+        journal_pick(stale, kind="stale")
     hit = reached(rec)
     for k, value, limit in hit:
         shown = f"{value:.1f}" if k == "hours" else str(value)

@@ -86,12 +86,24 @@ def test_grep_reads_contents_only_inside_the_run_s_folders(ctx):
     assert tool(ctx, "Grep", pattern="total", path="{main}")[2] == "grep outside the worktrees"
     assert tool(ctx, "Grep", pattern="total", path="{temp}")[2] == "grep outside the worktrees"
     assert tool(ctx, "Grep", pattern="total", path="{home}/.ssh")[2] == "secret"
-    assert tool(ctx, "Grep", pattern="x", type="pem")[2] == "grep option"
-    assert tool(ctx, "Grep", pattern="x", type="py")[2] == "grep option"
-    assert tool(ctx, "Grep", pattern="x", glob="!*.py")[2] == "grep option"
+    # #141: a type and a negated glob only take files out of the search: judged as the search without them.
+    assert tool(ctx, "Grep", pattern="x", type="py")[0] == "allow"
+    assert tool(ctx, "Grep", pattern="x", type="pem")[0] == "allow"                     # no secret in the tree yet
+    assert tool(ctx, "Grep", pattern="x", glob="!*.py")[0] == "allow"
+    assert tool(ctx, "Grep", pattern="x", path="{work}", glob="!tests/**")[0] == "allow"
+    assert tool(ctx, "Grep", pattern="x", path="{work}", glob="*.py,!tests/**", type="py")[0] == "allow"
+    assert tool(ctx, "Grep", pattern="x", type="py --pre=sh")[2] == "grep option"         # a plain name only, never an option
+    assert tool(ctx, "Grep", pattern="x", type="--pre=sh")[2] == "grep option"
+    assert tool(ctx, "Grep", pattern="x", type="")[0] == "allow"
+    assert tool(ctx, "Grep", pattern="x", path="{main}", type="py")[2] == "grep outside the worktrees"
+    assert tool(ctx, "Grep", pattern="x", path="{home}", glob="!*.md")[2] == "grep outside the worktrees"
     deep = pathlib.Path(ctx.places["work"]) / "src" / "deep"
     deep.mkdir()
     (deep / ".env").write_text("x")                                                      # anywhere in the tree, not only at the top
+    assert tool(ctx, "Grep", pattern="total", path="{work}", type="py")[2] == "secret"    # a type does not narrow the walk
+    assert tool(ctx, "Grep", pattern="total", path="{work}", glob="!tests/**")[2] == "secret"
+    assert tool(ctx, "Grep", pattern="total", path="{work}", glob="!.env")[2] == "secret"   # judged without it: a guardrail, not a parser
+    assert tool(ctx, "Grep", pattern="total", path="{work}", glob="*.py,!tests/**")[0] == "allow"
     assert tool(ctx, "Grep", pattern="total", path="{work}")[2] == "secret"
     assert tool(ctx, "Grep", pattern="total", path="{work}", glob="*")[2] == "secret"
     assert tool(ctx, "Grep", pattern="total", path="{work}", glob="*.env")[2] == "secret"

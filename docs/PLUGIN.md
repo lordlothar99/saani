@@ -5,14 +5,14 @@ issues that ends in one pull request and a report), a slash command for each `sa
 
 | Part | State |
 |---|---|
-| `skills/<command>/SKILL.md` | `/saani:ui`, `/saani:projects`, `/saani:status`, `/saani:start`, `/saani:land`, `/saani:merge`, `/saani:deploy`, `/saani:comment`, `/saani:test`, `/saani:prune`, `/saani:ci`, `/saani:kpis`, `/saani:release`, `/saani:progress`, `/saani:review`: each runs that `saani` command and explains the result. `start`, `land`, `merge`, `deploy`, `prune` and `release` (`release notes --post`, `release pr` and `release create` write to GitHub) change the repo, GitHub or production, so Claude never invokes them on its own: the owner types them (`disable-model-invocation`), and `prune` shows a dry run and asks first. Each skill ends with the same "Running saani" section; a test keeps one skill per command and those sections identical |
+| `skills/<command>/SKILL.md` | `/saani:ui`, `/saani:projects`, `/saani:status`, `/saani:start`, `/saani:land`, `/saani:merge`, `/saani:deploy`, `/saani:comment`, `/saani:test`, `/saani:prune`, `/saani:ci`, `/saani:kpis`, `/saani:doctor`, `/saani:release`, `/saani:progress`, `/saani:review`: each runs that `saani` command and explains the result. `start`, `land`, `merge`, `deploy`, `prune` and `release` (`release notes --post`, `release pr` and `release create` write to GitHub) change the repo, GitHub or production, so Claude never invokes them on its own: the owner types them (`disable-model-invocation`), and `prune` shows a dry run and asks first. Each skill ends with the same "Running saani" section; a test keeps one skill per command and those sections identical |
 | `bin/saani`, `bin/saani.cmd` | the `saani` command inside Claude Code: `bin/` is on the PATH of Claude's shell while the plugin is enabled, and the launchers run `saani.py` from the plugin's own copy (bash: `py -3`, else `python`, else `python3`, never the Windows Store stub, and one Python process only, since the guard hook runs through it before every tool call, and none for the hook while no auto run is registered and no `saani auto on` (but `--here`) waits for its hook ([SAANI.md, The guard](SAANI.md#the-guard)); saani.py refuses a Python older than 3.11; Windows: `python`). `.gitattributes` keeps `bin/saani` in LF, or bash fails on Windows checkouts |
 | `skills/auto/SKILL.md` | `/saani:auto here` and `/saani:auto away` (the two sub-modes; none given: it asks), `/saani:auto away 12 15`, `/saani:auto off`, and `/saani:auto run <id> --folder <path>` (the inside of an away run, in the headless session `claude -p ... --permission-mode auto --permission-prompts none` that `saani auto away` starts: [SAANI.md, An auto run](SAANI.md#an-auto-run)): the checklist of an auto run (Claude Code works alone for hours on the open issues, in a throwaway worktree made by `saani auto`; `saani auto` makes the run's worktree and `saani auto on` switches the guard and the run's record on, both before the work, `saani auto status --check` before each pick applies the stop rules, `saani auto report --pr N --post` ends the run's work; the run is ended from outside, since the guard refuses `off` inside it: by the watcher `saani auto away` starts when the session ends, by the skill after a `here` run's report (with `--keep-on`, after the quiet time or a stop rule); else by the owner with `/saani:auto off` or `saani auto off --run <id>` from a terminal) |
 | `hooks/hooks.json` | the guard: a PreToolUse hook on every tool and a PostToolUse hook on Bash (`"${CLAUDE_PLUGIN_ROOT}/bin/saani" guard`; on Windows Claude Code runs hooks through Git Bash, so `bin/saani` runs it there too). Present mode (no auto run registered for the session): it prints nothing and Claude Code asks as usual. Once `saani auto on` has run in that session (the owner is asked for it as usual; the PostToolUse hook then registers the session from the line `saani auto: on <id> folder=<path>` the command prints), for the session and its subagents: it allows the run's work at once and refuses the rest with a reason, never asks, and logs each refusal. A 15 s timeout: if the hook cannot run at all, Claude Code's normal permissions apply; a slow decision never gets there, since the guard denies by itself after 9 s (`too slow`). A guardrail, not a sandbox: the tests run the worktree's code. How it decides: [SAANI.md, The guard](SAANI.md#the-guard). The **git** commit-msg hook is not part of the plugin: it is [.githooks/commit-msg](../.githooks/commit-msg), and needs `SAANI_HOME` because git runs it outside Claude Code |
-| `agents/<role>.md` | the worker agents, used as `saani:<role>` (Claude Code prefixes every plugin agent with the plugin's name, so a project's own `reviewer` stays distinct): `coder`, `tester`, `reviewer`, `scribe`, `researcher`, `deployer`. Each file names its tools and its model. Agents come only through the plugin, never copied into a project's `.claude/agents/` (a copy would lose the prefix); `agents/` holds only agent files, because every `.md` there is loaded as an agent. `sentinel` waits for its issue |
+| `agents/<role>.md` | the worker agents, used as `saani:<role>` (Claude Code prefixes every plugin agent with the plugin's name, so a project's own `reviewer` stays distinct): `coder`, `tester`, `reviewer`, `planner`, `designer`, `researcher`, `deployer`. Each file names its tools and its model. Agents come only through the plugin, never copied into a project's `.claude/agents/` (a copy would lose the prefix); `agents/` holds only agent files, because every `.md` there is loaded as an agent. `sentinel` waits for its issue |
 
 ## Worker roles
-Six are written (`agents/`); the models are a first choice, to be changed by a trial on real issues, never by a price list. A role's
+Seven are written (`agents/`); the models are a first choice, to be changed by a trial on real issues, never by a price list. A role's
 model is the `model:` line of its file: Anthropic models only for now (`sonnet`, `haiku`, `opus`), so a cheaper or other-provider model,
 or another harness, is a one-line change after the cost per landing is measured (#8). A worker keeps the same limits whatever its model.
 The coder, the tester and the reviewer never `cd`: they name the worktree (file tools with its absolute paths, `git -C <worktree>`,
@@ -23,13 +23,14 @@ The coder, the tester and the reviewer never `cd`: they name the worktree (file 
 | Coder | Sonnet, Opus for hard issues | writes the change for one issue in its own worktree |
 | Tester | Haiku | drives `saani test`, reports only failures and what they mean |
 | Reviewer | Opus | reviews the diff with fresh eyes, never the coder's reasoning |
-| Scribe | Haiku | issue comments, labels, commit trailers |
+| Planner | Sonnet | writes the plan in GitHub: rewrites an issue's body (a body file and `gh issue edit --body-file`), sets its Type, creates and links sub-issues, posts the owner's questions (`saani comment <n> question`); never moves an issue to Todo, never changes a milestone; for attended sessions, since an auto run's guard refuses body edits |
+| Designer | Sonnet | owns the sync of a page between the repo and its Claude Design artifact ([DESIGN-SYNC.md](DESIGN-SYNC.md)), with the Artifact tool; comments a real conflict as a question with both versions |
 | Researcher | Sonnet | reads docs, releases and code, brings back the answer |
 | Sentinel (planned) | Sonnet | server diagnostics with a read-only key |
 | Deployer | Sonnet | runs `saani deploy --dry-run`, reports the risks (the issues and commits in the range), reads a deploy log and says what a failure means; never deploys, never touches keys: the main session, which sees the owner, runs `saani deploy` or `saani merge --deploy` after the owner asks and taps their SSH agent |
 
 ## The pipeline from an issue to dev
-Claude Code (the main session, strongest model) runs it; the Coder, Tester, Reviewer and Scribe are its hands.
+Claude Code (the main session, strongest model) runs it; the Coder, Tester and Reviewer are its hands (the Planner writes the plan before step 1, in an attended session).
 
 | Step | Who | What |
 |---|---|---|
@@ -38,7 +39,6 @@ Claude Code (the main session, strongest model) runs it; the Coder, Tester, Revi
 | 3 | `saani:reviewer` | the diff and the issue only, never the coder's reasoning; a list of findings. It never runs the whole suite again, only the test files it doubts, and names commits as `HEAD~n` or ranges (the guard refuses raw ids) |
 | 4 | `saani:coder` | fixes the findings that are real (Claude Code decides which); a new commit |
 | 5 | Claude Code | `saani land --worktree <path>` (the checks, the lock, the landing tests, the push to dev) |
-| 6 | `saani:scribe` | a comment on the issue only when `land` has not made it; labels from `saani.toml` |
 
 `saani:tester` drives any run of the tests that Claude Code does not want in its own context (a full run), and `saani:researcher` answers a
 question before step 1 or 2. Only Claude Code, the main session, lands, pushes, closes or merges.
@@ -54,6 +54,12 @@ and reviews and lands as each coder finishes. Landings are one at a time (the lo
 `saani auto pick`. Issues whose likely files overlap are not run side by side. At the end: the full run, one integration -> production
 pull request, `saani ci pr`, the report on the pull request; the owner's `/saani:merge` merges it (and creates the GitHub release when the
 version changed). See `skills/auto/SKILL.md`.
+
+**Before an auto run** (`here` and `away`, in the owner's own session), `/saani:auto` reviews the Backlog with the owner, one issue at a time
+(summary, why it is not picked, a recommendation: move to Todo or leave), then asks the questions of the issues it would take. An answer goes
+on the issue (a `Progress` comment with a `Decision`, the At a glance rows it changes) and a move to Todo is `saani status set <n> todo`. `--no-review`,
+or issue numbers as arguments, skip the review; an empty Backlog says "nothing in Backlog" and the run goes on; an away run does not review (the
+questions are asked before it starts).
 
 **What a run starts with.** A headless run sees only the repo and the issues, not the main session's memory: an owner's answer or a rule
 the coder needs is on the issue (its At a glance row or a comment). The coder's brief (`agents/coder.md`, and the brief the main session

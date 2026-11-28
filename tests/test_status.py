@@ -20,8 +20,8 @@ FLAT = [{"id": s["id"], "name": s["name"], "category": s["category"]["key"]} for
 class FakeGh:
     """gh as an `io`: the repo's statuses, one issue at a given status; the writes are recorded."""
 
-    def __init__(self, current=None, statuses=STATUSES, dry=False, fail=False):
-        self.current, self.statuses, self.dry, self.fail = current, statuses, dry, fail
+    def __init__(self, current=None, statuses=STATUSES, dry=False, fail=False, state="OPEN"):
+        self.current, self.statuses, self.dry, self.fail, self.state = current, statuses, dry, fail, state
         self.reads, self.writes = [], []
 
     def json(self, *cmd):
@@ -32,7 +32,7 @@ class FakeGh:
         if "planningStatuses" in query:
             return {"data": {"repository": {"planningStatuses": {"nodes": self.statuses} if self.statuses is not None else None}}}
         cur = next((s for s in STATUSES if s["name"] == self.current), None)
-        return {"data": {"repository": {"issue": {"id": "I_72", "state": "OPEN", "status": cur}}}}
+        return {"data": {"repository": {"issue": {"id": "I_72", "state": self.state, "status": cur}}}}
 
     def write(self, *cmd):
         self.writes.append(cmd)
@@ -123,6 +123,103 @@ def test_a_refusal_is_printed_and_never_fails_the_command(fresh, capsys):
     status._cache["acme/webshop"] = FLAT
     assert status.advance(72, "started", FakeGh(fail=True)) is None
     assert "could not set the status of #72" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- saani status set (the owner's move, any direction)
+
+@pytest.mark.parametrize("current, step, expected", [
+    ("Backlog", "todo", "S2"), ("Todo", "backlog", "S1"), (None, "todo", "S2"), ("Todo", "started", "S3"),
+    ("In review", "started", "S3"), ("Todo", "review", "S4"), ("In progress", "backlog", "S1"), ("Todo", "done", "S5")])
+def test_status_set_moves_an_open_issue_in_any_direction(fresh, current, step, expected):
+    gh = FakeGh(current)
+    assert status.set_status(72, step, gh) == 0
+    assert set_to(gh) == [expected]
+
+
+def test_status_set_to_the_status_it_has_writes_nothing(fresh, capsys):
+    gh = FakeGh("Todo")
+    assert status.set_status(72, "todo", gh) == 0 and gh.writes == []
+    assert "already Todo" in capsys.readouterr().out
+
+
+def test_status_set_dry_run_prints_the_status(fresh, capsys):
+    gh = FakeGh("Backlog", dry=True)
+    assert status.set_status(72, "todo", gh) == 0 and gh.writes == []
+    assert "dry-run: #72 status -> Todo" in capsys.readouterr().out
+
+
+def test_status_set_refuses_a_closed_issue(fresh, capsys):
+    gh = FakeGh("Done", state="CLOSED")
+    assert status.set_status(72, "todo", gh) == 1 and gh.writes == []
+    assert "closed" in capsys.readouterr().out
+
+
+def test_status_set_refuses_an_unknown_step(fresh, capsys):
+    gh = FakeGh("Todo")
+    assert status.set_status(72, "blocked", gh) == 2 and gh.writes == []
+    assert "unknown step" in capsys.readouterr().out
+
+
+def test_status_set_on_a_repo_without_statuses_says_so_and_does_nothing(fresh, capsys):
+    gh = FakeGh("Todo", statuses=None)
+    assert status.set_status(72, "todo", gh) == 0 and gh.writes == []
+    assert "not available" in capsys.readouterr().out
+
+
+def test_status_set_refuses_a_number_that_is_not_one(fresh, capsys):
+    gh = FakeGh("Todo")
+    assert status.set_status("abc", "todo", gh) == 2 and gh.writes == []
+    assert "usage: saani status set" in capsys.readouterr().out
+
+
+def test_status_set_when_the_repo_has_no_status_for_the_step(fresh, capsys):
+    gh = FakeGh("Todo", statuses=[STATUSES[0], STATUSES[1]])          # no In progress
+    assert status.set_status(72, "started", gh) == 1 and gh.writes == []
+    assert "no status for started" in capsys.readouterr().out
+
+
+def test_status_set_on_an_issue_that_is_not_found(fresh, capsys):
+    class Missing(FakeGh):
+        def json(self, *cmd):
+            if "planningStatuses" in next(a for a in cmd if a.startswith("query=")):
+                return super().json(*cmd)
+            return {"data": {"repository": {"issue": None}}}
+    gh = Missing()
+    assert status.set_status(72, "todo", gh) == 1 and gh.writes == []
+    assert "not found" in capsys.readouterr().out
+
+
+class ListGh(FakeGh):
+    def read(self, *cmd):
+        rows = [{"number": 9, "title": "Nine", "type": "Bug", "labels": [], "milestone": "v1.10", "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 3, "title": "Three", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 5, "title": "Five", "type": None, "labels": [], "milestone": None, "status": {"name": "Backlog", "category": "backlog"}},
+                {"number": 4, "title": "Four", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Todo", "category": "planned"}},
+                {"number": 2, "title": "Two", "type": None, "labels": [], "milestone": "v1.9", "status": {"name": "Backlog", "category": "backlog"}}]
+        return "\n".join(json.dumps(r) for r in rows)
+
+
+def test_status_list_gives_the_backlog_by_milestone_version_then_number(fresh):
+    rows = status.list_step("backlog", ListGh())
+    assert [r["number"] for r in rows] == [2, 3, 9, 5]                 # v1.9 before v1.10, no milestone last, Todo left out
+
+
+def test_status_list_json_and_a_repo_without_statuses(fresh, monkeypatch, capsys):
+    monkeypatch.setattr(core.status, "io_default", lambda: ListGh())
+    assert status.cmd_list(argparse.Namespace(number=None, json=True)) == 0
+    assert [r["number"] for r in json.loads(capsys.readouterr().out)] == [2, 3, 9, 5]
+    status._cache.clear()
+    monkeypatch.setattr(core.status, "io_default", lambda: ListGh(statuses=None))
+    assert status.cmd_list(argparse.Namespace(number=None, json=True)) == 0
+    assert "not available" in capsys.readouterr().out
+
+
+def test_status_set_through_the_command_line(fresh, monkeypatch, capsys):
+    gh = FakeGh("Backlog")
+    monkeypatch.setattr(core.comments, "Direct", lambda dry=False: gh)
+    args = argparse.Namespace(action="set", number="#72", step="todo", dry_run=False)
+    assert core.cmd_status(args) == 0
+    assert set_to(gh) == ["S2"]
 
 
 def test_nothing_happens_on_a_repo_without_statuses():
@@ -288,6 +385,10 @@ def test_sync_prints_the_plan_and_applies_only_with_apply(fresh, monkeypatch, ca
     out = capsys.readouterr().out
     assert "#7" in out and "In review" in out and "on dev or main" in out
     assert set_to(gh) == (["S4"] if apply else []) and (("would move" in out) != apply)
+    stage = [w for w in gh.writes if w[:3] == ("gh", "issue", "comment")]          # a status change alone is logged: comment with the line
+    assert (len(stage) == 1 and stage[0][-1].startswith("### ↪ Stage") and "from=pad to=pad status=In review by=saani cmd=status sync" in stage[0][-1]) \
+        == apply
+    assert ("the comment would end with <!-- saani:stage v=1" in out) != apply
 
 
 def test_saani_status_sync_is_wired(monkeypatch):

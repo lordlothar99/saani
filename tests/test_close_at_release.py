@@ -98,6 +98,70 @@ def test_without_a_deploy_the_merge_s_close_is_the_end_in_main_is_not_set_on_the
     assert got["2"] == ("--remove-label", "in-dev", "--add-label", "in-main")            # refs: stays open, relabelled as before
 
 
+class LiveIo(MergedIo):
+    """MergedIo whose `gh issue edit` really changes the labels the next read sees (the relabel runs before the comments)."""
+
+    def write(self, *cmd):
+        if cmd[:3] == ("gh", "issue", "edit"):
+            n, have, rest = int(cmd[3]), [x["name"] for x in self.labels[int(cmd[3])]], list(cmd[6:])
+            while rest:
+                flag, label, rest = rest[0], rest[1], rest[2:]
+                have = [x for x in have if x != label] + ([label] if flag == "--add-label" else [])
+            self.labels[n] = [{"name": x} for x in have]
+        return super().write(*cmd)
+
+
+def bodies(io):
+    return {w[3]: w[-1] for w in io.written if w[2] == "comment"}
+
+
+def test_the_relabel_here_is_logged_even_though_it_removed_the_label_the_comment_looks_for(merged):
+    """Without a deploy and without a relabel workflow (Saani's own setup) the relabel takes in-dev off the issues the merge closes before
+    `On main` is posted: the comment is posted all the same, with the line that names the label change."""
+    from saani import stagelog
+    io = LiveIo()
+    assert ci.cmd_merged(io, 9, "merge") == 0
+    said = bodies(io)
+    assert sorted(said) == ["1", "2", "3"]
+    for n in ("1", "3"):                                                   # closed by the merge: the Citadel
+        [e] = stagelog.read([said[n]])
+        assert (e.to, e.cmd, "-in-dev" in e.labels) == ("citadel", "merge", True)
+    [e] = stagelog.read([said["2"]])                                       # refs: stays open, in-main
+    assert (e.from_, e.to, e.labels) == ("tower", "pad", ["+in-main", "-in-dev"])
+
+
+def test_the_dry_run_of_the_merge_prints_the_line_of_a_closed_issue_that_will_be_commented(merged, capsys):
+    io = MergedIo(dry=True)
+    ci.preview_status(io, 9)
+    out = capsys.readouterr().out
+    assert "dry-run: #1: the comment ends with <!-- saani:stage v=1 from=tower to=citadel" in out and "cmd=merge" in out
+    assert "dry-run: #2: the comment ends with <!-- saani:stage v=1 from=tower to=pad labels=+in-main,-in-dev" in out
+
+
+def test_without_a_deploy_an_issue_the_merge_closes_loses_both_stage_labels_and_the_line_names_them(merged, capsys):
+    """The Citadel's profile has no stage label: an issue carrying in-dev and in-main that the merge closes loses both, and says so."""
+    io = MergedIo()
+    io.labels[1] = [{"name": "in-dev"}, {"name": "in-main"}]
+    assert ci.cmd_merged(io, 9) == 0
+    assert edits(io)["1"] == ("--remove-label", "in-dev", "--remove-label", "in-main")
+    assert edits(io)["2"] == ("--remove-label", "in-dev", "--add-label", "in-main")
+    out = capsys.readouterr().out
+    assert "#1: in-dev, in-main removed (closed by the merge, nothing to deploy)" in out and "#3: in-dev removed (closed" in out
+    assert "#2: in-dev -> in-main" in out
+
+
+def test_after_an_outside_relabel_a_leftover_in_dev_comes_off_a_closed_issue_too(merged, capsys):
+    class Io(MergedIo):
+        def __init__(self):
+            super().__init__()
+            self.labels = {1: [{"name": "in-dev"}], 2: [{"name": "in-main"}], 3: [{"name": "in-main"}, {"name": "in-dev"}]}
+    io = Io()
+    ci.drop_in_main_from_closed(io, 9, {"body": BODY})
+    assert edits(io) == {"1": ("--remove-label", "in-dev"), "3": ("--remove-label", "in-dev", "--remove-label", "in-main")}
+    out = capsys.readouterr().out
+    assert "#1: in-dev removed" in out and "#3: in-dev, in-main removed" in out
+
+
 def test_the_dry_run_of_the_merge_prints_the_closes_the_label_changes_and_writes_nothing(merged, capsys):
     merged.deploy_command = ["deploy.sh"]
     io = MergedIo(dry=True)
@@ -154,7 +218,8 @@ def test_a_closed_issue_marked_not_planned_or_duplicate_stays_under_not_planned_
     kanban = {c["id"]: c for c in fp.build_kanban(board)["columns"]}
     assert sorted(c["number"] for c in kanban["citadel"]["cards"] if c["section"] == "notplanned") == [1, 2, 3]
     assert [c["number"] for c in kanban["pad"]["cards"]] == [4]
-    assert fp.hygiene([], dropped, set(), cfg.labels) == [{"kind": "closed_labelled", "issues": [1, 2, 3]}]
+    flagged = [c["number"] for col in board for c in col["cards"] if c["problems"]]
+    assert flagged == [1, 2, 3]                                                          # the doctor's list, as the hygiene strip was
 
 
 def test_closed_in_main_issues_are_fetched_without_a_date_limit(cfg, monkeypatch):
@@ -189,8 +254,9 @@ def test_without_a_deploy_command_the_closed_in_main_issues_are_not_fetched(cfg,
 
 
 def test_a_closed_issue_labelled_in_main_is_not_untidy_with_a_deploy_but_is_without_one(cfg):
-    lab = cfg.labels
-    closed = [card(7, ["in-main"]), card(8, ["in-dev"])]
-    assert fp.hygiene([], closed, set(), lab) == [{"kind": "closed_labelled", "issues": [7, 8]}]
+    def flagged():
+        board = fp.build_board([card(7, ["in-main"]), card(8, ["in-dev"])], [], set(), [], [])
+        return [c["number"] for col in board for c in col["cards"] if c["problems"]]
+    assert flagged() == [7, 8]
     cfg.deploy_command = ["deploy.sh"]
-    assert fp.hygiene([], closed, set(), lab) == [{"kind": "closed_labelled", "issues": [8]}]
+    assert flagged() == [8]
