@@ -45,7 +45,7 @@ def problems(issue, signals, found, c=None):
         covered.add("labels")
     status = signals.get("status")
     name = (issue.get("status") or {}).get("name") or STATUS_NAME.get(status, "")
-    if signals.get("state") == "open" and status in ("done", "closed") and place not in ("pad", "archive"):
+    if signals.get("state") == "open" and status in ("done", "closed") and place != "pad":
         out.append(f"status {name} on an open issue")
         covered.add("status")
     if (signals.get("state") == "open" and status in ("started", "review") and place in ("todo", "backlog") and signals.get("worktree") == "none"

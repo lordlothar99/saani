@@ -9,7 +9,7 @@ from saani import board_server, config, profile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 BASE = {"state": "open", "worktree": "none", "checks": "no", "need": "no", "status": "todo", "git": "none", "labels": "none", "pr": "not",
-        "deploy": "to_deploy", "milestone": "yes"}
+        "milestone": "yes"}
 # one issue per place whose every signal agrees with the place's profile
 CLEAN = {
     "backlog": {**BASE, "status": "backlog", "milestone": "no"},
@@ -21,7 +21,6 @@ CLEAN = {
     "depot": {**BASE, "status": "review", "git": "integration", "labels": "in_dev"},
     "tower": {**BASE, "status": "review", "git": "integration", "labels": "in_dev", "pr": "carried"},
     "pad": {**BASE, "status": "review", "git": "production", "labels": "in_main"},
-    "archive": {**BASE, "status": "review", "git": "production", "labels": "in_main", "deploy": "to_close"},
     "outpost": {**BASE, "checks": "released", "status": "review", "labels": "in_main"},
     "citadel": {**BASE, "state": "completed", "status": "done", "git": "production"},
 }
@@ -50,6 +49,25 @@ def test_the_table_has_one_row_per_place_and_one_cell_per_signal():
 def test_the_kanban_columns_and_the_map_zones_are_the_profile_s_places():
     assert [(k, t, s) for k, t, s, _ in board_server.KANBAN_COLUMNS] == list(profile.PLACES)
     assert sorted(set(profile.PRECEDENCE)) == sorted(profile.IDS)
+
+
+def test_the_archive_is_the_release_record_and_holds_no_issue(cfg):
+    """#147: The Archive is no place of the resolver (no row, no precedence, no column, no arrival, no order of trust); the map's rules
+    still describe it, as the release record, between Launch Pad and The Far Outpost."""
+    assert profile.RECORD == ("archive", "The Archive", "Released")
+    assert "archive" not in profile.IDS and "archive" not in profile.PROFILE and "archive" not in profile.PRECEDENCE
+    assert "archive" not in profile.COLUMN and "archive" not in profile.ARRIVAL_PLACES and "deploy" not in profile.SIGNAL_IDS
+    with pytest.raises(ValueError):
+        profile.arrival("archive")
+    with pytest.raises(SystemExit, match="unknown place `archive`"):
+        profile.check_places({"archive": ["labels"]}, "[pipeline] place")
+    places = profile.describe(cfg)["places"]
+    ids = [p["id"] for p in places]
+    assert ids.index("archive") == ids.index("pad") + 1 and ids.index("outpost") == ids.index("archive") + 1
+    archive = places[ids.index("archive")]
+    assert archive["stage"] == "Released" and archive["record"] and archive["rows"] == [] and archive["trust"] == []
+    assert "release record" in archive["note"] and "Launch Pad" in archive["note"]
+    assert any("release record" in w for w in profile.describe(cfg)["wins"])
 
 
 def test_the_table_is_in_the_docs():
@@ -170,7 +188,7 @@ def test_an_order_of_trust_chosen_for_one_place(tmp_path):
     ({"trust": ["log"]}, "unknown signal `log` (allowed: status, git, labels) (the owner's latest manual change"),
     ({"trust": ["git", "git"]}, "names a signal twice"),
     ({"trust": "labels"}, "must be a list of signals"),
-    ({"place": {"harbour": ["labels"]}}, "unknown place `harbour` (allowed: backlog, todo, you, works, proving, yard, depot, tower, pad, archive, outpost, citadel)"),
+    ({"place": {"harbour": ["labels"]}}, "unknown place `harbour` (allowed: backlog, todo, you, works, proving, yard, depot, tower, pad, outpost, citadel)"),
     ({"place": {"depot": ["labels", "branch"]}}, "[pipeline] place depot: unknown signal `branch`"),
     ({"order": ["labels"]}, "unknown setting [pipeline] order"),
 ])
@@ -194,13 +212,12 @@ def test_a_repo_without_statuses_reads_no_status_and_the_milestone_splits_the_qu
 
 def test_a_project_without_a_deploy_command(cfg):
     """No deploy ever removes in-main: a closed issue is in the Citadel, and a leftover in-main contradicts it; an open in-main issue is on
-    the Launch Pad, or in the Archive when nothing of it is to deploy."""
+    the Launch Pad (#147: also with nothing of it to deploy, the hygiene strip flags it)."""
     assert not cfg.deploy_command
     closed = profile.read({"number": 1, "labels": ["in-main"], "state": "CLOSED"})
     assert outcome(resolve(closed)) == ("citadel", "probable", ("labels",))
     assert profile.cell("pad", "state") == ("open",)
     assert resolve(profile.read({"number": 2, "labels": ["in-main"], "state": "OPEN"})).place == "pad"
-    assert resolve(profile.read({"number": 3, "labels": ["in-main"], "state": "OPEN"}, closing=True)).place == "archive"
     cfg.deploy_command = ["deploy.sh"]
     assert resolve(closed)[:2] == ("pad", "sure") and profile.cell("pad", "state") == ("open", "completed")
 
@@ -219,11 +236,14 @@ def test_a_closed_issue_without_in_main_is_in_the_citadel_whatever_its_status(cf
 
 
 @pytest.mark.parametrize("trust", [("status", "git", "labels"), ("labels", "status", "git")])
-def test_an_open_in_main_issue_marked_done_with_nothing_to_deploy_is_to_close(cfg, trust):
+def test_an_open_in_main_issue_once_to_close_is_at_its_stage_s_place(cfg, trust):
+    """#147: "To close" is gone. An open issue on production marked Done is at Launch Pad, sure, whatever the order of trust; closed, The
+    Citadel."""
     cfg.trust = trust
     issue = {"number": 4, "labels": ["in-main"], "state": "OPEN", "status": {"name": "Done", "category": "completed"}}
-    assert outcome(resolve(profile.read(issue, closing=True, statuses_on=True))) == ("archive", "sure", ())
-    assert resolve(profile.read(issue, statuses_on=True)).place == "pad"
+    assert outcome(resolve(profile.read(issue, statuses_on=True))) == ("pad", "sure", ())
+    closed = {**issue, "state": "CLOSED", "labels": []}
+    assert resolve(profile.read(closed, statuses_on=True)).place == "citadel"
 
 
 def test_an_idea_with_no_worktree_is_off_the_map():
@@ -236,7 +256,7 @@ def test_the_signals_are_read_from_the_issue_and_what_the_board_knows():
     issue = {"number": 7, "labels": ["in-dev", "help wanted"], "state": "OPEN", "milestone": "v1", "status": {"name": "In review", "category": "started"}}
     got = profile.read(issue, worktree={"ahead": 0, "dirty": 0}, git="integration", carried=True)
     assert got == {"state": "open", "worktree": "empty", "checks": "no", "need": "yes", "status": "review", "git": "integration",
-                   "labels": "in_dev", "pr": "carried", "deploy": "to_deploy", "milestone": "yes", "idea": False}
+                   "labels": "in_dev", "pr": "carried", "milestone": "yes", "idea": False}
     assert profile.read({**issue, "status": None}, statuses_on=True)["status"] == "none"
     assert profile.read({**issue, "state": "CLOSED", "state_reason": "DUPLICATE"})["state"] == "not_planned"
     assert profile.worktree_value({"ahead": 2, "dirty": 0, "green": True}, testing=True) == "testing"
@@ -266,7 +286,7 @@ def test_the_labels_set_on_arrival_come_from_the_profile():
 
 def test_auto_pick_reads_on_dev_or_main_from_the_place_or_a_contradicting_signal():
     assert profile.landed(resolve(CLEAN["depot"]), CLEAN["depot"]) == "dev"
-    assert profile.landed(resolve(CLEAN["archive"]), CLEAN["archive"]) == "main"
+    assert profile.landed(resolve(CLEAN["pad"]), CLEAN["pad"]) == "main"
     stale = {**CLEAN["todo"], "labels": "in_main"}
     assert resolve(stale).place == "todo" and profile.landed(resolve(stale), stale) == "main"
     assert profile.landed(resolve(CLEAN["todo"]), CLEAN["todo"]) is None and profile.landed(None, {}) is None

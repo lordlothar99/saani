@@ -13,7 +13,7 @@ How the place is found:
 2. the facts narrow the places, in this order: the worktree and branch (tests running, landing tests green, work, an empty worktree, a
    session), the live checks of a released milestone, the issue's state, the labels that wait for the owner;
 3. then the signals in the order of trust (`[pipeline]` in saani.toml; default: the GitHub status, then git, then the labels), then the
-   release pull request, the deploy and the milestone. Each step keeps the places that accept the signal's value; a signal no place left
+   release pull request and the milestone. Each step keeps the places that accept the signal's value; a signal no place left
    accepts is set aside: it contradicts the place found;
 4. of the places left, the first in PRECEDENCE.
 With an order of trust set per place, each place is tried with its own order; of the places that win under their own order, the first in
@@ -38,14 +38,19 @@ PLACES = (
     ("depot", "Caravan Depot", "Integrated"),
     ("tower", "The Refinery", "Release PR"),
     ("pad", "Launch Pad", "To deploy"),
-    ("archive", "The Archive", "To close"),
     ("outpost", "The Far Outpost", "Live checks"),
     ("citadel", "The Citadel", "Done"),
 )
 IDS = tuple(p[0] for p in PLACES)
+# The Archive holds no issue: it is the release record, the project's GitHub releases with the issues of each (#147). The map and the
+# kanban draw it from `releases` (saani/board_server.py), not from the resolver.
+RECORD = ("archive", "The Archive", "Released")
+RECORD_NOTE = ("The release record: the project's GitHub releases, newest first, each with the issues of its milestone by Type, and those "
+               "closed as not planned or as a duplicate apart. It holds no issue of its own: an issue on {prod} goes where its stage places "
+               "it (closed: The Citadel; open: Launch Pad, the strip flags one left open with nothing to deploy).")
 NAME = {p[0]: p[1] for p in PLACES}
 # when several places are left after every signal, the first of these
-PRECEDENCE = ("proving", "yard", "outpost", "citadel", "archive", "pad", "tower", "depot", "you", "works", "todo", "backlog")
+PRECEDENCE = ("proving", "yard", "outpost", "citadel", "pad", "tower", "depot", "you", "works", "todo", "backlog")
 
 # id, title, read from, {value: words}. Words name labels and branches as {in_dev}, {int}...: `describe()` puts the project's own names in.
 SIGNALS = (
@@ -64,15 +69,12 @@ SIGNALS = (
     ("status", "GitHub status", "the issue's GitHub status and its category (not read on a repo without statuses)",
      {"none": "no status", "backlog": "Backlog", "todo": "Todo", "started": "In progress", "review": "In review", "done": "Done",
       "closed": "Not planned or Duplicate"}),
-    ("git", "Git", "the commits `refs #n` on {int} that {prod} does not have yet",
-     {"none": "no commit `refs #n` waiting on {int}", "integration": "commits `refs #n` on {int}, not yet on {prod}", "production": "its commits are on {prod}"}),
+    ("git", "Git", "where the commits `refs #n` (or `Closes #n`) are: on {int}, on {prod}, or neither",
+     {"none": "no commit `refs #n` on {int} or {prod}", "integration": "commits `refs #n` on {int}, not yet on {prod}", "production": "its commits are on {prod}"}),
     ("labels", "Labels", "the labels {in_dev} and {in_main}",
      {"none": "neither {in_dev} nor {in_main}", "in_dev": "{in_dev}", "in_main": "{in_main}"}),
     ("pr", "Release pull request", "the open {int} -> {prod} pull request (its commits and description)",
      {"carried": "carried by the open release pull request (`refs #n` or `Closes #n`)", "not": "not carried by an open release pull request"}),
-    ("deploy", "Deploy", "`[deploy] paths` and `[deploy] command`",
-     {"to_deploy": "something to deploy (a commit changes a file under `[deploy] paths`, or the project sets no paths)",
-      "to_close": "nothing to deploy: none of its commits changes a file under `[deploy] paths`"}),
     ("milestone", "Milestone", "the issue's milestone", {"yes": "a milestone", "no": "no milestone"}),
     ("log", "Saani's log", "the structured log of the stage changes (#128): not read yet", {}),
 )
@@ -82,7 +84,7 @@ WORDS = {s[0]: s[3] for s in SIGNALS}
 FACTS_FIRST = ("worktree", "checks", "state", "need")
 TRUSTED = ("status", "git", "labels")       # the signals an order of trust ranks ([pipeline] in saani.toml)
 DEFAULT_TRUST = ("status", "git", "labels")
-FACTS_LAST = ("pr", "deploy", "milestone")
+FACTS_LAST = ("pr", "milestone")
 
 QUIET = ("none", "session", "empty")        # nothing being built in a worktree
 STARTED = ("started", "review", "none")     # the category started (one started status on some repos), or no status yet
@@ -102,9 +104,7 @@ PROFILE = {
     "tower": {"state": ("open",), "worktree": QUIET, "checks": ("no",), "status": STARTED, "git": ("integration",), "labels": ("in_dev",),
               "pr": ("carried",)},
     "pad": {"state": {"default": ("open",), "deploy": ("open", "completed")}, "worktree": QUIET, "checks": ("no",), "status": STARTED + ("done",),
-            "git": ("production",), "labels": ("in_main",), "deploy": ("to_deploy",)},
-    "archive": {"state": ("open",), "worktree": QUIET, "checks": ("no",), "status": STARTED + ("done",), "git": ("production",), "labels": ("in_main",),
-                "deploy": ("to_close",)},
+            "git": ("production",), "labels": ("in_main",)},
     "outpost": {"state": ("open",), "worktree": QUIET, "checks": ("released",)},
     # the Citadel leaves the status to ANY: the closed state already says it is done, and a status left In review on a closed issue must
     # not send it to the Launch Pad, which `saani deploy` would never empty
@@ -121,7 +121,6 @@ NEXT = {
     "depot": "The release pull request {int} -> {prod} names it: The Refinery.",
     "tower": "`saani merge` merges it into {prod}: the issues it `Closes` are closed, the others get {in_main}.",
     "pad": "`saani deploy` removes {in_main}: a closed issue moves to The Citadel.",
-    "archive": "You close it, citing the merge commit: it moves to The Citadel.",
     "outpost": "You walk through the checklist on the live system and close the issue: it moves to The Citadel.",
     "citadel": "",
 }
@@ -133,10 +132,10 @@ NOTE = {
 }
 # the stage labels in the order an issue gets them; `arrival` reads the profile of the place an issue reaches
 STAGE_LABELS = ("in_dev", "in_main")
-ARRIVAL_PLACES = ("depot", "tower", "pad", "archive", "citadel")
+ARRIVAL_PLACES = ("depot", "tower", "pad", "citadel")
 # a board column of saani/board_server.py for each place (a Workshops card with only a session on it stays in `ready`)
 COLUMN = {"backlog": "ready", "todo": "ready", "you": "you", "works": "building", "proving": "testing", "yard": "tested", "depot": "dev",
-          "tower": "dev", "pad": "main", "archive": "close", "outpost": "checks", "citadel": "live"}
+          "tower": "dev", "pad": "main", "outpost": "checks", "citadel": "live"}
 
 Result = collections.namedtuple("Result", "place confidence agree contradict")
 
@@ -247,11 +246,12 @@ def worktree_value(worktree, testing=False, session=False):
     return "session" if session else "none"
 
 
-def read(issue, *, worktree=None, testing=False, session=False, checks=False, closing=False, carried=False, git=None, statuses_on=None,
-         statuses=None, c=None):
+def read(issue, *, worktree=None, testing=False, session=False, checks=False, carried=False, git=None, statuses_on=None, statuses=None,
+         c=None):
     """The signals of an issue ({signal: value}) from what the caller has read: its worktree ({ahead, dirty, green} or None), tests
-    running, a session on it, the live checks of a released milestone, nothing to deploy, carried by the release pull request, `git`
-    ("integration" when commits `refs #n` wait on the integration branch, None when not read). `statuses_on`: the repo has statuses (None:
+    running, a session on it, the live checks of a released milestone, carried by the release pull request, `git`
+    ("integration" when commits `refs #n` wait on the integration branch, "production" when they are on production, "none" when there
+    is no commit, None when not read). `statuses_on`: the repo has statuses (None:
     the issue's own status says); `statuses`: the repo's list, to tell In review from In progress by category."""
     c = c or cfg()
     lab = {**config.Config().labels, **(c.labels or {})}
@@ -268,7 +268,6 @@ def read(issue, *, worktree=None, testing=False, session=False, checks=False, cl
         "git": git,
         "labels": "in_main" if lab["in_main"] in have else "in_dev" if lab["in_dev"] in have else "none",
         "pr": "carried" if carried else "not",
-        "deploy": "to_close" if closing else "to_deploy",
         "milestone": "yes" if issue.get("milestone") else "no",
         "idea": lab["idea"] in have,
     }
@@ -288,7 +287,7 @@ def landed(result, signals):
     production (`saani auto pick` takes no such issue); else None."""
     if result is None:
         return None
-    if result.place in ("pad", "archive"):
+    if result.place == "pad":
         return "main"
     if result.place in ("depot", "tower"):
         return "dev"
@@ -357,15 +356,17 @@ def wins(c=None, n=None):
         f"Then the signals in the order of trust: {trust_words(tuple(c.trust))}" + (f" ({per_place})" if per_place else "") +
         " (`[pipeline]` in saani.toml). A signal that fits none of the places left is set aside: it contradicts the place, which is then "
         "probable, not sure.",
-        "Then the release pull request (The Refinery or Caravan Depot), the deploy (Launch Pad or The Archive) and, without GitHub statuses, "
-        "the milestone (The Granary or the Wayfarers' Tents).",
+        "Then the release pull request (The Refinery or Caravan Depot) and, without GitHub statuses, the milestone (The Granary or the "
+        "Wayfarers' Tents).",
+        f"{RECORD[1]} holds no issue: it is the release record. An issue on {n['prod']} is at Launch Pad while open, at The Citadel once closed.",
         "Of the places left, the first of: " + ", ".join(NAME[p] for p in PRECEDENCE) + ".",
     ]
 
 
 def describe(c=None, statuses_on=True):
     """The profile as the map shows it (`profile` in /api/state and in the sample): per place its rows [signal title, words] for every
-    signal it does not leave to ANY, its note, what moves it on and its order of trust; the signals; and "Which place wins"."""
+    signal it does not leave to ANY, its note, what moves it on and its order of trust (The Archive, the release record, has no rows: `record`);
+    the signals; and "Which place wins"."""
     c = c or cfg()
     n = names(c)
     shown = [s for s in SIGNAL_IDS if statuses_on or s != "status"]
@@ -374,6 +375,9 @@ def describe(c=None, statuses_on=True):
         rows = [[TITLE[s], cell_words(place, s, n, c, statuses_on)] for s in shown if cell(place, s, c, statuses_on) is not ANY]
         places.append({"id": place, "name": name, "stage": stage, "rows": rows, "note": NOTE.get(place, "").format(**n),
                        "next": NEXT[place].format(**n), "trust": [TITLE[s] for s in trust_of(place, c)]})
+    rid, rname, rstage = RECORD                 # the release record holds no issue: no rows, no order of trust
+    places.insert(IDS.index("outpost"), {"id": rid, "name": rname, "stage": rstage, "rows": [], "note": RECORD_NOTE.format(**n), "next": "",
+                                         "trust": [], "record": True})
     return {"signals": [{"id": s, "title": t, "from": f.format(**n)} for s, t, f, _ in SIGNALS], "statuses": bool(statuses_on),
             "places": places, "wins": wins(c, n)}
 

@@ -201,32 +201,44 @@ account: the free minutes are one pool).
 - Every decision goes to `build/saani-ci.json`.
 
 ## Where an issue is: the profile of each place
-Each place of the map that holds issues expects a value of each signal Saani reads: its profile. One table, in `saani/profile.py`,
+Each place of the map that holds issues expects a value of each signal Saani reads: its profile (The Archive holds none: it is the release
+record, see below). One table, in `saani/profile.py`,
 printed by `saani ui --profile` (`--profile json`: the words the map shows, with the project's own label and branch names); "any" where
 a signal does not matter, and a conditional cell gives both cases:
 
-| Place | Issue | Worktree and branch | Live checks | Waits for you | GitHub status | Git | Labels | Release pull request | Deploy | Milestone | Saani's log |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Wayfarers' Tents (Backlog) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | no status, Backlog, Done or Not planned or Duplicate | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any | any (a repo without statuses: no milestone) | any |
-| The Granary (Todo) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | Todo, In progress or In review | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any | any (a repo without statuses: a milestone) | any |
-| Council Rock (Waiting for you) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | `help wanted` (your answer) or `owner-action` (your action) | any | no commit `refs #n` waiting on the integration branch | neither `in-dev` nor `in-main` | any | any | any | any |
-| The Workshops (In progress) | open | a worktree with commits not landed or edits not committed, an empty worktree (just started) or a Claude session on it (no worktree) | any | any | In progress, In review or no status | any | neither `in-dev` nor `in-main` | any | any | any | any |
-| Proving Ground (Testing) | any | tests running in its worktree (`saani test`), or the final check of `saani land` | any | any | any | any | any | any | any | any | any |
-| The Loading Yard (Ready to land) | any | a clean worktree whose landing tests are green for this very commit | any | any | any | any | any | any | any | any | any |
-| Caravan Depot (Integrated) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review or no status | commits `refs #n` on the integration branch, not yet on production | `in-dev` | not carried by an open release pull request | any | any | any |
-| The Refinery (Release PR) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review or no status | commits `refs #n` on the integration branch, not yet on production | `in-dev` | carried by the open release pull request (`refs #n` or `Closes #n`) | any | any | any |
-| Launch Pad (To deploy) | open (with a `[deploy] command`: open or closed as completed) | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review, no status or Done | its commits are on production | `in-main` | any | something to deploy (a commit changes a file under `[deploy] paths`, or the project sets no paths) | any | any |
-| The Archive (To close) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review, no status or Done | its commits are on production | `in-main` | any | nothing to deploy: none of its commits changes a file under `[deploy] paths` | any | any |
-| The Far Outpost (Live checks) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | an open issue titled "Live checks ..." whose milestone's release is merged: every other issue of the milestone is closed or labelled `in-main`, and, with a `[deploy] command`, none is still To deploy | any | any | any | any | any | any | any | any |
-| The Citadel (Done) | closed as completed or closed as not planned or as a duplicate | none, a Claude session on it (no worktree) or an empty worktree (just started) | any | any | any | any | neither `in-dev` nor `in-main` | any | any | any | any |
+| Place | Issue | Worktree and branch | Live checks | Waits for you | GitHub status | Git | Labels | Release pull request | Milestone | Saani's log |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Wayfarers' Tents (Backlog) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | no status, Backlog, Done or Not planned or Duplicate | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any (a repo without statuses: no milestone) | any |
+| The Granary (Todo) | open | none | not the live checks of a released milestone | neither `help wanted` nor `owner-action` | Todo, In progress or In review | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any (a repo without statuses: a milestone) | any |
+| Council Rock (Waiting for you) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | `help wanted` (your answer) or `owner-action` (your action) | any | no commit `refs #n` on the integration branch or production | neither `in-dev` nor `in-main` | any | any | any |
+| The Workshops (In progress) | open | a worktree with commits not landed or edits not committed, an empty worktree (just started) or a Claude session on it (no worktree) | any | any | In progress, In review or no status | any | neither `in-dev` nor `in-main` | any | any | any |
+| Proving Ground (Testing) | any | tests running in its worktree (`saani test`), or the final check of `saani land` | any | any | any | any | any | any | any | any |
+| The Loading Yard (Ready to land) | any | a clean worktree whose landing tests are green for this very commit | any | any | any | any | any | any | any | any |
+| Caravan Depot (Integrated) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review or no status | commits `refs #n` on the integration branch, not yet on production | `in-dev` | not carried by an open release pull request | any | any |
+| The Refinery (Release PR) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review or no status | commits `refs #n` on the integration branch, not yet on production | `in-dev` | carried by the open release pull request (`refs #n` or `Closes #n`) | any | any |
+| Launch Pad (To deploy) | open (with a `[deploy] command`: open or closed as completed) | none, a Claude session on it (no worktree) or an empty worktree (just started) | not the live checks of a released milestone | any | In progress, In review, no status or Done | its commits are on production | `in-main` | any | any | any |
+| The Far Outpost (Live checks) | open | none, a Claude session on it (no worktree) or an empty worktree (just started) | an open issue titled "Live checks ..." whose milestone's release is merged: every other issue of the milestone is closed or labelled `in-main`, and, with a `[deploy] command`, none is still To deploy | any | any | any | any | any | any | any |
+| The Citadel (Done) | closed as completed or closed as not planned or as a duplicate | none, a Claude session on it (no worktree) or an empty worktree (just started) | any | any | any | any | neither `in-dev` nor `in-main` | any | any | any |
 
 Where each signal is read from: the issue's state and close reason; the worktrees, worker branches, test queue and Claude Code sessions
 of this PC; the issue's title and milestone (and the other issues of that milestone, for the live checks); the labels; GitHub's issue
-status and its category (not read on a repo without statuses, or with `[status] enabled = "off"`); git: the commits `refs #n` on the
-integration branch that production does not have yet (the same `git log` as `saani doctor`, after a quiet `git fetch` of both branches
-with the strips, at most every 2 minutes, so a merge done elsewhere is seen; offline, the local refs are read: the board reads only "on
-the integration branch, not yet on production", never "none" or "on production"); the open integration -> production pull request; `[deploy] paths`
-and `[deploy] command`; the milestone. Saani's log is not read yet: it comes with the structured log (#128).
+status and its category (not read on a repo without statuses, or with `[status] enabled = "off"`); git: where the commits `refs #n` (or
+`Closes #n`) of each issue are: "integration" when a commit waits on the integration branch (the `git log` production..integration, the
+same as `saani doctor`), else "production" when the production branch's whole history names it, else "none" (a quiet `git fetch` of both
+branches comes with the strips, at most every 2 minutes, so a merge done elsewhere is seen; offline, the local refs are read). Both `git
+log` are cached by the two branch heads: while neither moves, the board runs none again, only one `git rev-parse`. The signal is never
+"none" on a guess: when `git rev-parse` cannot name both branches, or a `git log` times out, the git signal is not read (an empty range
+is not a failure: the branches may be level). An issue labelled `in-main` that no commit names is not read either, not "none": a
+release merged by hand with a squash commit would not name its issues (`saani merge` makes a merge commit, which keeps them)); the open integration -> production pull request; `[deploy] command`;
+the milestone. Saani's log is not read yet: it comes with the structured log (#128).
+
+**The Archive (Released) is the release record** (#147), not a place of the resolver: it lists the project's GitHub releases, newest first
+(the last 20 published, drafts left out), each with its version, date and the issues of its milestone (the milestone titled as the tag, with or
+without the leading `v`) closed as completed, grouped by Type (Feature, Bug, Task, then the others, then no Type), each a link; under their
+own headings, the issues of that milestone closed as not planned or as a duplicate, and those still open (partly done). Its count on the
+map is the number of releases. "To close" is gone: since the release pull request's merge closes the issues it names (`Closes #n`, #106),
+an issue on production is at The Citadel once closed, and at Launch Pad while open; one still open with nothing to deploy (none of its
+commits changes a file under `[deploy] paths`) is flagged by the hygiene strip ("On main, still open": close it, or say what is left).
 
 **One resolver** (`profile.resolve`) gives an issue's place, a confidence (`sure` when every signal read agrees with the place's profile,
 `probable` otherwise) and the signals that agree and the ones that contradict. Every reader goes through it: the board's columns
@@ -239,9 +251,9 @@ How it decides:
 1. an `idea` with no worktree is off the map;
 2. the facts narrow the places, in this order: the worktree and branch, the live checks of a released milestone, the issue's state, the
    labels that wait for the owner;
-3. then the signals in the **order of trust**, then the release pull request, the deploy and (without statuses) the milestone. Each keeps
+3. then the signals in the **order of trust**, then the release pull request and (without statuses) the milestone. Each keeps
    the places that accept its value; a signal that none of the places left accepts is set aside: it contradicts the place found;
-4. of the places left, the first of: Proving Ground, The Loading Yard, The Far Outpost, The Citadel, The Archive, Launch Pad, The
+4. of the places left, the first of: Proving Ground, The Loading Yard, The Far Outpost, The Citadel, Launch Pad, The
    Refinery, Caravan Depot, Council Rock, The Workshops, The Granary, Wayfarers' Tents.
 
 **The order of trust** is the owner's choice (`[pipeline]` in saani.toml, docs/CONFIG.md): the default, decided by the owner on
@@ -258,7 +270,7 @@ resolver's) and each contradiction in plain words. It reads the issues once, lik
 says "all clean" because it could not look). Exit code 0 when every profile is clean, 1 when one is not. Each contradiction is one of:
 - closed, yet labelled `in-dev` (or `in-main`, when nothing is left to deploy: no `[deploy] command`, or closed as not planned);
 - `in-dev` and `in-main` together;
-- a Done or Not planned or Duplicate status on an open issue (not on one at Launch Pad or The Archive, where Done is expected);
+- a Done or Not planned or Duplicate status on an open issue (not on one at Launch Pad, where Done is expected);
 - an In progress or In review status with no worktree, no branch and no commit (nobody on it, no label, not waiting for you); it looks at this PC only, so work going on in another machine's worktree shows up here;
 - commits `refs #n` on the integration branch and no `in-dev` label;
 - an `idea` that carries `in-dev` or `in-main` (listed with no place: it is off the map);
@@ -266,7 +278,8 @@ says "all clean" because it could not look). Exit code 0 when every profile is c
 
 The map and the kanban draw each such issue at its probable place with a warning badge (a triangle on the map's block, an
 "incorrect profile" badge on the kanban's card); the map's popup and the kanban's card list the contradictions. The map's strip names the
-issues and `saani doctor`; it replaces the hygiene strip's `closed_labelled` and `landed_unlabelled` (the strip keeps `no_milestone`).
+issues and `saani doctor`; it replaces the hygiene strip's `closed_labelled` and `landed_unlabelled` (the strip keeps `no_milestone`, and
+has `open_on_main` since #147: open, `in-main`, nothing to deploy).
 `saani status --doctor` ends with "N issues have an incorrect profile: saani doctor" (or says all is clean, or that GitHub could not be
 read); plain `saani status` reads no GitHub, as before. The state's `problems[]` and each card's `problems` are in docs/map-data-contract.md.
 
@@ -306,9 +319,10 @@ every 5 s, read-only.
   Backlog or none), **The Granary** (Todo), **Council Rock** (Waiting for you: `help wanted` or `owner-action`), **The Workshops** (In
   progress: a worktree, or a session works on it), **Proving Ground** (Testing), **The Loading Yard** (Ready to land), **Caravan Depot**
   (Integrated: on dev), **The Refinery** (Release PR: the open pull request keeps its card with the CI in three colours, and the issues it
-  carries), **Launch Pad** (To deploy: `in-main`), **The Archive** (To close: `in-main`, nothing to deploy), **The Far Outpost** (Live checks: see below) and **The Citadel** (Done: closed in
-  the last 7 days, folded by default; Not planned and Duplicate in a closed section of it). The Hollow (camp) never holds
-  issues, so it has no column. An open issue is in The Far Outpost when its title starts with "Live checks" (any case) and it has a
+  carries), **Launch Pad** (To deploy: `in-main`), **The Far Outpost** (Live checks: see below) and **The Citadel** (Done: closed in
+  the last 7 days, folded by default; Not planned and Duplicate in a closed section of it, and a **Released** section: the release record,
+  each release by version with its issues by Type, as The Archive on the map). The Hollow (camp) and The Archive (the release record)
+  hold no issues, so they have no column. An open issue is in The Far Outpost when its title starts with "Live checks" (any case) and it has a
   milestone, and that milestone's release is merged: every other issue of the milestone is closed or carries `in-main`, and, when the
   project has a `[deploy] command`, none of them is still To deploy (a closed issue labelled `in-main`). The board's column for it is
   `checks`. It stays there until you close it, then it goes to The Citadel; before the release it stays in its normal place; an `idea`
@@ -325,13 +339,14 @@ every 5 s, read-only.
   not take it (Auto no or partly, blocked by #n, needs the owner, no Type). Ideas stay off the page, as on the map. The columns do not depend
   on GitHub statuses: without them (or with `[status] enabled = "off"`) a milestone puts a Ready card in The Granary, none in the Wayfarers'
   Tents. `/api/state` carries both: `board` (the board's columns, unchanged) and `kanban` (`columns`, each with `stage`, `sections`, `prompt`
-  and, for The Refinery, `pr`; `pinned`); `closed_milestones` (the titles of the project's closed milestones, from the same fetch as the
+  and, for The Refinery, `pr`; `pinned`); `releases` (the release record: `gh release list`, and the issues of each release's milestone,
+  every page of one REST listing per release, cached with the release list for an hour at most, a failed read never cached; `[]` when there is none or GitHub cannot be read); `closed_milestones` (the titles of the project's closed milestones, from the same fetch as the
   milestone strip: the Citadel, on both pages, leaves out their done issues; `[]` when there are none or GitHub cannot be read); the open pull
   request with its CI in three colours; the Claude Code sessions of the project and what each works on (folder, branch, issue numbers only,
   never message text); the subagents (defined, planned, built in);
   the PC's load.
 - **`/`, the map (the default page; `/map` and the old `/board` open it too):** the same issues as a desert war-game board seen from above.
-  Each lifecycle step is a zone along a road from START (bottom left) to END (top right), with branches (to deploy or to close) and the ways
+  Each lifecycle step is a zone along a road from START (bottom left) to END (top right), with the branch to deploy and the ways
   back (tests failed, CI red, needs you, hotfix, not planned). The first two zones follow GitHub's issue statuses: **Wayfarers' Tents**,
   stage Backlog (filed, not released: status Backlog or none, and Done, Not planned or Duplicate on an open issue: `saani auto pick` takes
   none of them), and **The Granary**, stage Todo (released: status Todo, or In progress / In review with nobody on it; an auto run takes
@@ -341,6 +356,8 @@ every 5 s, read-only.
   Ready to land, holds the work that only waits for `saani land`: a clean worktree, ahead of the integration branch, whose current tree has
   a green landing-tests result in the test queue (the one `saani land` reuses). A new commit changes the tree and sends it back to the
   Workshops; without `[tests] landing` nothing is known, so it stays in the Workshops.
+  **The Archive**, stage Released, is the release record: its count is the number of releases, its popup lists them newest first, each
+  with its date, a link to the release and the issues of its milestone by Type (then not planned and duplicates, and those still open).
   Each issue is a block parked at its zone (its colour is its Type, the same
   everywhere; a ring when it needs the owner; a pennant for whether an auto run can take it), the blocks of one milestone side by side, the
   milestone written in the sand in front of them; a search box and the milestone and auto-fit filters narrow what is shown. Each worker is a

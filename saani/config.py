@@ -47,7 +47,7 @@ class Config:
     trust_by_place: dict = dataclasses.field(default_factory=dict)   # [pipeline] place: place -> its own order of trust
     folders: dict = dataclasses.field(default_factory=dict)     # work / deploy / auto: the folders named in the map's prompts
     session_match: str = ""                      # the map lists Claude Code sessions whose project folder name contains this
-    deploy_paths: tuple = ()                     # path prefixes a served project deploys; an issue on production touching none of them is "to close"
+    deploy_paths: tuple = ()                     # path prefixes a served project deploys; an open issue on production touching none of them is flagged (hygiene)
     deploy_command: list = dataclasses.field(default_factory=list)    # the deploy (`saani deploy`); {key} and {python} expanded
     deploy_dry_run: list = dataclasses.field(default_factory=list)    # the same with a dry-run flag; empty: skipped
     deploy_checks: list = dataclasses.field(default_factory=list)     # command lists run before the deploy; each must exit 0
