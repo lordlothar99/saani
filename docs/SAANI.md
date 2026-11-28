@@ -492,7 +492,10 @@ backticks, against the files the running worktrees changed and the other picked 
 does not; a bare `saani.toml` is the root file only), and there is no fallback on title words, so an issue that names no paths never waits
 on overlap. The slots are sized from the machine, not from the memory the running issues already use; a conflict at landing goes back to
 the coder of that issue. **Whose issues count as running** (#56): only the issues this run started (`saani start` inside a run writes a
-`started` line in the run's journal); the owner's own worktrees, made in their own session, take no slot: the run's slots are `[auto]
+`started` line in the run's journal); only the run's own session writes in its journal (#139): a command run from the run's folder or from
+a worktree the run started (the `--worktree` of `saani land` counts as the folder), never one run from the main checkout or from the
+owner's worktrees, so the owner's `saani start`, `saani comment` or `saani land` during a run leaves the journal and its timeline as they
+were. The owner's own worktrees, made in their own session, take no slot: the run's slots are `[auto]
 parallel` less the run's own running issues. The sizing reads the machine's free memory, which already shows the owner's work, so the
 machine is not overloaded. `pick` still lists the owner's worktrees (`owner_running`, "the owner's worktrees #12, #15 are in flight"),
 keeps their changed files out of other issues, and says "no slot: ..." or "nothing eligible" (`note`, also journaled as a `pick` line when

@@ -1368,6 +1368,33 @@ def test_the_run_s_issues_are_the_ones_started_in_its_journal(world):
     assert auto.run_started_issues() == {12, 15}
 
 
+def test_a_command_from_the_main_checkout_writes_nothing_in_the_run_s_journal(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    monkeypatch.chdir(world.root)                              # the owner's session
+    auto.journal(136, "started")                               # saani start 136
+    auto.journal(123, "progress")                              # saani comment 123 progress
+    auto.journal(None, "stop", note="x")
+    assert auto.read_journal("r1") == []
+    assert auto.run_started_issues() == set()                  # so #136 is the owner's: owner_running, no slot
+
+
+def test_a_command_from_the_run_s_folder_or_a_worktree_it_started_is_journaled(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    auto.journal(12, "started")                                # from the run's folder (the cwd of the world)
+    mine = world.wt / "12-add-thing"
+    mine.mkdir()
+    monkeypatch.chdir(mine)
+    auto.journal(12, "review")                                 # from the worktree of an issue the run started
+    other = world.wt / "13-owner-thing"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    auto.journal(13, "review")                                 # a worktree the run did not start: the owner's
+    monkeypatch.chdir(world.root)
+    auto.journal(12, "landed", cwd=mine)                       # saani land --worktree of the run's worktree
+    auto.journal(13, "landed", cwd=other)                      # saani land of the owner's worktree: not the run's
+    assert [(r["issue"], r["kind"]) for r in auto.read_journal("r1")] == [(12, "started"), (12, "review"), (12, "landed")]
+
+
 def test_a_pick_note_is_journaled_once_while_it_stays_the_same(world):
     record(world, started=auto.utc_now())
     auto.journal_pick("no slot: a")
