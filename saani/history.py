@@ -130,7 +130,7 @@ def attribute(timeline, lines, window=WINDOW):
     """The timeline's events with `by` set: "saani" (and the command) when a Saani line names the label within `window` seconds, "merge" for
     an issue closed by a commit (the release merge's `Closes #n`), else "owner". Each line explains one event only. Returns all events
     (timeline, Saani lines, git ones are added by the caller) sorted by time."""
-    free = [dict(e) for e in lines]
+    free = [{**e, "left": list(e["labels"])} for e in lines]       # a line explains each label it names, once
     out = []
     for e in timeline:
         e = dict(e)
@@ -139,9 +139,9 @@ def attribute(timeline, lines, window=WINDOW):
             when = moment(e["time"])
             for ln in free:
                 got = moment(ln["time"])
-                if want in ln["labels"] and when and got and abs((when - got).total_seconds()) <= window:
+                if want in ln["left"] and when and got and abs((when - got).total_seconds()) <= window:
                     e.update(by="saani", cmd=ln["cmd"], legacy=ln["legacy"])
-                    free.remove(ln)
+                    ln["left"].remove(want)
                     break
             else:
                 e["by"] = "owner"
@@ -153,12 +153,15 @@ def attribute(timeline, lines, window=WINDOW):
     return sorted(out, key=lambda e: e["time"] or "")
 
 
-def status_change(issue_status_name, lines):
+def status_change(issue_status_name, lines, closed=False, category=None):
     """The event of a status moved by hand: the status the issue has differs from the last one Saani logged (GitHub records no status
-    change). {time: None, after: the time of that Saani line, name: the status now, was: the logged one}; None when it agrees, or when Saani
-    logged no status (an older issue: nothing to compare with)."""
+    change). {time: None, after: the time of that Saani line, name: the status now, was: the logged one}; None when it agrees, when Saani
+    logged no status (an older issue: nothing to compare with), or when the issue is closed and the status is the one closing sets (Done,
+    Not planned, Duplicate: GitHub sets it, the owner did not move it)."""
     logged = [ln for ln in lines if ln.get("status")]
     if not logged or not issue_status_name:
+        return None
+    if closed and (category in issue_status.CLOSED or (issue_status_name or "").casefold() in ("done", "not planned", "duplicate")):
         return None
     last = logged[-1]
     if (last["status"] or "").casefold() == issue_status_name.casefold():
@@ -169,13 +172,14 @@ def status_change(issue_status_name, lines):
 
 # ---------------------------------------------------------------- the diagnosis
 
-def manual_anchors(events, lines, state, status_event):
+def manual_anchors(events, lines, state, status_event, c=None):
     """{signal: time} of the owner's changes that still stand: "labels" (an owner label change after the last Saani line that names a label),
     "state" (the issue is closed, and the owner closed it; or it is open, and the owner reopened it), "status" (moved by hand: untimed)."""
     out = {}
+    lab = labels_of(c)
     last_label_line = max([ln["time"] or "" for ln in lines if ln["labels"]] or [""])
     own = [e for e in events if e["by"] == "owner" and e["kind"] in ("label+", "label-") and (e["time"] or "") > last_label_line
-           and e["name"] in (set(labels_of().values()) - {labels_of()["idea"]})]
+           and e["name"] in (set(lab.values()) - {lab["idea"]})]
     if own:
         out["labels"] = own[-1]["time"]
     shut = [e for e in events if e["kind"] in ("closed", "reopened")]
@@ -265,12 +269,12 @@ def diagnose(issue, signals, history, problems, c=None):
     lines = comment_events(history.get("comments"), c)
     got = attribute(timeline_events(history.get("timeline")), lines)
     status = issue.get("status") or {}
-    moved = status_change(status.get("name"), lines)
+    moved = status_change(status.get("name"), lines, signals.get("state") != "open", status.get("category"))
     events = sorted(got + git_events(history.get("commits"), history.get("prs")), key=lambda e: e["time"] or "")
     if moved:                                              # untimed: it stands after the Saani line it differs from
         pos = next((i for i, e in enumerate(events) if (e["time"] or "") > (moved["after"] or "")), len(events))
         events.insert(pos, moved)
-    anchors = manual_anchors(events, lines, signals.get("state"), moved)
+    anchors = manual_anchors(events, lines, signals.get("state"), moved, c)
     steps = narrative(events, lines, issue.get("number"), c)
     bad = flaws(issue, signals, events, lines, problems, c)
     if not problems:
@@ -416,7 +420,7 @@ def read_history(number, io=None, c=None, shared=None):
     commits = []
     for branch, rng in (("production", f"origin/{c.production}"), ("integration", f"origin/{c.production}..origin/{c.integration}")):
         try:
-            raw = io.read("git", "log", rng, "-E", f"--grep=refs #{number}\\b", "--format=%cI|%s")
+            raw = io.read("git", "log", rng, "-E", "-i", f"--grep=refs #{number}\\b", "--format=%cI|%s")
         except SystemExit:
             continue
         for ln in raw.splitlines():
@@ -433,7 +437,7 @@ def read_prs(io=None, c=None):
     c = c or cfg()
     io = io or comments.Direct()
     try:
-        return {"prs": io.json("gh", "pr", "list", "--repo", c.repo, "--base", c.production, "--state", "merged", "--limit", "50", "--json",
+        return {"prs": io.json("gh", "pr", "list", "--repo", c.repo, "--base", c.production, "--state", "merged", "--limit", "300", "--json",
                                "number,mergedAt,title,body") or []}
     except SystemExit:
         return {"prs": []}
@@ -454,14 +458,19 @@ def apply(number, issue, diag, got, statuses, io, c=None):
         print(f"warning: could not fix #{number}: {e} (nothing was changed)")
         return False
     if got.step:
-        code = issue_status.set_status(number, got.step, io)
-        if code != 0:
+        try:
+            code = issue_status.set_status(number, got.step, io)
+            why = "the status was refused" if code != 0 else None
+        except (SystemExit, Exception) as e:          # set_status stops with a SystemExit when gh fails
+            why = f"the status could not be set: {e}"
+        if why:
+            back = "the labels were put back"
             if changed:
                 try:
                     io.write(*undo)
-                except SystemExit as e:
-                    print(f"warning: #{number}: the labels could not be put back: {e}")
-            print(f"warning: could not fix #{number}: the status was refused (the labels were put back)")
+                except (SystemExit, Exception) as e:
+                    back = f"the labels could not be put back ({e}); to undo by hand: `{' '.join(undo)}`"
+            print(f"warning: could not fix #{number}: {why} ({back})")
             return False
     fields, text, stage = fix_comment(number, issue, diag, got, statuses, c)
     if not comments.try_post(number, "fix", fields, text, io=io, labels=False, stage=stage, cmd="fix"):
@@ -497,19 +506,21 @@ def handle(number, card, history, statuses, io, fix, dry, c=None):
         return "left", f"{diag.text}\n  left as it is: {got[1]}"
     if got[0] == "ask":
         fields, text = ask_comment(diag, got[1], got[2])
-        posted = comments.try_post(number, "question", fields, text, io=io, once=MARK, cmd="fix")
-        journal(number, "asked the owner (profile)", dry)
+        # labels=False: asking must not change the profile (the `question` kind would add the answer label)
+        posted = comments.try_post(number, "question", fields, text, io=io, once=MARK, cmd="fix", labels=False)
+        if posted:
+            journal(number, "asked the owner (profile)", dry)
         return "asked", f"{diag.text}\n  left as it is, " + ("asked on the issue" if posted else "already asked") + ": " + " ".join(got[1]) + f" Recommendation: {got[2]}."
     changes = words_of(got[1], statuses)
     if not apply(number, card, diag, got[1], statuses, io, c):
         return "failed", f"{diag.text}\n  not fixed (see the warning)"
     journal(number, f"fixed the profile: {changes}", dry)
-    return "fixed", f"{diag.text}\n  {'would fix' if dry else 'fixed'}: {changes}"
+    return ("would-fix" if dry else "fixed"), f"{diag.text}\n  {'would fix' if dry else 'fixed'}: {changes}"
 
 
 def run(args):
     """`saani doctor [N ...] [--why] [--fix] [--dry-run]`: the diagnosis of the issues with an incorrect profile (those named, or all),
-    and with `--fix` their fix. Exit code 1 when an issue still has an incorrect profile (asked, left, failed), 0 otherwise."""
+    and with `--fix` their fix. Exit code 1 when an issue still has an incorrect profile (asked, left, failed, or only dry-run), 0 otherwise."""
     cards, off = collect_cards()
     by_number = {c["number"]: c for c in cards}
     wanted = sorted(set(args.numbers)) if args.numbers else sorted(by_number)
@@ -528,7 +539,7 @@ def run(args):
         except SystemExit as e:
             outcome, text = "failed", f"could not read its history: {e}"
         print(f"#{n} {card.get('title', '')} [{outcome}]\n  {text}")
-        left += outcome in ("asked", "left", "failed", "report")
+        left += outcome in ("asked", "left", "failed", "report", "would-fix")      # a dry run fixed nothing: the profile is still incorrect
     if off:
         print(f"{len(off)} issue(s) off the map (an `idea` with a stage label) are left as they are: " + ", ".join(f"#{o['number']}" for o in off))
     if not wanted:

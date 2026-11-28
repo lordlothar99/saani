@@ -279,9 +279,9 @@ def test_why_prints_the_diagnosis_and_writes_nothing(one_closed_in_dev, capsys):
 def test_fix_dry_run_prints_the_commands_and_writes_nothing(one_closed_in_dev, capsys, monkeypatch):
     ran = []
     monkeypatch.setattr(comments.subprocess, "run", lambda *a, **k: ran.append(a) or (_ for _ in ()).throw(AssertionError("gh was run")))
-    assert doctor.cmd_doctor(args(fix=True, dry_run=True)) == 0
+    assert doctor.cmd_doctor(args(fix=True, dry_run=True)) == 1                 # nothing was fixed: the profile is still incorrect
     out = capsys.readouterr().out
-    assert "[fixed]" in out and "would fix: remove `in-dev`" in out
+    assert "[would-fix]" in out and "[fixed]" not in out and "would fix: remove `in-dev`" in out
     assert "dry-run: gh issue edit 7 --repo acme/webshop --remove-label in-dev" in out
     assert "dry-run: gh issue comment 7" in out and "cmd=fix" in out and ran == []
 
@@ -317,3 +317,103 @@ def test_a_fix_is_journaled_and_listed_in_the_report(monkeypatch):
     text = auto.render_report(rec, auto.utc_now(), [], {}, {}, [{"time": "t", "issue": 7, "kind": "fix", "note": "fixed the profile: remove `in-dev`"}], "c")
     assert "## Profiles fixed or asked at the start (1)" in text and "- #7: fixed the profile: remove `in-dev`" in text
     assert "Profiles fixed" not in auto.render_report(rec, auto.utc_now(), [], {}, {}, [], "c")
+
+
+# ---------------------------------------------------------------- review fixes
+
+DONE = {"name": "Done", "category": "completed"}
+
+
+def test_a_closed_issue_with_done_status_is_not_a_status_moved_by_hand():
+    i = issue(labels=["in-dev"], state="CLOSED", status=DONE)
+    h = {"timeline": [label("2026-11-27T10:00:30Z", "in-dev"), closed(D28)], "comments": [line_comment(D27, status="In review")], "commits": []}
+    signals, diag, _ = diag_of(i, h)
+    assert diag.anchors == {"state": D28} and diag.anchor == "state"
+    got = history.plan(i, signals, diag, STATUSES)
+    assert got[0] == "fix" and got[1].remove == ["in-dev"] and got[1].step is None
+    assert history.status_change("Done", history.comment_events([line_comment(D27, status="In review")]), closed=True) is None
+    assert history.status_change("In progress", history.comment_events([line_comment(D27, status="In review")]), closed=True) is not None
+
+
+def test_one_machine_line_explains_each_label_it_names():
+    lines = history.comment_events([line_comment(D27, to="pad", cmd="ci merged", labels=("+in-main", "-in-dev"))])
+    got = history.attribute(history.timeline_events([label("2026-11-27T10:00:10Z", "in-main"), label("2026-11-27T10:00:11Z", "in-dev", added=False),
+                                                      label("2026-11-27T10:00:12Z", "in-main")]), lines)
+    assert [e["by"] for e in got] == ["saani", "saani", "owner"]
+
+
+def test_a_status_that_raises_puts_the_labels_back_and_says_the_undo(monkeypatch, capsys):
+    i, diag, _ = closed_in_dev()
+    got = history.Plan(["in-dev"], ["in-main"], "review", None, "todo", "depot", [])
+
+    def boom(n, step, io=None):
+        raise SystemExit("gh api failed")
+    monkeypatch.setattr(issue_status, "set_status", boom)
+    io = FakeIo()
+    assert history.apply(7, i, diag, got, STATUSES, io) is False
+    assert [w[6:] for w in io.written] == [("--add-label", "in-dev", "--remove-label", "in-main"), ("--remove-label", "in-dev", "--add-label", "in-main")]
+    assert "the status could not be set: gh api failed (the labels were put back)" in capsys.readouterr().out
+
+
+def test_labels_that_cannot_be_put_back_are_told_with_the_undo(monkeypatch, capsys):
+    i, diag, _ = closed_in_dev()
+    got = history.Plan(["in-dev"], [], "review", None, "todo", "depot", [])
+    monkeypatch.setattr(issue_status, "set_status", lambda n, step, io=None: 1)
+
+    class Flaky(FakeIo):
+        def write(self, *cmd):
+            if self.written:
+                raise SystemExit("gh: 500")
+            return super().write(*cmd)
+    assert history.apply(7, i, diag, got, STATUSES, Flaky()) is False
+    assert "to undo by hand: `gh issue edit 7" in capsys.readouterr().out
+
+
+def test_a_question_adds_no_label_and_is_journaled_only_when_posted(monkeypatch):
+    i = issue(status=IN_REVIEW)
+    h = {"timeline": [label("2026-11-27T10:00:30Z", "in-dev"), label(D28, "in-dev", added=False)],
+         "comments": [line_comment(D27, status="In review")], "commits": [commit(D27)]}
+    signals, found = fp.place_of(i, landed={7}, statuses_on=True)
+    card = {**i, "signals": signals, "problems": doctor.problems(i, signals, found)}
+    rows = []
+    monkeypatch.setattr(history, "journal", lambda n, note, dry: rows.append(n))
+    io = FakeIo()
+    assert history.handle(7, card, h, STATUSES, io, True, False)[0] == "asked"
+    assert [w[:3] for w in io.written] == [("gh", "issue", "comment")] and rows == [7]       # no label edit
+    again = FakeIo()
+    again.json = lambda *cmd: {"comments": [{"body": "### ❓ Question\n" + history.MARK}], "labels": []}
+    assert history.handle(7, card, h, STATUSES, again, True, False)[0] == "asked" and again.written == [] and rows == [7]
+
+
+def test_the_git_read_ignores_case_and_the_pull_requests_are_listed_deeply():
+    seen = []
+
+    class Io:
+        def read(self, *cmd):
+            seen.append(cmd)
+            return ""
+
+        def json(self, *cmd):
+            seen.append(cmd)
+            return {}
+    history.read_history(7, Io())
+    history.read_prs(Io())
+    assert all("-i" in c for c in seen if c[0] == "git") and any(c[0] == "git" for c in seen)
+    assert "300" in next(c for c in seen if c[:3] == ("gh", "pr", "list"))
+
+
+def test_a_fix_line_is_journaled_only_from_the_runs_folder_and_never_hides_a_question(monkeypatch, tmp_path):
+    from saani import auto
+    rec = {"id": "r1", "started": auto.stamp(auto.utc_now()), "folder": str(tmp_path)}
+    monkeypatch.setattr(auto, "read_record", lambda: rec)
+    monkeypatch.setattr(auto, "journal_path", lambda run_id: tmp_path / "j.jsonl")
+    monkeypatch.setattr(auto, "in_run_folder", lambda r: False)
+    auto.journal(7, "fix", note="x")
+    assert auto.read_journal("r1") == []                                       # the owner's attended run is not the run's
+    monkeypatch.setattr(auto, "in_run_folder", lambda r: True)
+    auto.journal(7, "fix", note="x")
+    assert [r["kind"] for r in auto.read_journal("r1")] == ["fix"]
+    monkeypatch.setattr(auto, "gh", lambda *a: "[]")
+    rows = [{"time": "t", "issue": 7, "kind": "question"}, {"time": "t", "issue": 7, "kind": "fix", "note": "x"}]
+    monkeypatch.setattr(auto, "issue_title", lambda n: "t")
+    assert auto.left_issues(rec, rows) == {7: ("question", "t")}

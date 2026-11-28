@@ -618,9 +618,9 @@ def journal(issue, kind, now=None, note=None):
     session works from the main checkout and names the worktree). Lines with no issue (`stop`, `pick`, `stale`) are written as before."""
     try:
         rec = read_record()
-        if rec and issue is not None and kind == "started":
+        if rec and issue is not None and kind in ("started", "fix"):      # the run's own commands only: the owner's attended ones are not the run's
             ok = in_run_folder(rec)
-        elif rec and issue is not None and kind != "fix":
+        elif rec and issue is not None:
             ok = int(issue) in {int(r["issue"]) for r in read_journal(rec["id"]) if r.get("kind") == "started" and r.get("issue") is not None}
         else:
             ok = bool(rec)
@@ -1100,7 +1100,7 @@ def left_issues(rec, journal_rows, landed=()):
         seen.clear()
     last = {}
     for row in journal_rows:
-        if row.get("issue") is not None and row.get("kind") != "stop":
+        if row.get("issue") is not None and row.get("kind") not in ("stop", "fix"):
             last[row["issue"]] = row["kind"]
     for n, kind in last.items():
         if kind in ("question", "blocked") and n not in seen and n not in out:
