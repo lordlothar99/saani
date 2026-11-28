@@ -251,7 +251,8 @@ def read(issue, *, worktree=None, testing=False, session=False, checks=False, cl
          statuses=None, c=None):
     """The signals of an issue ({signal: value}) from what the caller has read: its worktree ({ahead, dirty, green} or None), tests
     running, a session on it, the live checks of a released milestone, nothing to deploy, carried by the release pull request, `git`
-    ("integration" when commits `refs #n` wait on the integration branch, None when not read). `statuses_on`: the repo has statuses (None:
+    ("integration" when commits `refs #n` wait on the integration branch, "production" when they are on production, "none" when there
+    is no commit, None when not read). `statuses_on`: the repo has statuses (None:
     the issue's own status says); `statuses`: the repo's list, to tell In review from In progress by category."""
     c = c or cfg()
     lab = {**config.Config().labels, **(c.labels or {})}

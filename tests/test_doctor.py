@@ -167,6 +167,7 @@ def test_the_doctor_reads_the_issues_once_and_stops_when_gh_fails(monkeypatch):
     monkeypatch.setattr(fp, "milestone_rows", lambda: [])
     monkeypatch.setattr(fp, "fetch_branches", lambda: None)
     monkeypatch.setattr(fp, "landed_refs", lambda: {1})
+    monkeypatch.setattr(fp, "main_refs", lambda: None)
     monkeypatch.setattr(fp, "pull_request", lambda titles: {"open": None})
     fp._cache.clear()
     calls = []

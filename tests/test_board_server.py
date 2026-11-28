@@ -634,6 +634,7 @@ def test_the_state_names_the_closed_milestones_from_the_one_milestone_fetch(monk
     monkeypatch.setattr(fp, "milestone_rows", lambda: fetches.append(1) or [{"title": "v1.0.0", "state": "closed", "open_issues": 0, "closed_issues": 3},
                                                                            {"title": "v1.1.0", "state": "open", "open_issues": 1, "closed_issues": 0}])
     monkeypatch.setattr(fp, "landed_refs", lambda: set())
+    monkeypatch.setattr(fp, "main_refs", lambda: None)
     monkeypatch.setattr(fp, "tasks", lambda: [])
     monkeypatch.setattr(fp, "landing", lambda: None)
     monkeypatch.setattr(fp, "agents", lambda: [])
@@ -1162,6 +1163,54 @@ def test_after_a_merge_the_board_fetches_before_it_reads_git_so_an_in_main_issue
     monkeypatch.setattr(fp, "fetch_branches", lambda: None)
     card = next(c for col in fp.state()["kanban"]["columns"] for c in col["cards"])
     assert (card["place"], card["confidence"], card["contradict"]) == ("depot", "probable", ["labels"])
+
+
+def fake_git(monkeypatch, heads, dev_only, on_main):
+    """A fake git that counts its calls: `heads` (a one-item list, changed by the test) is what rev-parse says, the logs are the commit
+    messages of production..integration and of production."""
+    counts = {"log": 0, "rev-parse": 0}
+    c = fp.cfg()
+
+    def run(*args, **kw):
+        counts[args[1]] = counts.get(args[1], 0) + 1
+        if args[1] == "rev-parse":
+            return heads[0]
+        assert args[1] == "log"
+        return dev_only if "origin/" + c.production + ".." + "origin/" + c.integration in args else on_main
+    monkeypatch.setattr(fp, "run", run)
+    fp._heads_cache.clear()
+    return counts
+
+
+def test_the_git_signal_is_none_dev_or_main_from_the_commits_that_name_the_issue(monkeypatch):
+    fake_git(monkeypatch, ["aaa\nbbb"], "Cart: total (refs #2)\n\nCart: tax and shipping (refs #3, refs #4)",
+             "Cart: old thing (refs #5)\n\nCheckout\n\nCloses #6\n\nA first try (refs #2)")
+    landed, on_main = fp.landed_refs(), fp.main_refs()
+    assert landed == {2, 3, 4} and on_main == {5, 6, 2}
+    git = {n: fp.place_of({"number": n, "title": "t", "labels": []}, landed=landed, on_main=on_main, statuses_on=False)[0]["git"] for n in range(1, 8)}
+    assert git == {1: "none", 2: "integration", 3: "integration", 4: "integration", 5: "production", 6: "production", 7: "none"}
+    # a commit that names several issues puts them all in the same place; some commits on dev still win over older ones on main
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed={1}, on_main=None, statuses_on=False)[0]["git"] == "integration"
+    assert fp.place_of({"number": 1, "title": "t", "labels": []}, landed=set(), on_main=None, statuses_on=False)[0]["git"] is None   # not read
+
+
+def test_the_git_logs_are_kept_while_neither_branch_head_moves(monkeypatch):
+    heads = ["aaa\nbbb"]
+    counts = fake_git(monkeypatch, heads, "Cart (refs #2)", "Old (refs #1)")
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2                                                   # a cache miss: one git log each
+    assert (fp.landed_refs(), fp.main_refs()) == ({2}, {1})
+    assert counts["log"] == 2 and counts["rev-parse"] == 4                      # a cache hit: no new git log, one cheap rev-parse each
+    heads[0] = "aaa\nccc"                                                       # the integration branch moved
+    fp.landed_refs(), fp.main_refs()
+    assert counts["log"] == 4
+
+
+def test_the_git_logs_are_not_kept_when_git_cannot_name_the_heads_and_main_unread_is_not_none(monkeypatch):
+    counts = fake_git(monkeypatch, [""], "Cart (refs #2)", "")
+    assert fp.landed_refs() == {2} and fp.landed_refs() == {2}
+    assert counts["log"] == 2                                                   # no heads, no cache: read again
+    assert fp.main_refs() is None                                               # an unreadable production history is not "none"
 
 
 def test_a_failing_fetch_is_quiet(monkeypatch):
