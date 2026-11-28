@@ -634,11 +634,12 @@ def grep_tool(inp, ctx):
     glob_ = inp.get("glob") or ""
     # Claude Code's Grep splits its glob on spaces and commas into several --glob patterns: each is judged, a file is searched when any
     # of them matches it.
-    globs = [g for g in re.split(r"[\s,]+", glob_) if g]
-    if inp.get("type"):
-        return deny("grep option", "Grep with a type (its file kinds are ripgrep's, the guard does not read them)", how="give a glob, like *.py")
-    if any(g.startswith("!") for g in globs):
-        return deny("grep option", "Grep with a negated glob (it searches everything else)", how="give a glob of the files to search")
+    # A negated glob (`!tests/**`) and a type (`py`) only take files out of the search, so the search is judged without them: the files
+    # it could read are never more than the files judged (with no other glob: every file below the path, the full walk below). A type is
+    # a plain name, never an option ripgrep would read.
+    globs = [g for g in re.split(r"[\s,]+", glob_) if g and not g.startswith("!")]
+    if inp.get("type") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,30}", inp["type"]):
+        return deny("grep option", "Grep with a type that is not a plain name", how="give a glob, like *.py")
     if secret_name(inp.get("path") or "", root) or any(secret_name(g) for g in globs):
         return deny("secret", "Grep in secret files", how=SECRETS_HOW)
     if ".git" in git_parts(inp.get("path") or "") or ".git" in git_parts(root):
@@ -913,6 +914,10 @@ def test_command(words, ctx, cwd, who):
             continue
         if w in TEST_FLAGS or w.split("=", 1)[0] in TEST_VALUED:
             k += 1
+            continue
+        # -p loads a plugin (a module: code from anywhere); only turning pytest's cache off, which loads nothing, is allowed.
+        if w == "-pno:cacheprovider" or (w == "-p" and extras[k + 1:k + 2] == ["no:cacheprovider"]):
+            k += 1 if w != "-p" else 2
             continue
         return deny("test option", f"the test option {w[:30]} (options like --basetemp, -p, --rootdir, -c and -o change where tests write "
                     "or what they load)", who, how="run the test command as saani.toml has it, with -q, -x, -k, a test path")

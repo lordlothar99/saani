@@ -160,7 +160,7 @@ def test_grep_never_reads_a_git_folder(cctx, inp):
 
 @pytest.mark.parametrize("glob,verdict", [
     ("*.py,.env", "secret"), ("*.py .env", "secret"), ("*.py, config", "secret"), ("*.py,*.env", "secret"), ("*.md\t*.env", "secret"),
-    ("*.py,!*.md", "grep option"), ("*.{{py,env}}", "secret"), ("*.py", "allow"), ("*.py,*.md", "allow"), ("*.py *.md", "allow"),
+    ("*.py,!*.md", "allow"), ("!*.md", "secret"), ("*.py,!.env", "allow"),("*.{{py,env}}", "secret"), ("*.py", "allow"), ("*.py,*.md", "allow"), ("*.py *.md", "allow"),
 ])
 def test_a_glob_with_spaces_or_commas_is_several_patterns(cctx, glob, verdict):
     """Claude Code's Grep splits its glob on spaces and commas into several --glob patterns: each is judged."""

@@ -107,6 +107,8 @@ ALLOWED = [
     "git -C {work} status", "git --no-pager log", "git diff --exit-code",
     "python -m pytest -q", "python -m pytest -q tests/test_cart.py", "python -m pytest -q -x -k cart", "python -m pytest -q --tb=short",
     "npm test", "'{python_exe}' -m pytest -q",
+    "python -m pytest -q -x -p no:cacheprovider {work}/tests", "python -m pytest -q -pno:cacheprovider",          # #141: turns the cache off
+    "saani test --worktree {work} -- python -m pytest -q -p no:cacheprovider",
     "gh issue view 12", "gh issue view https://github.com/acme/webshop/issues/12", "gh issue list --label bug", "gh issue list -lbug -L5", "gh pr view 3", "gh pr list", "gh pr checks 3",
     "gh pr diff 3", "gh run view 9", "gh run list", "gh run watch 9", "gh api repos/acme/webshop/issues/12",
     "gh api repos/acme/webshop/pulls --jq .title", "gh api -i repos/acme/webshop/pulls", "gh api --paginate repos/acme/webshop/pulls",
@@ -286,6 +288,9 @@ DENIED = [
     ("python -m pytest -q --rootdir=/", "test option"), ("python -m pytest -q -c x.ini", "test option"),
     ("python -m pytest -q -o addopts=-pevil", "test option"), ("python -m pytest -q -qp evil", "test option"),
     ("saani test -- python -m pytest -q -p evil", "test option"),
+    ("python -m pytest -q -p no:other", "test option"), ("python -m pytest -q -pevil", "test option"), ("python -m pytest -q -p", "test option"),
+    ("python -m pytest -q -pno:other", "test option"), ("python -m pytest -q -p=no:cacheprovider", "test option"),
+    ("python -m pytest -q -p no:cacheprovider -p evil", "test option"), ("python -m pytest -q -p no:cacheprovider {main}/tests", "test option"),
     ("cd {main}", "cd outside the worktrees"), ("cd {home}", "cd outside the worktrees"), ("cd", "cd outside the worktrees"),
     ("cd {wt}", "cd outside the worktrees"), ("cd -", "cd outside the worktrees"), ("cd -P {work}", "cd outside the worktrees"),
     ("cd src*", "glob"),
