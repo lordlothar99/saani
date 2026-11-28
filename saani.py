@@ -9,7 +9,7 @@
   kpis                                          the numbers over a window of days (saani/kpis.py)
   release notes <milestone> | --pr N [--short] [--post] the release notes from the GitHub issues; release create <version>: a GitHub release; release pr [--dry-run]: the integration -> production pull request (saani/notes.py)
   doctor [--json]                               the issues whose profile is incorrect, read-only; exit code 1 when one is (saani/doctor.py)
-  ui (aliases: map, board)                    the local status page and the isometric map (saani/board_server.py)
+  ui (aliases: map, board)                      the local status page and the isometric map (saani/board_server.py)
   progress                                      a progress bar for a test run in the background (saani/progress.py)
   guard                                         the plugin's Claude Code hook (PreToolUse, PostToolUse): JSON on stdin (saani/guard.py)
 

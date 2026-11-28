@@ -1059,13 +1059,13 @@ function blockSVG(c) {
   const ln = (p, q, w, op) => `<line x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" stroke="${dark}" stroke-width="${w}" stroke-opacity="${op}"/>`;
   let out = `<ellipse cx="4" cy="3" rx="26" ry="11" fill="#000" opacity=".18"/>`;
   if (c.need) out += `<ellipse class="ring" cx="0" cy="0" rx="29" ry="14" fill="none" stroke="${C.ember}" stroke-width="2.5"/>`;
-  if (PROBLEMS(c).length) { const [wx, wy] = iso(hx, -hy, h + .1); out += `<g class="warnbadge"><polygon points="${wx - 8},${wy - 2} ${wx + 8},${wy - 2} ${wx},${wy - 16}" fill="${C.amber}" stroke="${dark}" stroke-width="1"/><text x="${wx}" y="${wy - 4}" text-anchor="middle" font-size="9" font-weight="700" fill="${dark}">!</text></g>`; }
   const mid = L(A, Cc, .5), inner = [A, B, Cc, D].map(p => L(mid, p, .8));
   out += `<g class="cube"><polygon points="${P([B0, C0, Cc, B])}" fill="${r}"/><polygon points="${P([D0, C0, Cc, D])}" fill="${l}"/>` +
          [1 / 3, 2 / 3].map(k => ln(L(D0, C0, k), L(D, Cc, k), .8, .3) + ln(L(C0, B0, k), L(Cc, B, k), .8, .3)).join("") +
          `<polygon points="${P([A, B, Cc, D])}" fill="${rimC}"/><polygon points="${P(inner)}" fill="${t}"/>` +
          `<polygon points="${P([inner[0], inner[1], L(inner[1], inner[2], .18), L(inner[0], inner[3], .18)])}" fill="#000" opacity=".14"/>` +
          ln(D0, D, 1.4, .6) + ln(C0, Cc, 1.6, .7) + ln(B0, B, 1.4, .6) + ln(D0, C0, 1, .5) + ln(C0, B0, 1, .5) + `</g>`;
+  if (PROBLEMS(c).length) { const [wx, wy] = iso(hx, -hy, h + .1); out += `<g class="warnbadge"><polygon points="${wx - 8},${wy - 2} ${wx + 8},${wy - 2} ${wx},${wy - 16}" fill="${C.amber}" stroke="${dark}" stroke-width="1"/><text x="${wx}" y="${wy - 4}" text-anchor="middle" font-size="9" font-weight="700" fill="${dark}">!</text></g>`; }   // after the cube, so it paints on top
   // The owner, 2026-11-22: no tint over the content any more (a container that needs you has its orange ring): a Type has the same colour everywhere
   if (c.step === "building") { const [sx, sy] = iso(0, 0, h + .2); out += `<circle class="spark" cx="${sx}" cy="${sy}" r="3" fill="${C.amber}"/><circle class="spark" cx="${sx + 6}" cy="${sy - 4}" r="2" fill="${C.ember}" style="animation-delay:.4s"/>`; }
   if (c.step === "testing" || (c.runs || []).some(r => r.live)) out += `<ellipse class="swirl" cx="0" cy="${-h * TH / 2}" rx="26" ry="14" fill="none" stroke="${C.ridge}" stroke-width="1.5" stroke-dasharray="4 7"/>`;

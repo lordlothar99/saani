@@ -1202,10 +1202,9 @@ def cmd_status(args):
         from . import auto
         lines = activity.tasks(held, busy, waiting, auto.read_record(), wts, outside, job_since=lambda j: activity.job_since(j, folder))
         print("\n".join(activity.render(lines, wts, outside_unknown=procs is None, parked=auto.run_parked_issues())))
-        from . import doctor
-        incorrect = doctor.status_line()                   # how many issues have an incorrect profile, and the command to see them
-        if incorrect:
-            print(incorrect)
+        if getattr(args, "doctor", False):                 # reads the board from GitHub: only when asked, plain status stays offline
+            from . import doctor
+            print(doctor.status_line() or "every issue's profile is correct (or GitHub could not be read: run saani doctor)")
         return 0
     print("statistics:")
     log = main_checkout() / "build" / LANDINGS
@@ -1328,6 +1327,7 @@ def add_parsers(sub):
                    help="sync: give each open issue the GitHub status its state implies (saani/status.py), a dry run without --apply; "
                         "set: the owner's own move of one issue to a step's status, in any direction")
     p.add_argument("number", nargs="?", help="set: the issue number; list: the step (default backlog)")
+    p.add_argument("--doctor", action="store_true", help="also say how many issues have an incorrect profile (reads GitHub; see `saani doctor`)")
     p.add_argument("--json", action="store_true", help="list: print the issues as JSON")
     p.add_argument("step", nargs="?", help="set: backlog, todo, started, review or done")
     p.add_argument("--dry-run", action="store_true", help="set: print the status it would set, write nothing")

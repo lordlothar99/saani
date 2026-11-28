@@ -33,10 +33,13 @@ def problems(issue, signals, found, c=None):
     contradict = set(found.contradict) if found else set()
     place = found.place if found else None
     out, covered = [], set()
-    if signals.get("state") != "open" and "labels" in contradict:
+    if signals.get("state") != "open":
+        nothing_to_deploy = not c.deploy_command or signals.get("state") == "not_planned"
         for k in stage:
+            if k == "in_main" and not nothing_to_deploy:         # closed and still in-main: it waits for the deploy (To deploy)
+                continue
             out.append(f"closed, yet labelled {n[k]}" + (" with nothing to deploy" if k == "in_main" else ""))
-        covered.add("labels")
+            covered.add("labels")
     if len(stage) == len(profile.STAGE_LABELS):
         out.append(" and ".join(n[k] for k in stage) + " together")
         covered.add("labels")

@@ -35,6 +35,8 @@ def test_closed_with_in_main_is_a_problem_only_when_nothing_is_left_to_deploy(cf
     assert words(issue(labels=["in-main"], state="CLOSED")) == ["closed, yet labelled `in-main` with nothing to deploy"]
     cfg.deploy_command = ["deploy.sh"]
     assert words(issue(labels=["in-main"], state="CLOSED")) == []
+    both = words(issue(labels=["in-dev", "in-main"], state="CLOSED"))
+    assert both == ["closed, yet labelled `in-dev`", "`in-dev` and `in-main` together"]
     assert words(issue(labels=["in-main"], state="CLOSED", state_reason="NOT_PLANNED")) == ["closed, yet labelled `in-main` with nothing to deploy"]
 
 
@@ -129,6 +131,17 @@ def test_status_says_how_many_issues_have_an_incorrect_profile(monkeypatch):
         raise SystemExit("gh failed")
     monkeypatch.setattr(doctor, "collect", refuse)
     assert doctor.status_line() is None                      # status never fails for it
+
+
+def test_plain_status_reads_no_github_and_status_doctor_says_the_count(monkeypatch, capsys, repo_copy):
+    import argparse
+    from saani import core
+    seen = []
+    monkeypatch.setattr(doctor, "collect", lambda: seen.append(1) or [{"number": 1}])
+    core.cmd_status(argparse.Namespace(action=None, stats=False))
+    assert seen == [] and "incorrect profile" not in capsys.readouterr().out
+    core.cmd_status(argparse.Namespace(action=None, stats=False, doctor=True))
+    assert seen == [1] and "1 issue has an incorrect profile: saani doctor" in capsys.readouterr().out
 
 
 def test_the_doctor_stops_with_gh_s_message_when_github_cannot_be_read(monkeypatch):
