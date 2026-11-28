@@ -171,7 +171,7 @@ def test_load_outside_git_says_so(tmp_path):
 def test_board_folders_accepts_only_work_deploy_and_auto():
     """#47: [board] folders is a table of known keys, so a typo or an old key is never silently ignored."""
     ok = config.from_toml({"project": {"repo": "acme/webshop"}, "board": {"folders": {"work": "w", "deploy": "d", "auto": "a"}}}, ".")
-    assert ok.folders == {"work": "w", "deploy": "d", "auto": "a"}
+    assert ok.folders == {k: str((pathlib.Path(".").resolve() / v).resolve()) for k, v in {"work": "w", "deploy": "d", "auto": "a"}.items()}   # #154: relative -> resolved
     for folders, says in (({"longrun": "x"}, "`longrun` is now `auto`"), ({"wrok": "x"}, "unknown [board] folders key `wrok`"),
                           ({"auto": 3}, "must be a path"), ("C:/work", "must be a table")):
         with pytest.raises(SystemExit) as e:
@@ -190,3 +190,36 @@ def test_tests_landing_is_the_key_and_the_old_tier1_is_still_read_with_a_message
     with pytest.raises(SystemExit, match="keep only landing"):
         config.from_toml({"project": {"repo": "acme/webshop"}, "tests": {"tier1": cmd, "landing": cmd}}, ".")
     assert not hasattr(config.Config(), "tier1")
+
+
+def test_relative_and_home_paths_and_placeholders(tmp_path, monkeypatch):
+    from saani import deploy
+    base = {"project": {"repo": "acme/webshop"}}
+    main, here = tmp_path / "webshop", tmp_path / "webshop"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    data = {**base, "board": {"folders": {"work": ".", "deploy": "../webshop-main", "auto": "~/auto"}},
+            "deploy": {"command": ["{python}", "{root}", "{deploy_dir}", "{sha}"]},
+            "hints": {"hotfix_after_merge": "deploy from {deploy_dir} in {root}"}}
+    cfg = config.from_toml(data, main, here)
+    assert cfg.folders["work"] == str(here.resolve())
+    assert cfg.folders["deploy"] == str((tmp_path / "webshop-main").resolve())
+    assert cfg.folders["auto"] == str((tmp_path / "home" / "auto").resolve())
+    assert cfg.deploy_dir == cfg.folders["deploy"]                       # [board] folders.deploy when [deploy] folder is empty
+    cfg = config.from_toml({**data, "deploy": {**data["deploy"], "folder": "../elsewhere"}}, main, here)
+    assert cfg.deploy_dir == str((tmp_path / "elsewhere").resolve())     # [deploy] folder wins
+    assert config.from_toml(base, main).deploy_dir == str(main)          # neither set: the main checkout
+    monkeypatch.setattr(config, "_current", cfg)
+    assert deploy.expand(cfg.deploy_command, sha="abc")[1:] == [str(main), cfg.deploy_dir, "abc"]
+    assert cfg.expand_text(cfg.hints["hotfix_after_merge"]) == f"deploy from {cfg.deploy_dir} in {main}"
+
+
+def test_relative_paths_resolve_against_the_read_file_not_the_root(tmp_path):
+    cfg = config.from_toml({"project": {"repo": "acme/webshop"}, "deploy": {"folder": "out"}}, tmp_path / "main", tmp_path / "wt")
+    assert cfg.deploy_dir == str((tmp_path / "wt" / "out").resolve())
+
+
+def test_absolute_paths_stay_as_written():
+    cfg = config.from_toml({"project": {"repo": "acme/webshop"}, "board": {"folders": {"deploy": "C:/work/webshop-main"}},
+                            "deploy": {"folder": "/srv/webshop"}}, ".")
+    assert cfg.folders["deploy"] == "C:/work/webshop-main" and cfg.deploy_folder == "/srv/webshop"

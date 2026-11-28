@@ -29,15 +29,16 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `frozen` | `{}` | `path = "mark"`: once the mark is in the first 2,000 characters of that file on the integration branch, no branch may change it |
 | | `lock_stale_hours` | `2` | a landing lock older than this is taken over |
 | | `push_attempts` | `3` | how many times a landing merges again when the integration branch moved under it |
-| `[deploy]` | `command` | `[]` | the deploy, a command list, e.g. `["ssh", "-i", "{key}", "deploy@host", "deploy-prod", "{sha}"]`; `{key}`, `{sha}` (the commit checked, so the server deploys exactly it) and `{python}` are expanded. Empty: `saani deploy` refuses |
+| `[deploy]` | `command` | `[]` | the deploy, a command list, e.g. `["ssh", "-i", "{key}", "deploy@host", "deploy-prod", "{sha}"]`; `{key}`, `{sha}` (the commit checked, so the server deploys exactly it), `{python}`, `{root}` (the main checkout) and `{deploy_dir}` (the deploy checkout, see `folder`) are expanded. Empty: `saani deploy` refuses |
 | | `dry_run` | `[]` | the same with a dry-run flag (`{sha}` and `{python}` work, `{key}` too); empty: skipped. Use a gate on the server (docs/SAANI.md, "Deploy"), never a bare forced `command=` |
 | | `checks` | `[]` | command lists run before the deploy (e.g. disk space); each must exit 0 (`{sha}`, `{python}` and `{key}` work) |
 | | `log_ok` | `""` | a regex the deploy's output must match to count as a success (with exit 0) |
 | | `key` | `""` | the path of the deploy key, never its content: only passed through as `{key}` (printed as `<key>`) |
+| | `folder` | `""` | the deploy checkout (the folder on production), `{deploy_dir}` in commands and hints. Absolute, `~/...` or relative to the folder holding the `saani.toml` read; empty: `[board] folders.deploy`, else the main checkout |
 | | `timeout_minutes` | `30` | the deploy is stopped after this long |
 | | `paths` | `[]` | path prefixes a served project deploys; an issue on production whose commits touch none of them, still open, is flagged by the map's hygiene strip ("On main, still open"; empty: nothing is flagged) |
 | | `environment` | `"production"` | the environment of the GitHub Deployment `saani deploy` records (a `success` status on the deployed commit) |
-| `[board]` | `folders` | `{}` | `work`, `deploy`, `auto`: the folders the map's prompts name (read by `saani ui`; the section keeps its old name, `board`). Only these three keys: any other is refused, and the old `longrun` is refused with its new name, `auto` |
+| `[board]` | `folders` | `{}` | `work`, `deploy`, `auto`: the folders the map's prompts name; each is absolute, `~/...` or relative to the folder holding the `saani.toml` read (read by `saani ui`; the section keeps its old name, `board`). Only these three keys: any other is refused, and the old `longrun` is refused with its new name, `auto` |
 | | `session_match` | the repo name | Claude Code sessions whose project folder name contains this are listed |
 | | `port` | `8771` | the local port of `saani ui` |
 | `[release]` | `version_file` | `""` | the file whose version a merged integration -> production pull request may change (a line like `__version__ = "1.2.0"`, `version = "1.2.0"` or `"version": "1.2.0"`). When the pull request changes it, `saani merge` creates the GitHub release `v<version>` on the merge commit (docs/SAANI.md, Releases). Empty: no release |
@@ -53,7 +54,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `status_context` | `saani/ci` | the commit status set on the pull request's head |
 | | `jobs` | `{pr-ci = {minutes = 20, heavy = true}}` | each job's measured cost (`minutes`); `heavy`; `what`, a note for the reader; `workflow` for a small automatic workflow `ci sync` switches on and off. A job named `relabel` with a `workflow` is the relabel workflow `saani ci merged` checks for |
 | | `relabel` | `[]` | a command that swaps `in_dev` for `in_main` on the issues a merged pull request carries, given its number; empty: `saani ci merged` does the swap itself with `gh` |
-| `[hints]` | `hotfix_after_merge` | a generic sentence | the text of a hotfix pull request's "after the merge" step (`[hints]` takes free texts: any other key is accepted and not read) |
+| `[hints]` | `hotfix_after_merge` | a generic sentence | the text of a hotfix pull request's "after the merge" step (`[hints]` takes free texts: any other key is accepted and not read; `{root}` and `{deploy_dir}` are expanded in `hotfix_after_merge`) |
 
 ## Labels
 | Key | Default | Meaning |

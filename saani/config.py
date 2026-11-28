@@ -73,6 +73,8 @@ class Config:
     relabel: list = dataclasses.field(default_factory=list)     # command that swaps in-dev for in-main after a merge, run on the PC
     hints: dict = dataclasses.field(default_factory=dict)       # free texts: hotfix_after_merge, deploy
     root: pathlib.Path = dataclasses.field(default_factory=pathlib.Path.cwd)   # the project's main checkout
+    base: pathlib.Path = None                    # the folder holding the saani.toml that was read: relative paths in it resolve against it (None: root)
+    deploy_folder: str = ""                      # [deploy] folder: the deploy checkout (the folder on production), `{deploy_dir}` in commands and hints
 
     @property
     def name(self):
@@ -92,6 +94,16 @@ class Config:
         return [(self.root / p).resolve() for p in self.reference_clones]
 
     @property
+    def deploy_dir(self):
+        """The deploy checkout: [deploy] folder, else [board] folders.deploy, else the main checkout; relative paths and `~` already resolved."""
+        raw = self.deploy_folder or self.folders.get("deploy", "")
+        return resolve_folder(raw, self.base or self.root) if raw else str(self.root)
+
+    def expand_text(self, text):
+        """`text` with `{root}` (the main checkout) and `{deploy_dir}` (the deploy checkout) replaced."""
+        return text.replace("{root}", str(self.root)).replace("{deploy_dir}", self.deploy_dir)
+
+    @property
     def worker_branch(self):
         """`task/12-some-words`: a worker's branch, its prefix one of the issue types'."""
         return re.compile(r"^(" + "|".join(map(re.escape, sorted(set(self.types.values())))) + r")/(\d+)-[a-z0-9-]+$")
@@ -103,6 +115,13 @@ class Config:
     def command(self, name):
         """A command list from the settings, `{python}` replaced by this interpreter."""
         return [sys.executable if part == "{python}" else part for part in getattr(self, name)]
+
+
+def resolve_folder(raw, base):
+    """A folder from the settings: an absolute path is returned as written; `~` is the home folder; a relative path is resolved against
+    `base` (the folder holding the saani.toml that was read)."""
+    p = pathlib.Path(raw).expanduser()
+    return raw if p.is_absolute() and not raw.startswith("~") else str((pathlib.Path(base) / p).resolve())
 
 
 FOLDER_KEYS = ("work", "deploy", "auto")                     # [board] folders: the folders the map's prompts name
@@ -118,7 +137,7 @@ def warn(message):
         print(message, file=sys.stderr)
 
 
-def from_toml(data, root):
+def from_toml(data, root, base=None):
     """A Config from the parsed TOML (docs/CONFIG.md for the tables). Unknown keys are refused, so a typo is never silent."""
     flat = {}
     maps = {("project", "repo"): "repo", ("project", "owner"): "owner",
@@ -134,7 +153,7 @@ def from_toml(data, root):
             ("land", "lock_stale_hours"): "lock_stale_hours", ("land", "push_attempts"): "push_attempts",
             ("deploy", "paths"): "deploy_paths", ("deploy", "command"): "deploy_command", ("deploy", "dry_run"): "deploy_dry_run",
             ("deploy", "checks"): "deploy_checks", ("deploy", "log_ok"): "deploy_log_ok", ("deploy", "key"): "deploy_key",
-            ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
+            ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
             ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints"}
@@ -202,7 +221,10 @@ def from_toml(data, root):
     if not isinstance(clones, list) or not all(isinstance(c, str) and c.strip() for c in clones):
         raise SystemExit(f'{FILE}: [auto] reference_clones must be a list of folders, e.g. ["../upstream-lib"]')
     flat["reference_clones"] = tuple(clones)
-    cfg = Config(**flat, root=pathlib.Path(root))
+    if not isinstance(flat.get("deploy_folder", ""), str):
+        raise SystemExit(f"{FILE}: [deploy] folder must be a path (a string)")
+    cfg = Config(**flat, root=pathlib.Path(root), base=pathlib.Path(base or root))
+    cfg.folders = {k: resolve_folder(v, cfg.base) for k, v in cfg.folders.items()}
     if "/" not in cfg.repo:
         raise SystemExit(f"{FILE}: [project] repo must be owner/name")
     check_reference_clones(cfg)
@@ -317,7 +339,7 @@ def load(start=None):
     for folder in (pathlib.Path(here.stdout.strip()), main):
         path = folder / FILE
         if path.is_file():
-            return from_toml(tomllib.loads(path.read_text(encoding="utf-8")), main)
+            return from_toml(tomllib.loads(path.read_text(encoding="utf-8")), main, folder)
     raise SystemExit(f"no {FILE} at the project's root ({main}): copy examples/saani.toml from Saani and fill it (docs/CONFIG.md)")
 
 
