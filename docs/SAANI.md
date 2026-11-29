@@ -33,8 +33,9 @@ The status of each feature lives in its GitHub issue (epic: Saani v1), never in 
 - **Narrow keys.** No worker holds a key that can do more than its one job (Deployer: a deploy-only key behind the owner's tap, see
   "Deploy"; Sentinel: a key restricted on the server to named read-only diagnostics, see "Sentinel"). A passphrase is never pasted into
   a chat. `saani/redact.py` is the step `saani sentinel` puts between what a server prints and a model: secrets always redacted, the project's own
-  patterns, then emails, IP addresses, paths, host names, phone numbers and random-looking strings, each with a switch; on input it
-  cannot read it gives no output.
+  patterns, then emails, IP addresses, paths, host names, phone numbers and random-looking strings, each with a switch in the module;
+  through `[sentinel]` only emails and IP addresses can be switched off (`redact_emails`, `redact_ips`), the rest is always on. On input
+  it cannot read it gives no output.
 
 ## At a glance
 ```mermaid
@@ -858,10 +859,14 @@ project's server through a key the server restricts to its dispatcher, which rea
 known names (one key per project). The command owns every ssh detail, so an agent never builds an ssh command line: only a name from
 `[sentinel] scripts` runs, exactly one, plain, nothing after it, checked before ssh starts. The key's path comes from saani.toml, absolute
 or `~/...` and outside every repo; before connecting the command checks that the file exists and that its own process (the one that
-starts ssh, a headless run's too) can open it, and refuses naming the setting otherwise; it never reads the key. The ssh command is a list
-(no shell) with the user's ssh config ignored (`-F` and the OS's null device), the key alone (`IdentitiesOnly`, no agent), `BatchMode`
-(never a passphrase or password prompt), no terminal, no agent, X11 or port forwarding, a strict host key check (`known_hosts` when set),
-a 10 s connect timeout. The script is stopped after `timeout_seconds`; each output stream is capped at `max_output_kb`; stdout and
+starts ssh, a headless run's too) can open it, and refuses naming the setting otherwise; it never reads the key. `known_hosts`, when
+set, follows the same rules. The ssh that runs is the first `ssh` in an absolute folder of the PATH, started by its absolute path (never
+one in the current folder; on Windows that is Git's ssh when Git's `usr/bin` comes before `System32\OpenSSH`). The ssh command is a list
+(no shell) with no ssh config file read (`-F none`), the key alone (`IdentitiesOnly`, no agent), `BatchMode`
+(never a passphrase or password prompt), no terminal, no agent, X11 or port forwarding, a strict host key check (`known_hosts` when set)
+that never writes a key (`UpdateHostKeys=no`), a 10 s connect timeout. The script is stopped after `timeout_seconds`; each output stream
+is capped at `max_output_kb`, and a stream cut by the cap or by the stop loses its unfinished last line (a value cut in two would no
+longer look like one to the redaction); stdout and
 stderr both go through `saani/redact.py` (the project's switches and `redact_extra`) before anything is printed, and the raw output is
 kept nowhere. Exit codes: 0 the script exited 0, 1 it exited non-zero (its redacted output printed), 2 refused before ssh, 3 could not
 connect, authenticate or verify the host (ssh's 255, so a script that exits 255 reads as 3), 4 timeout, 5 the redaction refused (nothing

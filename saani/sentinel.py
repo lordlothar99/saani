@@ -6,7 +6,11 @@ remote command of a restricted key (the server's dispatcher reads it as SSH_ORIG
 only passed on (`-i`); its content is never read. Before connecting, the key file must exist and be readable by this process (the one
 that starts ssh): it is opened and closed again, not a byte read. `--list` and `--dry-run` never touch it.
 
-stdout and stderr are each capped at `max_output_kb` (the rest is read and dropped, and the output says so), then both go through
+ssh is the first `ssh` in an absolute folder of the PATH, run by its absolute path (never one in the current folder), with `-F none`: no
+ssh config file is read.
+
+stdout and stderr are each capped at `max_output_kb` (the rest is read and dropped, and the output says so); a stream cut by the cap or
+by a timeout's kill loses its unfinished last line too (a value cut in two would escape the redaction). Then both go through
 saani/redact.py with the project's switches before anything is printed. The raw output is kept nowhere: no log, no temp file, not in an
 error message. If the redaction refuses, nothing of the output is printed.
 
@@ -39,19 +43,15 @@ def cfg():
 
 # ---------------------------------------------------------------- pure functions
 
-def null_device():
-    """The OS's null device, given to ssh's -F so the user's own ssh config (~/.ssh/config) is not read: `nul` on Windows, `/dev/null`
-    elsewhere."""
-    return os.devnull
-
-
-def ssh_argv(host, user, port, key, name, known_hosts="", null=None):
-    """The ssh command that runs the script `name`, as a list (never a shell string). `key` is the key's path, or `<key>` to print it."""
-    argv = ["ssh", "-F", null or null_device(), "-i", key,
+def ssh_argv(host, user, port, key, name, known_hosts="", ssh="ssh"):
+    """The ssh command that runs the script `name`, as a list (never a shell string). `key` is the key's path, or `<key>` to print it;
+    `ssh` the client's absolute path (find_ssh). `-F none`: OpenSSH reads no config file at all (neither the user's nor the system's),
+    checked before any file is opened, the same on every OS (a null device's name is not: an MSYS ssh takes `nul` for a file)."""
+    argv = [ssh, "-F", "none", "-i", key,
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
             "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
             "-T", "-a", "-o", "ForwardAgent=no", "-x", "-o", "ClearAllForwardings=yes",
-            "-o", "StrictHostKeyChecking=yes"]
+            "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no"]
     if known_hosts:
         argv += ["-o", f"UserKnownHostsFile={known_hosts}"]
     argv += ["-o", f"ConnectTimeout={CONNECT_TIMEOUT}", "-p", str(port), "-l", user, "--", host, name]
@@ -87,6 +87,27 @@ def key_path(c):
     return str(pathlib.Path(c.sentinel_key).expanduser())
 
 
+def known_hosts_path(c):
+    return str(pathlib.Path(c.sentinel_known_hosts).expanduser()) if c.sentinel_known_hosts else ""
+
+
+def find_ssh():
+    """The absolute path of the first `ssh` on the PATH, or "": only absolute PATH folders are searched, never the current folder (which
+    Windows' CreateProcess, and shutil.which there, would try first), so a worktree can never supply an ssh."""
+    names = ["ssh"]
+    if os.name == "nt":
+        names = [f"ssh{ext.lower()}" for ext in os.environ.get("PATHEXT", ".EXE").split(os.pathsep) if ext] or ["ssh.exe"]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for n in names:
+            candidate = os.path.join(folder, n)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return ""
+
+
 def worktrees(root):
     """The project's worktrees as git lists them (the main checkout first); [] when git cannot say."""
     try:
@@ -106,9 +127,11 @@ def check_settings(c):
     if not c.sentinel_key:
         raise Refused("[sentinel] key is empty: set the path of the Sentinel's key in saani.toml, outside every repo "
                       "(e.g. ~/.ssh/webshop-sentinel)")
-    problem = config.sentinel_key_problem(c.sentinel_key, (c.root, c.wt_dir, *worktrees(c.root)))
-    if problem:
-        raise Refused(f"[sentinel] key {problem}")
+    places = (c.root, c.wt_dir, *worktrees(c.root))
+    for setting in ("key", "known_hosts"):
+        problem = config.sentinel_path_problem(getattr(c, f"sentinel_{setting}"), places, setting)
+        if problem:
+            raise Refused(f"[sentinel] {setting} {problem}")
 
 
 def check_key_file(path):
@@ -144,9 +167,16 @@ def capped_reader(stream, limit, sink):
     sink["data"], sink["dropped"] = bytes(kept), dropped
 
 
+def without_unfinished_line(data):
+    """(data without its last, unterminated line, the bytes taken off): a stream cut by the cap or by a kill may end inside a value
+    (`ann@exam`, `203.0.113`) that no longer looks like one to the redaction, or inside a UTF-8 character; that line goes whole."""
+    end = data.rfind(b"\n") + 1
+    return data[:end], len(data) - end
+
+
 def run_ssh(argv, timeout, limit):
-    """(return code or None on a timeout, stdout bytes, stderr bytes, dropped bytes) of ssh; each stream kept up to `limit` bytes. No
-    shell; stdin is the null device."""
+    """(return code or None on a timeout, stdout bytes, stderr bytes, stdout bytes dropped, stderr bytes dropped) of ssh; each stream
+    kept up to `limit` bytes. No shell; stdin is the null device."""
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
     out, err = {}, {}
     readers = [threading.Thread(target=capped_reader, args=(proc.stdout, limit, out), daemon=True),
@@ -161,7 +191,7 @@ def run_ssh(argv, timeout, limit):
         code = None
     for r in readers:
         r.join(5)
-    return code, out.get("data", b""), err.get("data", b""), out.get("dropped", 0) + err.get("dropped", 0)
+    return code, out.get("data", b""), err.get("data", b""), out.get("dropped", 0), err.get("dropped", 0)
 
 
 def clean(c, data):
@@ -197,19 +227,23 @@ def run(args):
             raise Refused(problem)
         name = names[0]
         check_settings(c)
+        ssh = find_ssh()
         if args.dry_run:
             print("dry-run: " + " ".join(ssh_argv(c.sentinel_host, c.sentinel_user, c.sentinel_port, "<key>", name,
-                                                  c.sentinel_known_hosts)))
+                                                  known_hosts_path(c), ssh or "ssh")))
             return OK
         key = key_path(c)
         check_key_file(key)
     except Refused as e:
         say(f"refused: {e}")
         return REFUSED
-    argv = ssh_argv(c.sentinel_host, c.sentinel_user, c.sentinel_port, key, name, c.sentinel_known_hosts)
+    if not ssh:
+        say("ssh could not start: no ssh in the folders of the PATH (is OpenSSH's client installed?)")
+        return NO_CONNECTION
+    argv = ssh_argv(c.sentinel_host, c.sentinel_user, c.sentinel_port, key, name, known_hosts_path(c), ssh)
     limit = c.sentinel_max_output_kb * 1024
     try:
-        code, out, err, dropped = run_ssh(argv, c.sentinel_timeout_seconds, limit)
+        code, out, err, out_dropped, err_dropped = run_ssh(argv, c.sentinel_timeout_seconds, limit)
     except OSError as e:
         try:
             why = clean(c, e.strerror or type(e).__name__)
@@ -217,10 +251,18 @@ def run(args):
             why = type(e).__name__
         say(f"ssh could not start ({why}): is OpenSSH's client installed and on the PATH?")
         return NO_CONNECTION
+    cut = 0                                  # bytes of unfinished last lines taken off streams cut by the cap or the kill
+    if out_dropped or code is None:
+        out, n = without_unfinished_line(out)
+        cut += n
+    if err_dropped or code is None:
+        err, n = without_unfinished_line(err)
+        cut += n
     try:
         shown_out, shown_err = clean(c, out), clean(c, err)
     except redact.RedactError as e:
-        say(f"the redaction refused ({e}): nothing of the output of {name} is shown")
+        said = f" (ssh exited {code})" if code == 255 else ""
+        say(f"the redaction refused ({e}): nothing of the output of {name} is shown{said}")
         if code is None:
             say(f"{name} timed out after {c.sentinel_timeout_seconds:g} s and was stopped ([sentinel] timeout_seconds)")
             return TIMEOUT
@@ -232,10 +274,13 @@ def run(args):
     if shown_err:
         sys.stderr.write(shown_err if shown_err.endswith("\n") else shown_err + "\n")
         sys.stderr.flush()
-    if dropped:
-        say(f"output capped at {c.sentinel_max_output_kb} KB per stream: {dropped} bytes dropped ([sentinel] max_output_kb)")
+    unfinished = f", and {cut} bytes of the unfinished last line dropped" if cut else ""
+    if out_dropped or err_dropped:
+        say(f"output capped at {c.sentinel_max_output_kb} KB per stream: {out_dropped + err_dropped} bytes dropped{unfinished} "
+            "([sentinel] max_output_kb)")
     if code is None:
-        say(f"{name} timed out after {c.sentinel_timeout_seconds:g} s and was stopped ([sentinel] timeout_seconds)")
+        say(f"{name} timed out after {c.sentinel_timeout_seconds:g} s and was stopped ([sentinel] timeout_seconds)"
+            + (f"; {cut} bytes of the unfinished last line dropped" if cut and not (out_dropped or err_dropped) else ""))
         return TIMEOUT
     result = exit_for(code)
     if result == OK:

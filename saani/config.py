@@ -277,20 +277,25 @@ def holds_path(outer, inner):
     return a == b or a in b.parents
 
 
-def sentinel_key_problem(key, places):
-    """Why the Sentinel's key path is refused ("" when it is fine; empty is fine here, the command refuses it): it is a path, absolute or
-    `~/...`, with no `%` or `$` (ssh expands both in an identity file's name), and outside each of `places` (a key never lives in a
-    repo). The file itself is not looked at: only the command checks it, and never reads it."""
-    if not key:
+SENTINEL_PATH_EXAMPLES = {"key": "~/.ssh/webshop-sentinel", "known_hosts": "~/.ssh/webshop_known_hosts"}
+
+
+def sentinel_path_problem(value, places, setting="key"):
+    """Why the path of [sentinel] `setting` (key or known_hosts) is refused ("" when it is fine; empty is fine here: the command refuses
+    an empty key, an empty known_hosts is ssh's own): absolute or `~/...`, with no `%` or `$` (ssh expands both in these file names), and
+    outside each of `places` (neither the key nor the file that says which host to trust lives in a repo, where a change could swap
+    it). The file itself is not looked at: only the command checks the key, and never reads it."""
+    if not value:
         return ""
-    if "%" in key or "$" in key:
+    example = SENTINEL_PATH_EXAMPLES[setting]
+    if "%" in value or "$" in value:
         return "must not hold % or $ (ssh would expand them)"
-    p = pathlib.Path(key).expanduser()
+    p = pathlib.Path(value).expanduser()
     if not p.is_absolute():
-        return "must be an absolute path or ~/... (outside every repo, e.g. ~/.ssh/webshop-sentinel)"
+        return f"must be an absolute path or ~/... (outside every repo, e.g. {example})"
     for place in places:
         if holds_path(place, p):
-            return f"is inside {place}: a key never lives in a repo or a worktree; keep it outside, e.g. ~/.ssh/webshop-sentinel"
+            return f"is inside {place}: it never lives in a repo or a worktree; keep it outside, e.g. {example}"
     return ""
 
 
@@ -307,14 +312,15 @@ def check_sentinel(cfg):
         raise SystemExit(f"{where} port must be a whole number from 1 to 65535 (default 22)")
     if not isinstance(cfg.sentinel_key, str):
         raise SystemExit(f"{where} key must be the path of the key (a string), never its content")
-    problem = sentinel_key_problem(cfg.sentinel_key, (cfg.root, cfg.wt_dir))
+    problem = sentinel_path_problem(cfg.sentinel_key, (cfg.root, cfg.wt_dir), "key")
     if problem:
         raise SystemExit(f"{where} key {problem}")
     kh = cfg.sentinel_known_hosts
-    if not isinstance(kh, str) or re.search(r"[\s\"'%$]", kh):
-        raise SystemExit(f"{where} known_hosts must be a path with no space, quote, % or $ (ssh reads the value as a list of files)")
-    if kh:
-        cfg.sentinel_known_hosts = resolve_folder(kh, cfg.base or cfg.root)
+    if not isinstance(kh, str) or re.search(r"[\s\"']", kh):
+        raise SystemExit(f"{where} known_hosts must be a path with no space or quote (ssh reads the value as a list of files)")
+    problem = sentinel_path_problem(kh, (cfg.root, cfg.wt_dir), "known_hosts")
+    if problem:
+        raise SystemExit(f"{where} known_hosts {problem}")
     t = cfg.sentinel_timeout_seconds
     if not isinstance(t, (int, float)) or isinstance(t, bool) or not 0 < t <= SENTINEL_MAX_TIMEOUT:
         raise SystemExit(f"{where} timeout_seconds must be a number of seconds, more than 0 and at most {SENTINEL_MAX_TIMEOUT} (default 60)")

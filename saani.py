@@ -6,7 +6,7 @@
   ci                                            hybrid CI: GitHub Actions within the free minutes, the PC for the rest (saani/ci.py)
   merge [PR] [--deploy [--skip-ci WHY]]        merge the green integration -> production pull request, then relabel and clean up (saani/merge.py)
   deploy [--dry-run] [--skip-ci WHY]            the checks, the deploy, the log read, the prod tag moved, the issues closed (saani/deploy.py)
-  sentinel <name> | --list [--dry-run]          one named diagnostic on the server, its output redacted (saani/sentinel.py)
+  sentinel <name> [--dry-run] | --list          one named diagnostic on the server, its output redacted (saani/sentinel.py)
   kpis                                          the numbers over a window of days (saani/kpis.py)
   release notes <milestone> | --pr N [--short] [--post] the release notes from the GitHub issues; release create <version>: a GitHub release; release pr [--dry-run]: the integration -> production pull request (saani/notes.py)
   doctor [--json] [--why] [--fix [--dry-run]]   the issues whose profile is incorrect (read-only but --fix); exit code 1 when one is (saani/doctor.py)

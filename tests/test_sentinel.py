@@ -11,6 +11,7 @@ from saani import config, sentinel
 
 SCRIPTS = {"disk": "disk space and inventory", "app-errors": "the last application errors"}
 KEY_TEXT = "PRIVATE-KEY-CONTENT-never-shown"
+SSH = "/usr/bin/ssh"
 
 
 def fwd(p):
@@ -60,6 +61,7 @@ def fake(monkeypatch):
     """fake(out=..., err=..., code=..., hang=...): the next ssh is this fake process; the list of those made is returned."""
     made = []
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
+    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
 
     def install(**behaviour):
         def popen(argv, **kwargs):
@@ -74,6 +76,7 @@ def fake(monkeypatch):
 @pytest.fixture
 def no_ssh(monkeypatch):
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
+    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
 
     def popen(*a, **k):
         raise AssertionError("ssh must not start")
@@ -90,7 +93,24 @@ def test_defaults_and_a_full_section_are_read(tmp_path):
                    redact_emails=False, redact_ips=False, redact_extra=["ORD-[0-9]{6}"])
     assert (c.sentinel_host, c.sentinel_user, c.sentinel_port) == ("shop.example.com", "webshop", 2222)
     assert c.sentinel_scripts == SCRIPTS and c.sentinel_redact_extra == ("ORD-[0-9]{6}",)
-    assert os.path.isabs(c.sentinel_known_hosts) and c.sentinel_known_hosts.endswith("webshop_known_hosts")
+    assert c.sentinel_known_hosts == "~/.ssh/webshop_known_hosts"
+    assert os.path.isabs(sentinel.known_hosts_path(c)) and sentinel.known_hosts_path(c).endswith("webshop_known_hosts")
+
+
+def test_known_hosts_is_treated_like_the_key(tmp_path):
+    assert "absolute path or ~/" in refused(tmp_path, known_hosts="config/known_hosts")
+    for inside in (tmp_path / "webshop" / "known_hosts", tmp_path / "webshop-wt" / "12-cart" / "known_hosts"):
+        message = refused(tmp_path, known_hosts=fwd(inside))
+        assert "[sentinel] known_hosts is inside" in message and "never lives in a repo" in message
+    c, _ = setup(tmp_path, known_hosts=fwd(tmp_path / "ssh" / "known_hosts"))
+    assert c.sentinel_known_hosts == fwd(tmp_path / "ssh" / "known_hosts")
+
+
+def test_a_known_hosts_inside_a_worktree_git_lists_is_refused_at_run_time(tmp_path, no_ssh, capsys, monkeypatch):
+    setup(tmp_path, known_hosts=fwd(tmp_path / "elsewhere" / "known_hosts"))
+    monkeypatch.setattr(sentinel, "worktrees", lambda root: [str(tmp_path / "elsewhere")])
+    assert sentinel.run(args("disk")) == sentinel.REFUSED
+    assert "[sentinel] known_hosts is inside" in capsys.readouterr().err
 
 
 def test_an_unknown_sentinel_setting_is_refused(tmp_path):
@@ -152,29 +172,52 @@ def test_a_key_must_be_absolute_or_home_relative_and_never_expandable(tmp_path):
 # ---------------------------------------------------------------- the ssh command
 
 def test_the_ssh_command_without_known_hosts():
-    assert sentinel.ssh_argv("shop.example.com", "webshop", 22, "/keys/webshop-sentinel", "disk", null="NUL") == [
-        "ssh", "-F", "NUL", "-i", "/keys/webshop-sentinel",
+    assert sentinel.ssh_argv("shop.example.com", "webshop", 22, "/keys/webshop-sentinel", "disk", ssh=SSH) == [
+        SSH, "-F", "none", "-i", "/keys/webshop-sentinel",
         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
         "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
         "-T", "-a", "-o", "ForwardAgent=no", "-x", "-o", "ClearAllForwardings=yes",
-        "-o", "StrictHostKeyChecking=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
         "-o", "ConnectTimeout=10", "-p", "22", "-l", "webshop", "--", "shop.example.com", "disk"]
 
 
 def test_the_ssh_command_with_known_hosts():
-    argv = sentinel.ssh_argv("shop.example.com", "webshop", 2222, "<key>", "app-errors", "/etc/webshop/known_hosts", null="/dev/null")
+    argv = sentinel.ssh_argv("shop.example.com", "webshop", 2222, "<key>", "app-errors", "/etc/webshop/known_hosts")
     assert argv == [
-        "ssh", "-F", "/dev/null", "-i", "<key>",
+        "ssh", "-F", "none", "-i", "<key>",
         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
         "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
         "-T", "-a", "-o", "ForwardAgent=no", "-x", "-o", "ClearAllForwardings=yes",
-        "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/etc/webshop/known_hosts",
+        "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "UserKnownHostsFile=/etc/webshop/known_hosts",
         "-o", "ConnectTimeout=10", "-p", "2222", "-l", "webshop", "--", "shop.example.com", "app-errors"]
 
 
-def test_the_user_ssh_config_is_ignored_with_the_os_null_device():
-    assert sentinel.null_device() == os.devnull
-    assert sentinel.ssh_argv("h", "u", 22, "k", "disk")[1:3] == ["-F", os.devnull]
+def test_no_ssh_config_file_is_read():
+    assert sentinel.ssh_argv("h", "u", 22, "k", "disk")[1:3] == ["-F", "none"]
+    assert "devnull" not in open(sentinel.__file__, encoding="utf-8").read()
+
+
+def test_ssh_is_found_only_in_absolute_path_folders_never_the_current_one(tmp_path, monkeypatch):
+    here, bin_dir = tmp_path / "here", tmp_path / "bin"
+    here.mkdir()
+    bin_dir.mkdir()
+    name = "ssh.exe" if os.name == "nt" else "ssh"
+    for folder in (here, bin_dir):
+        (folder / name).write_text("")
+        (folder / name).chmod(0o755)
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATHEXT", ".EXE")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "here", str(bin_dir)]))
+    assert os.path.normcase(sentinel.find_ssh()) == os.path.normcase(str(bin_dir / name))
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "here"]))
+    assert sentinel.find_ssh() == ""
+
+
+def test_no_ssh_on_the_path_is_3_and_starts_nothing(tmp_path, no_ssh, monkeypatch, capsys):
+    setup(tmp_path)
+    monkeypatch.setattr(sentinel, "find_ssh", lambda: "")
+    assert sentinel.run(args("disk")) == sentinel.NO_CONNECTION
+    assert "no ssh in the folders of the PATH" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- the name
@@ -247,7 +290,7 @@ def test_dry_run_prints_the_command_with_key_shown_and_never_opens_the_key(tmp_p
     monkeypatch.setattr(os, "open", lambda f, *a, **k: opened.append(f) or real_os_open(f, *a, **k))
     assert sentinel.run(args("disk", dry_run=True)) == 0
     out = capsys.readouterr().out
-    assert out.startswith("dry-run: ssh -F ") and "-i <key>" in out and out.rstrip().endswith("-- shop.example.com disk")
+    assert out.startswith(f"dry-run: {SSH} -F none ") and "-i <key>" in out and "UpdateHostKeys=no" in out and out.rstrip().endswith("-- shop.example.com disk")
     assert fwd(key) not in out and str(key) not in out and "webshop-sentinel" not in out
     assert not [f for f in opened if "webshop-sentinel" in str(f)]
 
@@ -326,7 +369,7 @@ def test_ssh_runs_as_a_list_without_a_shell_and_with_the_key_path(tmp_path, fake
     p = made[0]
     assert isinstance(p.argv, list) and p.kwargs.get("shell") is False
     assert p.kwargs.get("stdin") == subprocess.DEVNULL
-    assert p.argv == sentinel.ssh_argv("shop.example.com", "webshop", 22, str(key), "disk")
+    assert p.argv == sentinel.ssh_argv("shop.example.com", "webshop", 22, str(key), "disk", ssh=SSH)
     captured = capsys.readouterr()
     assert "Filesystem 50G used 20G" in captured.out and "disk ran and exited 0" in captured.err
 
@@ -357,6 +400,7 @@ def test_a_255_names_the_settings_but_never_the_key_path(tmp_path, fake, capsys)
 def test_ssh_that_cannot_start_is_3_and_its_error_text_is_redacted(tmp_path, monkeypatch, capsys):
     setup(tmp_path)
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
+    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
 
     def popen(*a, **k):
         raise FileNotFoundError(2, "not found: /srv/webshop/bin/ssh for ops@shop.example.com")
@@ -381,9 +425,41 @@ def test_the_output_is_capped_and_says_so(tmp_path, fake, capsys):
     fake(out=b"a" * 700 + b"\n" + b"b" * 3000, err=b"c" * 1500)
     assert sentinel.run(args("disk")) == 0
     captured = capsys.readouterr()
-    assert "b" * 400 not in captured.out and captured.out.count("b") <= 1024
-    assert "c" * 1025 not in captured.err
-    assert "output capped at 1 KB" in captured.err and f"{(701 + 3000 - 1024) + (1500 - 1024)} bytes dropped" in captured.err
+    assert "a" * 700 in captured.out and "b" not in captured.out      # the cut line of b's goes whole
+    assert "ccc" not in captured.err                                  # stderr was one unfinished line
+    assert "output capped at 1 KB" in captured.err and f"{(3701 - 1024) + (1500 - 1024)} bytes dropped" in captured.err
+    assert f"and {(1024 - 701) + 1024} bytes of the unfinished last line dropped" in captured.err
+
+
+def test_a_value_cut_by_the_cap_never_prints_in_part(tmp_path, fake, capsys):
+    setup(tmp_path, max_output_kb=1)
+    head = b"x" * 999 + b"\n"
+    line = b"user ann.lindqvist@example.com from 203.0.113.7\n"
+    assert (head + line)[:1024].endswith(b"ann.lindqvist@examp")  # the cap falls inside the email
+    fake(out=head + line + b"more\n" * 100)
+    assert sentinel.run(args("disk")) == 0
+    captured = capsys.readouterr()
+    for part in ("ann.lindqvist", "ann", "lindqvist", "@exam", "user "):
+        assert part not in captured.out, part
+
+
+def test_a_value_cut_by_the_timeout_never_prints_in_part(tmp_path, fake, capsys):
+    setup(tmp_path, timeout_seconds=1)
+    fake(out=b"started\nuser ann.lindqvist@exam", err=b"seen 203.0.113", hang=True)
+    assert sentinel.run(args("disk")) == sentinel.TIMEOUT
+    captured = capsys.readouterr()
+    assert "started" in captured.out
+    for part in ("ann.lindqvist", "@exam", "203.0.113"):
+        assert part not in captured.out + captured.err, part
+    assert "timed out after 1 s" in captured.err and "bytes of the unfinished last line dropped" in captured.err
+
+
+def test_a_refused_redaction_after_ssh_255_says_so(tmp_path, fake, capsys):
+    setup(tmp_path)
+    fake(err=b"kex error\x00", code=255)
+    assert sentinel.run(args("disk")) == sentinel.REDACTION
+    err = capsys.readouterr().err
+    assert "the redaction refused" in err and "ssh exited 255" in err and "kex error" not in err
 
 
 def test_both_streams_are_redacted_with_the_project_switches_and_extras(tmp_path, fake, capsys):
