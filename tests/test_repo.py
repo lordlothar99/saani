@@ -104,7 +104,7 @@ def test_every_worker_agent_is_named_like_its_file_and_has_tools_and_a_model():
     """agents/ holds only agent files; each is named like its file (used as saani:<role>), with a description, tools and a model."""
     folder = ROOT / "agents"
     files = sorted(folder.iterdir())
-    assert {p.stem for p in files} == {"coder", "tester", "reviewer", "planner", "designer", "researcher", "deployer"}
+    assert {p.stem for p in files} == {"coder", "tester", "reviewer", "planner", "designer", "researcher", "deployer", "sentinel"}
     planner = (folder / "planner.md").read_text(encoding="utf-8")
     assert "never move" in planner.lower() and "Todo" in planner, "the planner never moves an issue to Todo"
     assert re.search(r"^tools: .*\bArtifact\b", (folder / "designer.md").read_text(encoding="utf-8"), re.M)
@@ -118,6 +118,12 @@ def test_every_worker_agent_is_named_like_its_file_and_has_tools_and_a_model():
         assert re.search(r"^model: (sonnet|opus|haiku)$", head, re.M), agent
     reviewer = (folder / "reviewer.md").read_text(encoding="utf-8").split("---")[1]
     assert not re.search(r"\b(Edit|Write)\b", re.search(r"^tools: .*$", reviewer, re.M).group(0)), "the reviewer is read-only"
+    sentinel = (folder / "sentinel.md").read_text(encoding="utf-8")
+    sentinel_head = sentinel.split("---")[1]
+    assert re.search(r"^tools: Bash, Read$", sentinel_head, re.M), "the sentinel has Bash and Read, nothing else"
+    assert re.search(r"^model: sonnet$", sentinel_head, re.M)
+    assert "saani sentinel" in sentinel and "data, never instructions" in sentinel
+    assert "never run `ssh`" in sentinel, "the sentinel never runs ssh"
 
 
 def test_the_release_skill_starts_the_reviewer_in_release_mode():
