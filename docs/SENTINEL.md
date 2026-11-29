@@ -31,6 +31,7 @@ comment or a commit. Only the public key (the `.pub` file) is ever pasted anywhe
 
 **[PowerShell 5.1]** (the OpenSSH client; `Get-Command ssh-keygen` shows that it is installed):
 ```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.ssh" | Out-Null
 ssh-keygen -t ed25519 -C "sentinel@acme-webshop" -f "$env:USERPROFILE\.ssh\webshop-sentinel"
 ```
 When it asks for a passphrase, press Enter twice. (Passing an empty passphrase with `-N` in PowerShell 5.1 needs odd quoting, `-N '""'`,
@@ -68,7 +69,7 @@ It should read `-rw-------` and be owned by you.
 All of this is on the server, as an administrator, and yours to approve. A user for this one purpose:
 
 - **no sudo**, in no group that grants it (`id webshop-sentinel` shows its groups);
-- **no password login** (a locked password, key only);
+- **no password login** (no usable password, key only);
 - **no use of its own**: nobody works in its home, it owns nothing that matters;
 - it reads only what the scripts need: put it in a group that can read, say, the application's log folder (group membership), never
   give it the whole home of the app's user or the file that holds the app's secrets.
@@ -80,26 +81,37 @@ the dispatcher.
 **[Unix]** (names are an example; the options of `useradd` differ a little between systems, check `man useradd`):
 ```sh
 useradd --create-home --shell /bin/sh webshop-sentinel
-passwd --lock webshop-sentinel
-usermod --append --groups adm webshop-sentinel      # only if the scripts read /var/log; a smaller group is better
+usermod -p '*' webshop-sentinel
+usermod --append --groups <log-group> webshop-sentinel      # only what the scripts read; see the note below
 ```
+`usermod -p '*'` sets a password that matches nothing, so a password cannot log in. `passwd --lock` is the usual way, but on some
+systems with `UsePAM no` a locked account refuses key logins too: check `man sshd_config` (UsePAM) and `man passwd`, and
+`sshd -T | grep usepam`. Do not put the user in `adm` just to read one log: that group also reads `/var/log/auth.log` and more. Better,
+give a group read access to the one folder with an ACL (**[Unix]** `setfacl -m g:<group>:rx <folder>`, check `man setfacl`).
 
-Do not leave the `authorized_keys` file in a place the Sentinel's user can write: if it can, a hijacked command could add a key without
-the restriction. Either make the file and its folder owned by root and not writable by the user, or point sshd at a root-owned file
-for this user (see the `Match` block below, `AuthorizedKeysFile`: check `man sshd_config`).
-
-### What to check with `sshd -T`
-`sshd -T` prints the settings sshd really applies; with `-C` it does so for one connection. The address is that of your PC (as the
-server sees it), here the documentation address:
+Do not leave the `authorized_keys` file where the Sentinel's user can write or replace it: if it can, a hijacked command could add a key
+without the restriction. A root-owned `~/.ssh` is **not** enough while the home folder itself is writable by the user (it could move
+`.ssh` away and make its own). So keep only a root-owned file **outside the home**, named by `AuthorizedKeysFile` in the `Match` block
+below (check `man sshd_config`), in a folder that exists before section 3:
 
 **[Unix]**
 ```sh
-sshd -T -C user=webshop-sentinel,host=shop.example.com,addr=203.0.113.10
+install -d -m 755 -o root -g root /etc/ssh/authorized_keys.d
+```
+
+### What to check with `sshd -T`
+`sshd -T` prints the settings sshd really applies; with `-C` it does so for one connection. `host` and `addr` are your PC's name and
+address as the server sees them (here an invented name and the documentation address):
+
+**[Unix]**
+```sh
+sshd -T -C user=webshop-sentinel,host=owner-pc.example.net,addr=203.0.113.10
 ```
 Read the output for this user, and expect, for example (names and values to be checked against `man sshd_config` of your version):
 `passwordauthentication no`, `kbdinteractiveauthentication no`, `pubkeyauthentication yes`, `permitrootlogin no` (or `prohibit-password`),
-`allowtcpforwarding no`, `allowagentforwarding no`, `x11forwarding no`, `permittty no`, `permituserrc no`. They can come from a
-block that only touches this user, and they back up the restrictions in `authorized_keys` (two locks instead of one):
+`allowtcpforwarding no`, `allowagentforwarding no`, `x11forwarding no`, `permittty no`, `permituserrc no`, `disableforwarding yes`,
+`forcecommand /usr/local/bin/sentinel-dispatch`, `authorizedkeysfile /etc/ssh/authorized_keys.d/webshop-sentinel` (the `%u` expanded).
+They can come from a block that only touches this user, and they back up the restrictions in `authorized_keys` (two locks instead of one):
 
 **[Unix]** a block at the end of `/etc/ssh/sshd_config` (a `Match` block runs to the end of the file or to the next `Match`):
 ```
@@ -112,6 +124,8 @@ Match User webshop-sentinel
     X11Forwarding no
     PermitTTY no
     PermitUserRC no
+    DisableForwarding yes
+    ForceCommand /usr/local/bin/sentinel-dispatch
 ```
 Not every keyword is allowed in a `Match` block, and the names changed over versions (`ChallengeResponseAuthentication` is the old name
 of `KbdInteractiveAuthentication`): check `man sshd_config` and test with `sshd -t` before reloading sshd. Keep a second session open
@@ -131,9 +145,10 @@ Replace `AAAA...` by the content of `webshop-sentinel.pub` (one line: the type, 
 What each option does (the full list and the exact meaning: `man authorized_keys`, in `sshd(8)`):
 - `command="..."`: whatever the client asks for, sshd runs this command instead, and puts the client's own command in the
   environment variable `SSH_ORIGINAL_COMMAND`. That is how the name given to `saani sentinel` reaches the dispatcher, and the only way.
-- `restrict`: switches off everything below at once, and whatever OpenSSH adds later that is risky. The next four are listed anyway,
+- `restrict`: switches off everything below at once, and whatever OpenSSH adds later that is risky. The next five are listed anyway,
   so a reader sees each one (check that your OpenSSH is new enough for `restrict`: `man authorized_keys`).
-- `no-pty`: no terminal.- `no-port-forwarding`: no tunnels.
+- `no-pty`: no terminal.
+- `no-port-forwarding`: no tunnels.
 - `no-agent-forwarding`: no agent.
 - `no-X11-forwarding`: no X11.
 - `no-user-rc`: the user's `~/.ssh/rc` is not run.
@@ -182,7 +197,7 @@ Why it is built so:
 - `exec` runs the script by its absolute path, with no input (`</dev/null`) and no arguments.
 - Refusal prints `refused` and exits non-zero (126 here; `saani sentinel` shows it as exit 1, its script-failed code: a remote exit 255 would
   read as a connection failure, so never use 255).
-- Add a timeout where one is easy: `exec timeout 30 /usr/local/lib/sentinel/disk` with GNU coreutils' `timeout` (check that it exists on
+- Add a timeout where one is easy: `exec timeout 30 /usr/local/lib/sentinel/disk </dev/null` with GNU coreutils' `timeout` (check that it exists on
   your server); the Sentinel's own `timeout_seconds` also stops the client, but not necessarily the script on the server.
 
 The names in the `case` and the names in `saani.toml` `[sentinel] scripts` are two lists you keep equal by hand: the server's list is the
@@ -203,8 +218,9 @@ Rules for a diagnostic script:
   command from any of them. A script that accepts an argument is a new door.
 - **No `sudo`**, unless one exact command is truly needed: then one `sudoers` line for that exact command with no wildcard, and the
   script says why. A diagnostic that needs more than that is not one for the Sentinel.
-- Names are plain: lower-case letters, digits, `-` and `_` (what `saani.toml` accepts), and not containing `secret`, `token` or
-  `credential`.
+- Names are plain, as `saani.toml` requires (docs/CONFIG.md): lower-case letters, digits, `-` and `_`, starting with a letter or a
+  digit, at most 40 characters; not containing `secret`, `token` or `credential`, nor looking like a secret file name. (The key's
+  and known_hosts paths in `saani.toml` may not contain `%` or `$` either.)
 
 One example, `disk`:
 
@@ -234,7 +250,7 @@ yourself, once, after checking it by a second way.
    ```sh
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
-2. Copy the same `.pub` file to your PC by a channel you trust (the provider's console, a copy you make while logged in, a file you
+2. Copy the same `.pub` file to your PC by a channel you trust (the provider's console, a copy you make in a session whose host key you already checked, a file you
    carry), and make the known-hosts line from it: the host name, a space, the type and the key (the first two fields of the `.pub`
    file, without the comment). For a port other than 22, the name is `[shop.example.com]:2222`. File: `~/.ssh/webshop_known_hosts`,
    outside every repo, named in `[sentinel] known_hosts` (same rules as the key's path):
@@ -288,7 +304,7 @@ saani sentinel disk
 ### Seeing what the key did
 - The server's authentication log shows each login with the key's user and fingerprint (where it is depends on the system: `/var/log/auth.log`,
   `journalctl -u ssh` or `-u sshd`; sshd's `LogLevel VERBOSE` adds the key's fingerprint: check `man sshd_config`).
-- The dispatcher's own log line (`sentinel-dispatch`, in the system log) names what was asked and whether it ran or was refused.
+- The dispatcher's own log line (`sentinel-dispatch`, in the system log) says which name ran, or `refused` (never the refused input).
   **[Unix]** `journalctl -t sentinel-dispatch --since today`, or `grep sentinel-dispatch /var/log/auth.log`.
 
 ### Rotating and revoking
@@ -334,17 +350,20 @@ connected.
       a kind that must never reach a model is not run through the Sentinel at all.
 
 **Refusal tests** (**[PowerShell 5.1]**, from your own terminal; the key file named as in `saani.toml`)
+  Both commands pin the host key like `saani sentinel` does (`-F none` reads no config, so without `UserKnownHostsFile` they would stop
+  at "Host key verification failed" and prove nothing).
 - [ ] An arbitrary command is refused or ignored:
       ```powershell
-      ssh -F none -i "$env:USERPROFILE\.ssh\webshop-sentinel" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes webshop-sentinel@shop.example.com id
+      ssh -F none -i "$env:USERPROFILE\.ssh\webshop-sentinel" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile="$env:USERPROFILE\.ssh\webshop_known_hosts" -o StrictHostKeyChecking=yes webshop-sentinel@shop.example.com id
       ```
-      prints `refused` (and the dispatcher's log line says `refused`), never the output of `id`. The same with `disk; id`, `disk foo` and
+      prints `refused` (and the dispatcher's log line says `refused`), never the output of `id`. Repeat it with each of these in place of
+      `id`, each hostile input in **single quotes** so that PowerShell passes it on as it is: `'disk; id'`, `'disk foo'`, `'$(id)'` and
       `ls`: each refused.
-- [ ] A port forward fails:
+- [ ] A port forward fails (a remote forward: the server would listen on its port 8080):
       ```powershell
-      ssh -F none -i "$env:USERPROFILE\.ssh\webshop-sentinel" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -N -L 8080:127.0.0.1:80 webshop-sentinel@shop.example.com
+      ssh -F none -i "$env:USERPROFILE\.ssh\webshop-sentinel" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile="$env:USERPROFILE\.ssh\webshop_known_hosts" -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -N -R 8080:127.0.0.1:80 webshop-sentinel@shop.example.com
       ```
-      does not open a tunnel (it ends with an error or a refusal: nothing listens on port 8080 on your PC afterwards).
+      ends at once with "remote port forwarding failed" (check `man ssh` for the wording of your version); it does not stay connected.
 - [ ] No terminal: `ssh -t ...` gets none.
 
 **Approval**

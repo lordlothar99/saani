@@ -73,7 +73,7 @@ The invented project acme/webshop, its server `shop.example.com`:
 ```toml
 [sentinel]
 host = "shop.example.com"
-user = "webshop"
+user = "webshop-sentinel"                   # the dedicated user, not the app's account
 key = "~/.ssh/webshop-sentinel"            # outside every repo; the setup on the server is the project owner's
 known_hosts = "~/.ssh/webshop_known_hosts"
 scripts = { disk = "disk space and inventory", app-errors = "the last application errors" }
