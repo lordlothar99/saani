@@ -71,7 +71,7 @@ flowchart TB
 ```
 
 ## Commands
-`python -I saani.py <command>`, from inside the project's checkout (README, "Install", for a shorter `saani`).
+`python -I saani.py <command>`, from inside the project's checkout ([INSTALL.md](INSTALL.md) for a shorter `saani`).
 
 | Command | What it does |
 |---|---|
