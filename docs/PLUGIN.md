@@ -22,7 +22,7 @@ The coder, the tester and the reviewer never `cd`: they name the worktree (file 
 |---|---|---|
 | Coder | Sonnet, Opus for hard issues | writes the change for one issue in its own worktree |
 | Tester | Haiku | drives `saani test`, reports only failures and what they mean |
-| Reviewer | Opus | reviews the diff with fresh eyes, never the coder's reasoning |
+| Reviewer | Sonnet, Opus for guard, landing, CI, deploy, security | reviews the diff with fresh eyes, never the coder's reasoning; the model is the line `saani comment <n> review` prints (`reviewer model: ...`), `agents/reviewer.md` keeps Opus as the default |
 | Planner | Sonnet | writes the plan in GitHub: rewrites an issue's body (a body file and `gh issue edit --body-file`), sets its Type, creates and links sub-issues, posts the owner's questions (`saani comment <n> question`); never moves an issue to Todo, never changes a milestone; for attended sessions, since an auto run's guard refuses body edits |
 | Designer | Sonnet | owns the sync of a page between the repo and its Claude Design artifact ([DESIGN-SYNC.md](DESIGN-SYNC.md)), with the Artifact tool; comments a real conflict as a question with both versions |
 | Researcher | Sonnet | reads docs, releases and code, brings back the answer |
