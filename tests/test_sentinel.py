@@ -323,6 +323,14 @@ def test_dry_run_prints_the_command_with_key_shown_and_never_opens_the_key(tmp_p
     assert not [f for f in opened if "webshop-sentinel" in str(f)]
 
 
+def test_the_run_searches_ssh_outside_the_checkout_and_the_worktrees(tmp_path, no_ssh, monkeypatch):
+    c, _ = setup(tmp_path)
+    seen = []
+    monkeypatch.setattr(sentinel, "find_ssh", lambda skip=(): seen.append(tuple(skip)) or SSH)
+    assert sentinel.run(args("disk", dry_run=True)) == 0
+    assert seen and c.root in seen[0] and c.wt_dir in seen[0]
+
+
 def test_an_empty_key_is_refused_with_what_to_set(tmp_path, no_ssh, capsys):
     setup(tmp_path, key="")
     assert sentinel.run(args("disk")) == sentinel.REFUSED
