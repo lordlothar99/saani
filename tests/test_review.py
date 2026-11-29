@@ -142,6 +142,21 @@ def test_the_review_comment_prints_the_model(branch, monkeypatch, capsys):
     assert "reviewer model: opus (label security)" in capsys.readouterr().out
 
 
+def test_no_worktree_says_the_diff_was_not_checked():
+    assert review.model(None, set()) == ("sonnet", "no worktree found, diff not checked")
+    assert review.model_line(None, set()) == "reviewer model: sonnet (no worktree found, diff not checked)"
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_review_comment_prints_opus_for_a_worktree_with_an_always_whole_file(branch, git, monkeypatch, capsys, dry_run):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    monkeypatch.setattr(comments, "post", lambda *a, **k: True)
+    monkeypatch.setattr(comments, "issue_state", lambda n, io=None: (set(), []))
+    commit(branch, git, "saani/guard.py", "g = 1\n")
+    comments.cmd_comment(SimpleNamespace(issue=5, kind="review", field=[], text="", worktree=None, dry_run=dry_run))   # found by the issue's number
+    assert "reviewer model: opus (saani/guard.py)" in capsys.readouterr().out
+
+
 def test_a_worktree_is_for_the_review_kind_only():
     args = SimpleNamespace(issue=5, kind="progress", field=[], text="", worktree="x", dry_run=True)
     with pytest.raises(SystemExit, match="review kind only"):

@@ -79,7 +79,7 @@ def model(cwd, labels, base=None):
         return "opus", hit[0]
     if "security" in (labels or ()):
         return "opus", "label security"
-    return "sonnet", None
+    return "sonnet", None if cwd else "no worktree found, diff not checked"
 
 
 def model_line(cwd, labels, base=None):

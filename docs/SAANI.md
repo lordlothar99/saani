@@ -692,9 +692,11 @@ at HEAD is the review being done now (the comment is posted when a review begins
 branch changes that match `[review] always_whole` (docs/CONFIG.md; by default Saani's guard, landing, CI, merge and deploy code, hooks,
 `bin/` and workflows) are always printed whole, after the range. `--worktree` on another comment kind is refused. The reviewer
 names the range in its review and re-reads in full a file the earlier review covered that the new commits touch. GitHub is the record:
-nothing is cached on the PC. `saani comment <n> review` (also with `--dry-run`) then prints the reviewer's model, one line: `reviewer model:
-opus (saani/guard.py)` when the diff touches a path of `[review] always_whole` (the first one is named) or the issue has the label
-`security` (`opus (label security)`), else `reviewer model: sonnet`; the main session starts the reviewer with it. A merge of the integration branch into the branch after the review brings that branch's changes into the range.
+nothing is cached on the PC. A merge of the integration branch into the branch after the review brings that branch's changes into the range.
+`saani comment <n> review` (also with `--dry-run`) prints the reviewer's model, one line: `reviewer model: opus (saani/guard.py)` when
+the diff touches a path of `[review] always_whole` (the first one is named) or the issue has the label `security` (`opus (label
+security)`), else `reviewer model: sonnet`; with no worktree found the diff is not checked and the line says so (`sonnet (no worktree
+found, diff not checked)`). The main session starts the reviewer with that model.
 
 ### Status comments
 `saani comment <n> <kind>` writes a comment in the shape of `.github/COMMENT_KINDS.md` (heading, `--field KEY=VALUE` as a one-row table,
