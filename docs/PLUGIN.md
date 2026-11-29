@@ -82,7 +82,9 @@ is docs/DESIGN-SYNC.md.
 `claude -p` stops its background tasks 10 minutes after the last turn and exits, and the away run has its coders in the background. So
 `saani auto away` starts the session with `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` (wait indefinitely) and the skill's away part tells it
 to keep its turn open until the coders are done. It also warns when Claude Code does not trust the main folder yet: open Claude Code there
-once and accept the dialog. The mechanics (the command by hand, the trust check, the process id) are in docs/SAANI.md, "An auto run".
+once and accept the dialog. The session's model is `saani auto away --model <model>` (`/saani:auto away --model <model>`), else `[auto] model` of
+`saani.toml` (`sonnet`, `opus`, `haiku` or a full `claude-...` id), else none: no `--model` is passed and the machine's default runs. The
+model is recorded in the run's record and shown by `saani auto status` and `saani auto report` ("the machine's default" when none). The mechanics (the command by hand, the trust check, the process id) are in docs/SAANI.md, "An auto run".
 
 The ceiling setting is not enough (#111): `claude -p` also exits as soon as a turn ends with no tool call, and a session that says "I am
 waiting for the coder" ends exactly like that. So while an issue is in flight the session waits in a Bash call that returns: `saani auto

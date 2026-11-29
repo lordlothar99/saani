@@ -1004,6 +1004,24 @@ def test_the_record_status_and_report_say_the_model(world, monkeypatch):
     assert "| Model | the machine's default |" in auto.render_report({**rec, "model": None}, auto.utc_now(), [], {}, {}, [], "c")
 
 
+def test_a_here_run_an_old_record_and_a_stale_variable_are_told_apart(world, monkeypatch):
+    argv = ["claude", "-p", "x"]
+    assert auto.by_hand(argv, windows=True, model="opus").endswith("; claude -p x; Remove-Item Env:SAANI_AUTO_MODEL")
+    assert "Remove-Item" not in auto.by_hand(argv, windows=True) and "Remove-Item" not in auto.by_hand(argv, windows=False, model="opus")
+    now = auto.utc_now()
+    assert auto.model_shown({"mode": "here", "model": None}) == "the owner's session"
+    assert "model:   the owner's session" in auto.status_text(record(world, mode="here", model=None))
+    assert "| Model | the owner's session |" in auto.render_report(record(world, mode="here", model=None), now, [], {}, {}, [], "c")
+    assert auto.model_shown({"mode": "away"}) == "unknown"                              # written before the model was recorded
+    assert auto.model_shown({"mode": "away", "model": None}) == "the machine's default"
+    monkeypatch.setenv(auto.MODEL_VAR, "not a model; rm")
+    assert auto.env_model() is None                                                     # a value that is no model is read as none
+    auto.cmd_on(args())
+    assert auto.read_record()["model"] is None
+    monkeypatch.setenv(auto.MODEL_VAR, "claude-opus-4-1")
+    assert auto.env_model() == "claude-opus-4-1"
+
+
 def test_the_model_belongs_to_away_and_watch_only(world):
     with pytest.raises(SystemExit, match="--model belongs to `saani auto away` and `saani auto watch`"):
         core.cmd_auto(type("A", (), {"action": "status", "folder": None, "id": None, "json": False, "limit": None, "only": None,

@@ -616,6 +616,25 @@ def cmd_wait(args):
 # ---------------------------------------------------------------- the run: saani auto on | off | status | report
 
 MACHINE_MODEL = "the machine's default"      # what status and report print for a run started without a model
+OWNER_MODEL = "the owner's session"          # a `here` run has no model of its own: it runs in the owner's session
+UNKNOWN_MODEL = "unknown"                    # a record written before the model was recorded
+
+
+def model_shown(rec):
+    """What status and report say of the run's model."""
+    if rec.get("mode") == "here":
+        return OWNER_MODEL
+    if "model" not in rec:
+        return UNKNOWN_MODEL
+    return rec["model"] or MACHINE_MODEL
+
+
+def env_model():
+    """The model the away session was started with (its environment), checked; a value that is no model is read as none."""
+    try:
+        return config.check_model(os.environ.get(MODEL_VAR), MODEL_VAR) or None
+    except SystemExit:
+        return None
 RECORD = "saani-auto-run.json"      # in the repository's shared git folder: one run per repository, git never tracks it
 LIMITS = {"refusals": 40, "same_reason": 10, "hours": 10}   # the stop rules, in one place (docs/SAANI.md, An auto run); a run copies them at `on`
 LIMIT_WORDS = {"refusals": "refusals in total", "same_reason": "refusals for the same reason in a row", "hours": "hours"}
@@ -963,7 +982,7 @@ def cmd_on(args):
     here_mode = bool(getattr(args, "here", False))
     rec = {"id": run_id, "started": stamp(now), "folder": str(folder), "deploy": bool(args.deploy), "limits": dict(LIMITS),
            "mode": "here" if here_mode else "away",
-           "model": None if here_mode else (os.environ.get(MODEL_VAR) or None)}     # the main session's model, as `away` started it; null: none given
+           "model": None if here_mode else env_model()}     # the main session's model, as `away` started it; null: none given
     token = os.environ.get(WATCH_VAR)
     if token and not here_mode:
         rec["watch"] = token          # the watcher that started this session (#67): only it ends this record; written here and nowhere else
@@ -1000,7 +1019,7 @@ def status_text(rec, now=None):
     by = refusals_by_reason(rec["id"])
     lines = [f"auto run {rec['id']}", f"  started: {rec['started']}, elapsed {duration((now - started).total_seconds())}",
              f"  folder:  {rec.get('folder')}", f"  deploy:  {'yes' if rec.get('deploy') else 'no'}",
-             f"  model:   {rec.get('model') or MACHINE_MODEL}",
+             f"  model:   {model_shown(rec)}",
              f"  refusals: {got['refusals']}" + (": " + ", ".join(f"{r} {n}" for r, n in sorted(by.items(), key=lambda x: -x[1])) if by else ""),
              "  limits (a stop at any of them):"]
     for k in LIMITS:
@@ -1292,7 +1311,7 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
     out = [f"# Auto run {rec['id']}", "", "| | |", "|---|---|", f"| Start | {rec['started']} |", f"| End | {stamp(now)} |",
            f"| Duration | {duration((now - started).total_seconds())} |", f"| Stopped by | {why} |", f"| Id | {rec['id']} |",
            f"| Folder | {esc(folder)} |", f"| Deploy | {'the owner started the run so' if rec.get('deploy') else 'no'} |",
-           f"| Model | {esc(rec.get('model') or MACHINE_MODEL)} |", "",
+           f"| Model | {esc(model_shown(rec))} |", "",
            f"## Issues landed on the integration branch ({len(landed)})"]
     out += [f"- #{n} {esc(title) or esc(subject)}" for n, title, subject in landed] or ["- none"]
     if end and end.get("error"):
@@ -1396,7 +1415,9 @@ def away_env(environ=None, token=None, model=""):
 def by_hand(argv, windows=None, model=""):
     """The command to type for an away run, with the variables the started session gets (PowerShell 5.1 on Windows, else sh)."""
     if os.name == "nt" if windows is None else windows:
-        return f"$env:{WAIT_VAR}='0'; " + (f"$env:{MODEL_VAR}='{model}'; " if model else "") + shown(argv)
+        # the variable is set in the owner's window: removed after the run's command, so a later start by hand cannot record a stale model
+        return (f"$env:{WAIT_VAR}='0'; " + (f"$env:{MODEL_VAR}='{model}'; " if model else "") + shown(argv)
+                + (f"; Remove-Item Env:{MODEL_VAR}" if model else ""))
     return f"{WAIT_VAR}=0 " + (f"{MODEL_VAR}={model} " if model else "") + shown(argv)
 
 
