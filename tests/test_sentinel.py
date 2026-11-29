@@ -61,7 +61,7 @@ def fake(monkeypatch):
     """fake(out=..., err=..., code=..., hang=...): the next ssh is this fake process; the list of those made is returned."""
     made = []
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
-    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
+    monkeypatch.setattr(sentinel, "find_ssh", lambda skip=(): SSH)
 
     def install(**behaviour):
         def popen(argv, **kwargs):
@@ -76,7 +76,7 @@ def fake(monkeypatch):
 @pytest.fixture
 def no_ssh(monkeypatch):
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
-    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
+    monkeypatch.setattr(sentinel, "find_ssh", lambda skip=(): SSH)
 
     def popen(*a, **k):
         raise AssertionError("ssh must not start")
@@ -213,9 +213,37 @@ def test_ssh_is_found_only_in_absolute_path_folders_never_the_current_one(tmp_pa
     assert sentinel.find_ssh() == ""
 
 
+def test_ssh_in_a_folder_inside_a_worktree_is_not_taken(tmp_path, monkeypatch):
+    worktree, system = tmp_path / "wt", tmp_path / "system"
+    venv = worktree / ".venv" / "Scripts"
+    venv.mkdir(parents=True)
+    system.mkdir()
+    name = "ssh.exe" if os.name == "nt" else "ssh"
+    for folder in (venv, system):
+        (folder / name).write_text("")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv), str(system)]))
+    assert os.path.normcase(sentinel.find_ssh(skip=(worktree,))) == os.path.normcase(str(system / name))
+    monkeypatch.setenv("PATH", str(venv))
+    assert sentinel.find_ssh(skip=(worktree,)) == ""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PATHEXT and cmd.exe are Windows only")
+def test_on_windows_only_ssh_exe_is_taken_never_a_cmd_or_bat(tmp_path, monkeypatch):
+    early, late = tmp_path / "early", tmp_path / "late"
+    early.mkdir()
+    late.mkdir()
+    for n in ("ssh.cmd", "ssh.bat", "ssh.com"):
+        (early / n).write_text("")
+    (late / "ssh.exe").write_text("")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(early), str(late)]))
+    assert os.path.normcase(sentinel.find_ssh()) == os.path.normcase(str(late / "ssh.exe"))
+
+
 def test_no_ssh_on_the_path_is_3_and_starts_nothing(tmp_path, no_ssh, monkeypatch, capsys):
     setup(tmp_path)
-    monkeypatch.setattr(sentinel, "find_ssh", lambda: "")
+    monkeypatch.setattr(sentinel, "find_ssh", lambda skip=(): "")
     assert sentinel.run(args("disk")) == sentinel.NO_CONNECTION
     assert "no ssh in the folders of the PATH" in capsys.readouterr().err
 
@@ -400,7 +428,7 @@ def test_a_255_names_the_settings_but_never_the_key_path(tmp_path, fake, capsys)
 def test_ssh_that_cannot_start_is_3_and_its_error_text_is_redacted(tmp_path, monkeypatch, capsys):
     setup(tmp_path)
     monkeypatch.setattr(sentinel, "worktrees", lambda root: [])
-    monkeypatch.setattr(sentinel, "find_ssh", lambda: SSH)
+    monkeypatch.setattr(sentinel, "find_ssh", lambda skip=(): SSH)
 
     def popen(*a, **k):
         raise FileNotFoundError(2, "not found: /srv/webshop/bin/ssh for ops@shop.example.com")

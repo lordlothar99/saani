@@ -91,20 +91,34 @@ def known_hosts_path(c):
     return str(pathlib.Path(c.sentinel_known_hosts).expanduser()) if c.sentinel_known_hosts else ""
 
 
-def find_ssh():
-    """The absolute path of the first `ssh` on the PATH, or "": only absolute PATH folders are searched, never the current folder (which
-    Windows' CreateProcess, and shutil.which there, would try first), so a worktree can never supply an ssh."""
-    names = ["ssh"]
-    if os.name == "nt":
-        names = [f"ssh{ext.lower()}" for ext in os.environ.get("PATHEXT", ".EXE").split(os.pathsep) if ext] or ["ssh.exe"]
+def inside(folder, places):
+    """Whether `folder` is one of `places` or under one of them (paths resolved; a place that cannot be resolved is skipped)."""
+    try:
+        f = pathlib.Path(folder).resolve()
+    except (OSError, RuntimeError):
+        return True                                   # cannot tell: treat it as inside, it is not searched
+    for p in places:
+        try:
+            if f.is_relative_to(pathlib.Path(p).resolve()):
+                return True
+        except (OSError, RuntimeError, TypeError):
+            continue
+    return False
+
+
+def find_ssh(skip=()):
+    """The absolute path of the first ssh on the PATH, or "". Only absolute PATH folders are searched, never the current folder (which
+    Windows' CreateProcess, and shutil.which there, would try first), and never a folder inside `skip` (the main checkout, the worktrees
+    folder, every worktree: an activated virtual environment there must not supply an ssh). On Windows only `ssh.exe`: a `.cmd` or
+    `.bat` would run through cmd.exe, whose quoting Python's argument list does not follow."""
+    name = "ssh.exe" if os.name == "nt" else "ssh"
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         folder = folder.strip().strip('"')
-        if not folder or not os.path.isabs(folder):
+        if not folder or not os.path.isabs(folder) or inside(folder, skip):
             continue
-        for n in names:
-            candidate = os.path.join(folder, n)
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     return ""
 
 
@@ -132,6 +146,7 @@ def check_settings(c):
         problem = config.sentinel_path_problem(getattr(c, f"sentinel_{setting}"), places, setting)
         if problem:
             raise Refused(f"[sentinel] {setting} {problem}")
+    return places
 
 
 def check_key_file(path):
@@ -226,8 +241,8 @@ def run(args):
         if problem:
             raise Refused(problem)
         name = names[0]
-        check_settings(c)
-        ssh = find_ssh()
+        places = check_settings(c)
+        ssh = find_ssh(skip=places)
         if args.dry_run:
             print("dry-run: " + " ".join(ssh_argv(c.sentinel_host, c.sentinel_user, c.sentinel_port, "<key>", name,
                                                   known_hosts_path(c), ssh or "ssh")))

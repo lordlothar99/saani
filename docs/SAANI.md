@@ -861,7 +861,9 @@ known names (one key per project). The command owns every ssh detail, so an agen
 or `~/...` and outside every repo; before connecting the command checks that the file exists and that its own process (the one that
 starts ssh, a headless run's too) can open it, and refuses naming the setting otherwise; it never reads the key. `known_hosts`, when
 set, follows the same rules. The ssh that runs is the first `ssh` in an absolute folder of the PATH, started by its absolute path (never
-one in the current folder; on Windows that is Git's ssh when Git's `usr/bin` comes before `System32\OpenSSH`). The ssh command is a list
+one in the current folder, nor in a folder inside the main checkout, the worktrees folder or a worktree, such as an activated virtual
+environment; on Windows only `ssh.exe`, never a `.cmd` or `.bat`, which would run through cmd.exe; that is Git's ssh when Git's
+`usr/bin` comes before `System32\OpenSSH`). The ssh command is a list
 (no shell) with no ssh config file read (`-F none`), the key alone (`IdentitiesOnly`, no agent), `BatchMode`
 (never a passphrase or password prompt), no terminal, no agent, X11 or port forwarding, a strict host key check (`known_hosts` when set)
 that never writes a key (`UpdateHostKeys=no`), a 10 s connect timeout. The script is stopped after `timeout_seconds`; each output stream
