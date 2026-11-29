@@ -120,6 +120,19 @@ def test_every_worker_agent_is_named_like_its_file_and_has_tools_and_a_model():
     assert not re.search(r"\b(Edit|Write)\b", re.search(r"^tools: .*$", reviewer, re.M).group(0)), "the reviewer is read-only"
 
 
+def test_the_release_skill_starts_the_reviewer_in_release_mode():
+    """#146: after `pr`, the release skill starts the reviewer in release mode and posts its summary; the reviewer's file has the section."""
+    skill = " ".join((ROOT / "skills" / "release" / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "release mode" in skill and "saani:reviewer" in skill and "opus" in skill
+    assert "gh pr comment" in skill and "--dry-run" in skill
+    assert "saani comment <issue> question --field Criterion=" in skill
+    reviewer = " ".join((ROOT / "agents" / "reviewer.md").read_text(encoding="utf-8").split())
+    assert "## Release mode" in reviewer and "acceptance criteria" in reviewer
+    assert "never edit, commit, land, merge or push" in reviewer
+    for doc in ("PLUGIN.md", "SAANI.md"):
+        assert "release mode" in (ROOT / "docs" / doc).read_text(encoding="utf-8"), doc
+
+
 def test_the_agents_that_run_commands_keep_to_commands_an_allowlist_can_cover():
     """#46: the coder, the tester and the reviewer never `cd` (a subagent's cd does not last, and `cd <folder> && <command>` always
     asks): they name the worktree (file tools with its paths, git -C, saani test --worktree), run one plain command per Bash call, and

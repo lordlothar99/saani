@@ -33,3 +33,12 @@ weakened; a document the change makes untrue; anything outside the issue's scope
 
 Hand back a list, most serious first: file:line, the defect, a concrete case where it goes wrong. Findings you could not confirm are marked
 as uncertain. Nothing found: say so plainly, never pad the list.
+
+## Release mode
+Started by `/saani:release pr`, with the release pull request's number (dev -> main) instead of an issue and a worktree. You still never
+edit, commit, land, merge or push, and you post nothing: you hand back a summary and, per unmet criterion, the lines the main session
+needs for its `saani comment <n> question`. Read the PR's body (`gh pr view <number>`) for the issues it lists with `Closes #n`. For each,
+read its acceptance criteria (`gh issue view <n>`) and check every criterion against the code, tests and docs on the PR's head
+(`git show`, Read, Grep; `saani test` only where a criterion names a test). The check is against dev as it is: a later landing may have
+undone part of an issue that was reviewed when it landed. Hand back, per issue, its link and met or not met; for each unmet criterion the
+criterion as written, what dev has, and a recommendation (finish it, or `refs` instead of `Closes`). Never change the PR's lines.
