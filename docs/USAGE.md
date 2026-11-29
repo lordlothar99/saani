@@ -54,6 +54,7 @@ saani land --worktree ../webshop-wt/42-<slug>   # lock → merge dev → rebuild
 | `saani review diff <n>` | `/saani:review diff 42` | the diff a review must read: the commits after the issue's last recorded review, or all of it |
 | `saani merge [PR] [--deploy [--skip-ci WHY]] [--dry-run]` | `/saani:merge` | merge the green `dev` -> `main` pull request, relabel, clean up, create the release when the version changed |
 | `saani deploy [--dry-run] [--skip-ci WHY]` | `/saani:deploy` | CI green, no issue says "⛔ Do not deploy", checks, dry run, deploy, log, prod tag, issues commented, GitHub Deployment recorded; `--skip-ci` (the owner's) skips only the CI gate, the reason goes into the log |
+| `saani sentinel <name> \| --list` | `/saani:sentinel [name]` | one named, read-only diagnostic on the project's server through its restricted key (`[sentinel]`), its output redacted before Claude reads it |
 | `saani release notes <milestone> \| --pr N` | `/saani:release notes v1.0.0` | the release notes from the issues: by Type, each with its Result line and its commits |
 | `saani release pr [--dry-run]` | `/saani:release pr` | opens or updates the one dev -> main release pull request: the notes, `Closes #n` / `refs #n` lines, the milestone; refuses unless the version is bumped |
 | `saani release create <version>` | `/saani:release create 1.2.0` | the GitHub release by hand (`saani merge` makes it by itself) |

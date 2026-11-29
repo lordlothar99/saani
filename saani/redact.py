@@ -1,4 +1,4 @@
-"""Redaction: the step the Sentinel will put between what a server prints and any model (nothing calls it yet).
+"""Redaction: the step `saani sentinel` (saani/sentinel.py) puts between what a server prints and any model.
 
 `redact(text)` returns the text with each sensitive value replaced by a placeholder that names its kind, `[redacted:<kind>]`. A
 placeholder never holds a character of the value, nor its length: one placeholder stands for the whole value (a value that spans

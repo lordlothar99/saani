@@ -60,6 +60,19 @@ folder = "../webshop-main"      # the deploy checkout, `{deploy_dir}` in the com
 timeout_minutes = 30
 paths = []                       # path prefixes the project deploys (the map: an open issue on main touching none is flagged "On main, still open")
 
+# [sentinel]                     # `saani sentinel <name>`: one named, read-only diagnostic on the server, its output redacted (docs/CONFIG.md)
+# host = "shop.example.com"
+# user = "webshop"
+# port = 22
+# key = "~/.ssh/webshop-sentinel"   # the PATH of the key, never its content; absolute or ~/..., outside every repo; no default
+# known_hosts = "~/.ssh/webshop_known_hosts"   # optional: the server's host key; an unknown host is refused, never accepted
+# timeout_seconds = 60           # at most 300
+# max_output_kb = 256            # per stream; the rest is dropped and the output says so
+# scripts = { disk = "disk space and inventory", app-errors = "the last application errors" }   # only these names run
+# redact_emails = true
+# redact_ips = true
+# redact_extra = ["ORD-[0-9]{6}"]   # the project's own patterns (customer and order ids, personal names...)
+
 [release]
 version_file = ""                # the file holding the version (`version = "1.2.0"`): when a merged dev -> main pull request changes it, `saani merge` creates the GitHub release v<version>; empty: no release
 

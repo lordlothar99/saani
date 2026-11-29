@@ -76,6 +76,17 @@ class Config:
     root: pathlib.Path = dataclasses.field(default_factory=pathlib.Path.cwd)   # the project's main checkout
     base: pathlib.Path = None                    # the folder holding the saani.toml that was read: relative paths in it resolve against it (None: root)
     deploy_folder: str = ""                      # [deploy] folder: the deploy checkout (the folder on production), `{deploy_dir}` in commands and hints
+    sentinel_host: str = ""                      # [sentinel]: the server `saani sentinel <name>` runs a named diagnostic on (saani/sentinel.py)
+    sentinel_user: str = ""
+    sentinel_port: int = 22
+    sentinel_key: str = ""                       # the PATH of the Sentinel's key (absolute or ~/...), never its content; empty: the command refuses
+    sentinel_known_hosts: str = ""               # a file holding the server's host key; empty: ssh's own known_hosts
+    sentinel_timeout_seconds: float = 60
+    sentinel_max_output_kb: int = 256
+    sentinel_scripts: dict = dataclasses.field(default_factory=dict)  # name -> a one-line description; only these names run
+    sentinel_redact_emails: bool = True
+    sentinel_redact_ips: bool = True
+    sentinel_redact_extra: tuple = ()            # the project's own patterns (saani/redact.py `extra`)
 
     @property
     def name(self):
@@ -172,7 +183,8 @@ def from_toml(data, root, base=None):
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
-            ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints"}
+            ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
+            **{("sentinel", k): f"sentinel_{k}" for k in SENTINEL_KEYS}}
     for table, values in data.items():
         if table == "hints":
             flat["hints"] = dict(values)
@@ -246,7 +258,94 @@ def from_toml(data, root, base=None):
     if "/" not in cfg.repo:
         raise SystemExit(f"{FILE}: [project] repo must be owner/name")
     check_reference_clones(cfg)
+    check_sentinel(cfg)
     return cfg
+
+
+SENTINEL_KEYS = ("host", "user", "port", "key", "known_hosts", "timeout_seconds", "max_output_kb", "scripts", "redact_emails",
+                 "redact_ips", "redact_extra")
+SENTINEL_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
+SENTINEL_BANNED = ("secret", "token", "credential")          # the guard reads a command word like that as a secret path
+SENTINEL_MAX_TIMEOUT = 300
+SENTINEL_MAX_OUTPUT_KB = 10240
+
+
+def holds_path(outer, inner):
+    """True when `inner` is `outer` or inside it (resolved, case-folded on Windows)."""
+    a = pathlib.PurePath(os.path.normcase(str(pathlib.Path(outer).resolve())))
+    b = pathlib.PurePath(os.path.normcase(str(pathlib.Path(inner).resolve())))
+    return a == b or a in b.parents
+
+
+def sentinel_key_problem(key, places):
+    """Why the Sentinel's key path is refused ("" when it is fine; empty is fine here, the command refuses it): it is a path, absolute or
+    `~/...`, with no `%` or `$` (ssh expands both in an identity file's name), and outside each of `places` (a key never lives in a
+    repo). The file itself is not looked at: only the command checks it, and never reads it."""
+    if not key:
+        return ""
+    if "%" in key or "$" in key:
+        return "must not hold % or $ (ssh would expand them)"
+    p = pathlib.Path(key).expanduser()
+    if not p.is_absolute():
+        return "must be an absolute path or ~/... (outside every repo, e.g. ~/.ssh/webshop-sentinel)"
+    for place in places:
+        if holds_path(place, p):
+            return f"is inside {place}: a key never lives in a repo or a worktree; keep it outside, e.g. ~/.ssh/webshop-sentinel"
+    return ""
+
+
+def check_sentinel(cfg):
+    """The [sentinel] settings, each refusal saying what to change (docs/CONFIG.md, [sentinel])."""
+    where = f"{FILE}: [sentinel]"
+    for name in ("host", "user"):
+        value = getattr(cfg, f"sentinel_{name}")
+        if not isinstance(value, str) or (value and (value.startswith("-") or re.search(r"[\s\x00-\x1f\x7f]", value))):
+            raise SystemExit(f"{where} {name} must be one word: no space and no leading - (e.g. {name} = "
+                             f"\"{'shop.example.com' if name == 'host' else 'webshop'}\")")
+    port = cfg.sentinel_port
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise SystemExit(f"{where} port must be a whole number from 1 to 65535 (default 22)")
+    if not isinstance(cfg.sentinel_key, str):
+        raise SystemExit(f"{where} key must be the path of the key (a string), never its content")
+    problem = sentinel_key_problem(cfg.sentinel_key, (cfg.root, cfg.wt_dir))
+    if problem:
+        raise SystemExit(f"{where} key {problem}")
+    kh = cfg.sentinel_known_hosts
+    if not isinstance(kh, str) or re.search(r"[\s\"'%$]", kh):
+        raise SystemExit(f"{where} known_hosts must be a path with no space, quote, % or $ (ssh reads the value as a list of files)")
+    if kh:
+        cfg.sentinel_known_hosts = resolve_folder(kh, cfg.base or cfg.root)
+    t = cfg.sentinel_timeout_seconds
+    if not isinstance(t, (int, float)) or isinstance(t, bool) or not 0 < t <= SENTINEL_MAX_TIMEOUT:
+        raise SystemExit(f"{where} timeout_seconds must be a number of seconds, more than 0 and at most {SENTINEL_MAX_TIMEOUT} (default 60)")
+    kb = cfg.sentinel_max_output_kb
+    if not isinstance(kb, int) or isinstance(kb, bool) or not 1 <= kb <= SENTINEL_MAX_OUTPUT_KB:
+        raise SystemExit(f"{where} max_output_kb must be a whole number from 1 to {SENTINEL_MAX_OUTPUT_KB} (default 256)")
+    scripts = cfg.sentinel_scripts
+    if not isinstance(scripts, dict):
+        raise SystemExit(f'{where} scripts must be a table of name = "description", e.g. {{ disk = "disk space and inventory" }}')
+    for name, what in scripts.items():
+        if not SENTINEL_NAME.fullmatch(name):
+            raise SystemExit(f"{where} scripts: {name!r} is not a plain name: lower-case letters, digits, - and _, starting with a letter "
+                             "or a digit, at most 40 characters")
+        banned = [w for w in SENTINEL_BANNED if w in name]
+        if banned:
+            raise SystemExit(f"{where} scripts: {name!r} holds {banned[0]!r}: the auto run's guard reads such a word as a secret path; "
+                             "rename the script (e.g. app-errors, disk)")
+        if not isinstance(what, str) or "\n" in what or "\r" in what:
+            raise SystemExit(f"{where} scripts: {name} needs a one-line description (a string)")
+    for name in ("redact_emails", "redact_ips"):
+        if not isinstance(getattr(cfg, f"sentinel_{name}"), bool):
+            raise SystemExit(f"{where} {name} must be true or false (default true)")
+    extra = cfg.sentinel_redact_extra
+    if not isinstance(extra, (list, tuple)):
+        raise SystemExit(f'{where} redact_extra must be a list of regular expressions, e.g. ["ORD-[0-9]{{6}}"]')
+    from . import redact
+    try:
+        redact.compile_extra(extra)
+    except redact.RedactError as e:
+        raise SystemExit(f"{where} redact_extra: {e}") from None
+    cfg.sentinel_redact_extra = tuple(extra)
 
 
 def check_reference_clones(cfg):
