@@ -223,10 +223,12 @@ def step_issues(gh, sha):
     return found
 
 
-def uses_key():
-    """True when a [deploy] check, the dry run or the deploy uses `{key}`: the key must then be in the SSH agent."""
+def uses_key(dry=False):
+    """True when a [deploy] check, the dry run or (not in a dry run, which never runs it) the deploy uses `{key}`: the key must then be in the
+    SSH agent."""
     c = cfg()
-    return bool(c.deploy_key) and any("{key}" in part for command in [*c.deploy_checks, c.deploy_dry_run, c.deploy_command] for part in command)
+    commands = [*c.deploy_checks, c.deploy_dry_run] + ([] if dry else [c.deploy_command])
+    return bool(c.deploy_key) and any("{key}" in part for command in commands for part in command)
 
 
 def key_seconds():
@@ -236,12 +238,12 @@ def key_seconds():
     return int(c.deploy_timeout_minutes * 60 * commands) + 600
 
 
-def step_key():
+def step_key(dry=False):
     """Step 3, before the checks: the deploy key in the SSH agent (docs/SAANI.md, "The key"). Returns True when Saani loaded it (the run
     removes it at the end), False when it was there already or no command uses it. The passphrase is typed into a dialog or a terminal and goes
     to ssh-add only."""
     c = cfg()
-    if not uses_key():
+    if not uses_key(dry):
         return False
     try:
         how = keyload.ensure(c.deploy_key, c.deploy_key_prompt, key_seconds())
@@ -419,7 +421,7 @@ def run(args):
             skipped = (why, str(e))
             print(f"1. CI gate SKIPPED (--skip-ci): {why}\n   the gate said: {e}\n   the issues, the checks, the dry run and the deploy still run")
         found = step_issues(gh, sha)
-        loaded = step_key()
+        loaded = step_key(getattr(args, "dry_run", False))
         step_checks(sha)
         if getattr(args, "dry_run", False):
             print("dry-run: would deploy with: " + " ".join(expand(c.deploy_command, True, sha))

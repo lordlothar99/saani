@@ -51,11 +51,14 @@ def fingerprint(key):
 
 
 def agent_state(key):
-    """'loaded' (the agent has the key), 'missing' (a reachable agent without it) or 'no agent'."""
+    """'loaded' (the agent has the key), 'missing' (a reachable agent without it), 'unreadable' (the key's fingerprint cannot be read, so
+    nobody can tell) or 'no agent'."""
     code, out = run_tool(["ssh-add", "-l", "-E", "sha256"])
     if code == 2 or code == 127:
         return "no agent"
     want = fingerprint(key)
+    if not want:
+        return "unreadable"
     if code == 0 and want and any(want in line.split() for line in out.splitlines()):
         return "loaded"
     return "missing"
@@ -136,7 +139,7 @@ exec osascript -e 'on run argv' -e 'text returned of (display dialog (item 1 of 
 '''
 
 LINUX_ZENITY = '''#!/bin/sh
-exec zenity --password --title="Saani: deploy key" 2>/dev/null
+exec zenity --password --title="Saani: deploy key" --text="$1" 2>/dev/null
 '''
 
 LINUX_KDIALOG = '''#!/bin/sh
@@ -273,7 +276,7 @@ def poll(key, proc=None, wait=None):
 
 def via_agent(key, seconds):
     """Step 3. Prints the one command and waits for the agent to have the key; raises NoKey when it does not come."""
-    shown = " ".join(shlex.quote(x) if sys.platform != "win32" else x for x in add_command(key, seconds))
+    shown = subprocess.list2cmdline(add_command(key, seconds)) if sys.platform == "win32" else shlex.join(add_command(key, seconds))
     print(f"   load the key from a terminal of your own, then Saani goes on (waiting up to {WAIT_SECONDS} s):\n     {shown}", flush=True)
     if poll(key):
         return True
@@ -293,6 +296,9 @@ def ensure(key, mode, seconds):
     if state == "no agent":
         raise NoKey("no SSH agent is reachable (ssh-add -l could not connect): start it (Windows: Start-Service ssh-agent; elsewhere "
                     "eval \"$(ssh-agent)\") and run saani deploy again")
+    if state == "unreadable":
+        raise NoKey(f"the fingerprint of {key} cannot be read (ssh-keygen -l -f), so Saani cannot tell whether the agent holds it: put the public "
+                    f"key next to it ({key}.pub, from ssh-keygen -y -f) and run saani deploy again")
     if os.environ.get(AUTO_VAR):
         raise NoKey("the deploy key is not in the SSH agent and an auto run never prompts: only the owner loads it, from their own session")
     steps = {"auto": ("gui", "terminal", "agent"), "gui": ("gui",), "terminal": ("terminal",), "agent": ("agent",)}[mode]

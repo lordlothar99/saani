@@ -7,6 +7,7 @@ import pytest
 from saani import config, keyload
 
 KEY = "/keys/deploy_ed25519"
+WINKEY = "C:\\Users\\First Last\\.ssh\\key"
 
 
 @pytest.fixture
@@ -299,3 +300,26 @@ def test_the_prompt_setting_defaults_to_auto_and_refuses_other_words():
     assert config.from_toml(base, ".").deploy_key_prompt == "auto"
     with pytest.raises(SystemExit, match="key_prompt"):
         config.from_toml({**base, "deploy": {"key_prompt": "popup"}}, ".")
+
+
+def test_a_key_whose_fingerprint_cannot_be_read_is_not_guessed_at(monkeypatch):
+    fake_tools(monkeypatch, lambda a: (1, "") if a[0] == "ssh-keygen" else (0, "256 SHA256:abc c (ED25519)\n"))
+    assert keyload.agent_state(KEY) == "unreadable"
+    with pytest.raises(keyload.NoKey, match=r"\.pub"):
+        keyload.ensure(KEY, "auto", 60)
+
+
+def test_a_windows_path_with_spaces_is_quoted_in_the_printed_command(monkeypatch, capsys):
+    monkeypatch.setattr(keyload.sys, "platform", "win32")
+    monkeypatch.setattr(keyload, "poll", lambda key, proc=None, wait=None: True)
+    keyload.via_agent(WINKEY, 60)
+    assert '"' + WINKEY + '"' in capsys.readouterr().out
+
+
+def test_the_failure_message_names_the_tools_output_not_an_answer(monkeypatch):
+    monkeypatch.setattr(keyload, "desktop", lambda: True)
+    monkeypatch.setattr(keyload, "askpass_script", lambda folder: "/x/helper")
+    fake_tools(monkeypatch, lambda a: (1, "Bad passphrase"))
+    with pytest.raises(keyload.NoKey) as e:
+        keyload.via_dialog(KEY, 60)
+    assert "Bad passphrase" in str(e.value) and "hunter2" not in str(e.value)

@@ -683,3 +683,9 @@ def test_the_prompt_setting_reaches_the_ladder(world, cfg):
     cfg.deploy_key_prompt = "terminal"
     deploy.run(args())
     assert world.key.ensured[0][1] == "terminal"
+
+
+def test_a_dry_run_does_not_load_a_key_only_the_deploy_uses(world, cfg):
+    cfg.deploy_checks = [[PY, "-c", "pass"]]
+    assert deploy.run(args(dry=True)) == 0
+    assert world.key.ensured == []

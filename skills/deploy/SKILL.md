@@ -13,7 +13,7 @@ Only the owner starts it; an auto run never does. The owner saying "deploy" in t
 (`saani merge --deploy` does the merge first). This session, which sees the owner, runs the real deploy; the `saani:deployer` agent only
 prepares and explains.
 
-1. Run `saani deploy --dry-run` first (the `saani:deployer` agent can, and reports the risks): the CI status on the production head, the
+1. Run `saani deploy --dry-run` first (a check or the dry run that uses the key may bring up the passphrase dialog) (the `saani:deployer` agent can, and reports the risks): the CI status on the production head, the
    issues in production since the prod tag, the `[deploy]` checks and dry run. Say what would change and every refusal with its next step.
 2. Run `saani deploy $ARGUMENTS` only when the owner asked to deploy in this session. If the deploy key is not in the SSH agent, Saani asks the owner for
    its passphrase itself (a dialog, else a terminal window, else one command to run; `[deploy] key_prompt`): say that a window may appear, and never ask for
