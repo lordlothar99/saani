@@ -40,6 +40,8 @@ and lands it, while Saani's commands and its guard keep the work safe.
    when the merge changes the version, creates the GitHub release `v<version>` with notes written from the issues.
    `/saani:merge --deploy` (or `/saani:deploy` later) then deploys, if the project deploys.
 
+![The map after an auto run (Saani's own board): the release pull request #155 in the middle with its tooltip "CI passed, 9 issues on board", and the Status panel reading "#155, green". One command is left for you: /saani:merge 155 --deploy](docs/images/release-pr.jpg)
+
 ```mermaid
 flowchart LR
     you(["You"]) <--> arch["Claude Code<br/>(the main session)"]
