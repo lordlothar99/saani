@@ -121,9 +121,9 @@ def state(session_id, now=None):
 
 
 def turn_on(session_id, run_id, main, wt_dir, folder=None, deploy=False, started=None, repo="", integration="dev", production="main",
-            tests=(), worker_branch=r"^(bug|feat|task)/(\d+)-[a-z0-9-]+$", reference_clones=()):
+            tests=(), worker_branch=r"^(bug|feat|task)/(\d+)-[a-z0-9-]+$", reference_clones=(), sentinel_scripts=()):
     """Registers this session as an auto run (atomically). The settings are copied in, so nothing the run can edit changes the rules
-    (`reference_clones`: the folders of [auto] reference_clones, read only)."""
+    (`reference_clones`: the folders of [auto] reference_clones, read only; `sentinel_scripts`: the names of [sentinel] scripts)."""
     import datetime
     path = _entry(session_id)
     if path is None:
@@ -133,7 +133,7 @@ def turn_on(session_id, run_id, main, wt_dir, folder=None, deploy=False, started
     data = {"id": str(run_id), "started": started or datetime.datetime.now().isoformat(timespec="seconds"), "main": str(main),
             "wt_dir": str(wt_dir), "folder": str(folder) if folder else None, "deploy": bool(deploy), "repo": repo,
             "integration": integration, "production": production, "tests": [list(t) for t in tests if t], "worker_branch": worker_branch,
-            "reference_clones": [str(c) for c in reference_clones]}
+            "reference_clones": [str(c) for c in reference_clones], "sentinel_scripts": [str(n) for n in sentinel_scripts]}
     os.makedirs(registry(), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -368,7 +368,7 @@ class Context:
     """What the decision needs: the run's folders (normalized), the branches, the repository and the test commands."""
 
     def __init__(self, cwd, wt_dir=None, folder=None, temp=None, main=None, repo="", integration="dev", production="main",
-                 worker_branch=None, tests=(), home=None, session=None, clones=()):
+                 worker_branch=None, tests=(), home=None, session=None, clones=(), sentinel=()):
         import tempfile
         self.session = session                                # the hook's session_id: its own saved tool outputs are readable
         self.temp = norm(temp or tempfile.gettempdir())
@@ -395,6 +395,10 @@ class Context:
             if inside(self.home, c) or any(inside(c, x) or inside(x, c) for x in places):
                 continue
             self.clones.append(c)
+        # The names of [sentinel] scripts (saani sentinel <name>): a name that is not plain, or holds a word read as a secret, is dropped
+        # (saani.toml's check refuses it already; this is the guard's own).
+        self.sentinel = {n for n in sentinel if isinstance(n, str) and SENTINEL_NAME.fullmatch(n)
+                         and not any(b in n for b in SENTINEL_BANNED)}
         self.deadline = None                                  # set by decide(): one deadline for the whole decision
 
     def in_time(self):
@@ -438,7 +442,7 @@ def context(cwd, st, session=None):
     return Context(cwd, wt_dir=st.get("wt_dir"), folder=st.get("folder"), main=st.get("main"), repo=st.get("repo", ""),
                    integration=st.get("integration", "dev"), production=st.get("production", "main"),
                    worker_branch=st.get("worker_branch"), tests=st.get("tests") or (), session=session,
-                   clones=st.get("reference_clones") or ())
+                   clones=st.get("reference_clones") or (), sentinel=st.get("sentinel_scripts") or ())
 
 
 # ---------------------------------------------------------------- secrets and protected files
@@ -1033,6 +1037,40 @@ SAANI_SPEC = {
 }
 SAANI_TEXT = {"--slug", "--text", "--field", "--reason"}
 
+# saani sentinel (saani/sentinel.py) in an auto run: exactly `saani sentinel --list`, `saani sentinel <name>` or `saani sentinel <name>
+# --dry-run` (either order), the name one of [sentinel] scripts, copied in when the run started (saani.toml is protected: the run cannot
+# add a name or change the key). The command owns every ssh detail; ssh, scp, sftp and every other way to a host stay off the list.
+SENTINEL_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")              # the same as saani/config.py's
+SENTINEL_BANNED = ("secret", "token", "credential")
+SENTINEL_HOW = ("saani sentinel --list shows the names; run saani sentinel <name> (or <name> --dry-run) as a command of its own, not in a "
+                "pipe or the background")
+
+
+def sentinel_command(rest, ctx, cwd):
+    if list(rest) == ["--list"]:
+        return None
+    names = [w for w in rest if w != "--dry-run"]
+    words = [w for w in names if not w.startswith("-")]
+    # A name is never a file, so "secret", "token" and "credential" in it read as a secret path whatever the folder holds.
+    if any(b in w.lower() for w in words for b in SENTINEL_BANNED) or scan(ctx, words, cwd):
+        return deny("secret", "saani sentinel naming a secret file", "saani", how=SECRETS_HOW)
+    if "--list" in rest:
+        return deny("sentinel", "saani sentinel --list with a name or another option", "saani", how=SENTINEL_HOW)
+    if len(rest) - len(names) > 1 or any(w.startswith("-") for w in names):
+        return deny("sentinel", "an option of saani sentinel other than --dry-run and --list (no abbreviation)", "saani", how=SENTINEL_HOW)
+    if len(names) != 1:
+        return deny("sentinel", "saani sentinel needs exactly one name", "saani", how=SENTINEL_HOW)
+    if not SENTINEL_NAME.fullmatch(names[0]) or names[0] not in ctx.sentinel:
+        return deny("sentinel", "saani sentinel with a name that is not in [sentinel] scripts of saani.toml (as the run started)", "saani",
+                    how=SENTINEL_HOW)
+    return None
+
+
+def sentinel_part(part, ctx, cwd):
+    """True when the simple command `part` is saani sentinel."""
+    start = saani_start(part.words, cwd, ctx.temp)
+    return bool(start) and part.words[start:start + 1] == ["sentinel"]
+
 
 def checkout_top(ctx, p):
     """The top folder of the checkout `p` is in, as far as the run's places tell: the run's folder, or the worktree (the first folder
@@ -1084,6 +1122,8 @@ def saani_command(args, ctx, cwd):
                                 "saani")
             k += 1
         return test_command(rest, ctx, where, "saani")
+    if sub == "sentinel":
+        return sentinel_command(args[1:], ctx, cwd)
     if sub == "auto" and args[1:2] in (["on"], ["off"]):
         return deny("saani auto switch", f"saani auto {args[1]} inside an auto run (a run never re-arms or ends itself)", "saani",
                     how="report and stop; the owner ends the run from a terminal: saani auto off --run <id>")
@@ -1953,6 +1993,10 @@ def bash(text, ctx):
         return deny("unreadable command", "an empty command")
     cwd, sure = ctx.cwd, True                    # sure: every part so far runs, in order (only && before it)
     for k, part in enumerate(parts):
+        # saani sentinel runs as a command of its own: its redacted output goes to the run as printed, never into another command,
+        # and it never runs unseen in the background.
+        if (part.sep in ("|", "&") or (k and parts[k - 1].sep == "|")) and sentinel_part(part, ctx, cwd):
+            return deny("sentinel", "saani sentinel in a pipe or in the background", "saani", how=SENTINEL_HOW)
         verdict, moved = command(part, ctx, cwd)
         if verdict:
             return verdict
@@ -2043,7 +2087,7 @@ def register(session_id, options, cwd, run_id, folder):
         return None
     return turn_on(session_id, run_id, main, wt, folder, deploy=opts["deploy"], repo=cfg.repo, integration=cfg.integration,
                    production=cfg.production, tests=[cfg.landing, cfg.full, cfg.check], worker_branch=cfg.worker_branch.pattern,
-                   reference_clones=config.present_reference_clones(cfg)[0])
+                   reference_clones=config.present_reference_clones(cfg)[0], sentinel_scripts=list(cfg.sentinel_scripts))
 
 
 def post_tool_use(event):

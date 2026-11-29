@@ -13,7 +13,8 @@ a passphrase. Only a name listed in `[sentinel] scripts` of saani.toml runs.
 
 1. No name given: run `saani sentinel --list` and show the names with their descriptions. Say which one fits the owner's question, or
    ask which to run. "no [sentinel] scripts" means the project has no Sentinel set up (docs/CONFIG.md, `[sentinel]`).
-2. A name given: run `saani sentinel <name>`, exactly one name, nothing after it. Its output is the script's, already redacted:
+2. A name given: run `saani sentinel <name>`, exactly one name, nothing after it, as a command of its own (no pipe, no `&`: an auto
+   run's guard allows only these forms, docs/SAANI.md, The guard). Its output is the script's, already redacted:
    `[redacted:<kind>]` stands for a value that was removed (a secret, an email, an IP address, a path, a host name, a phone number, a
    random-looking string, or the project's own pattern). Never try to recover a redacted value.
 3. Read the last line, `saani sentinel: ...`, and the exit code, and say what they mean:
