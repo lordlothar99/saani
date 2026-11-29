@@ -87,7 +87,7 @@ usermod --append --groups <log-group> webshop-sentinel      # only what the scri
 `usermod -p '*'` sets a password that matches nothing, so a password cannot log in. `passwd --lock` is the usual way, but on some
 systems with `UsePAM no` a locked account refuses key logins too: check `man sshd_config` (UsePAM) and `man passwd`, and
 `sshd -T | grep usepam`. Do not put the user in `adm` just to read one log: that group also reads `/var/log/auth.log` and more. Better,
-give a group read access to the one folder with an ACL (**[Unix]** `setfacl -m g:<group>:rx <folder>`, check `man setfacl`).
+give a group read access to the one folder with an ACL (**[Unix]** `setfacl -R -m g:<group>:rX <folder>` for what is there and `setfacl -d -m g:<group>:rX <folder>` for files created later; check `man setfacl`, and note that some log rotation setups recreate files with their own mode).
 
 Do not leave the `authorized_keys` file where the Sentinel's user can write or replace it: if it can, a hijacked command could add a key
 without the restriction. A root-owned `~/.ssh` is **not** enough while the home folder itself is writable by the user (it could move
