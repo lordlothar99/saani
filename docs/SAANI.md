@@ -825,6 +825,22 @@ An auto run never deploys: the owner's "merge and deploy" (or "deploy") does.
 
 **When GitHub will not run the CI** (no paid minutes, a spending limit): `--skip-ci "<why>"` (the owner's, typed by hand; refused in an auto run and without a reason) skips step 1 only, for when GitHub will not run the CI: it prints what the gate said and the reason, writes both at the top of the deploy log, and the other steps all run. `saani merge --deploy --skip-ci "<why>"` does the same after the merge. The guard denies `saani deploy` and `saani merge` in an auto run, and `--skip-ci` is also refused when the headless run's variable `SAANI_AUTO_WATCH` is set. Use it when the content is known to be tested (e.g. the pull request's head was green); it is not a way around a red CI.
 
+**The key** (`saani/keyload.py`, `[deploy] key_prompt`): when a `[deploy]` check, the dry run or the deploy uses `{key}`, step 3 first asks
+the SSH agent (`ssh-add -l`, compared with the key's fingerprint) whether it holds the key; if it does, nothing is shown. If not, the owner
+loads it without leaving the session, on a ladder, each step used only when the one before is unavailable or fails:
+1. a dialog through `SSH_ASKPASS` (`SSH_ASKPASS_REQUIRE=force`), drawn by the platform's own tool: a PowerShell (WinForms) box on Windows,
+   `osascript` on macOS, on Linux the system's askpass (`ssh-askpass`, `ksshaskpass`), else `zenity`, else `kdialog`;
+2. a new terminal window that runs `ssh-add` (a new console on Windows, Terminal.app on macOS, the first of `x-terminal-emulator`,
+   `gnome-terminal`, `konsole`, `xterm` on Linux), while Saani polls the agent;
+3. no desktop (a remote shell, a container): Saani prints the one `ssh-add` command and polls the agent for up to 180 seconds, then stops
+   with a message.
+The passphrase goes from the dialog or the terminal to `ssh-add` and nowhere else: not Saani, not this session, not a log, not the journal. The
+key is loaded with `ssh-add -t <seconds>` (the run only: the commands' timeouts and a margin) and, when Saani loaded it, removed at the end
+(`ssh-add -d`), also after a failure. A key that was in the agent already stays. No agent reachable stops with how to start it. A run that
+must not prompt (the headless auto run's variable `SAANI_AUTO_WATCH`) fails at once when the key is not loaded; the guard also refuses
+`saani deploy`, `ssh-add` and every dialog tool in an auto run. Saani stores no passphrase and no copy of the key. Not handled here: a deploy
+the project's own script made outside Saani.
+
 **The owner's approval** is that word plus the tap of the SSH agent that holds the deploy key: no phone notification. The key's path is
 `[deploy] key`; Saani passes it through (`{key}` in the commands, shown as `<key>` when printed) and never reads its content. Each command
 that uses `{key}` may ask for its own tap.

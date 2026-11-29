@@ -15,8 +15,9 @@ prepares and explains.
 
 1. Run `saani deploy --dry-run` first (the `saani:deployer` agent can, and reports the risks): the CI status on the production head, the
    issues in production since the prod tag, the `[deploy]` checks and dry run. Say what would change and every refusal with its next step.
-2. Run `saani deploy $ARGUMENTS` only when the owner asked to deploy in this session. Tell the owner to expect the tap of their SSH agent
-   (each command that uses the key may ask). The deploy's output is shown as it comes and kept in `build/saani-deploy-<UTC>.log`; on a success
+2. Run `saani deploy $ARGUMENTS` only when the owner asked to deploy in this session. If the deploy key is not in the SSH agent, Saani asks the owner for
+   its passphrase itself (a dialog, else a terminal window, else one command to run; `[deploy] key_prompt`): say that a window may appear, and never ask for
+   or handle the passphrase yourself. Tell the owner to expect the tap of their SSH agent (each command that uses the key may ask). The deploy's output is shown as it comes and kept in `build/saani-deploy-<UTC>.log`; on a success
    the prod tag moves (the one force push Saani does) and the issues in the range (open or closed) get `✔ Deployed` and lose `in-main` / `in-dev`, and a GitHub Deployment
    with a `success` status is recorded. No issue is closed here: the merge of the release pull request closed them.
 3. A failure: show the message, read the log, say what it means. Never touch the key, never work around a refusal.

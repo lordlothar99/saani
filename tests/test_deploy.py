@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from saani import ci, config, deploy, merge
+from saani import ci, config, deploy, keyload, merge
 
 SHA = "c" * 40
 PY = sys.executable
@@ -92,6 +92,13 @@ def world(monkeypatch, cfg):
     state = types.SimpleNamespace(gh=FakeGh())
     monkeypatch.delenv(deploy.AUTO_VAR, raising=False)   # the tests run inside an auto run too, which sets it
     monkeypatch.setattr(ci, "Run", lambda dry: state.gh)
+    state.key = types.SimpleNamespace(ensured=[], removed=[], how="present")     # the SSH agent, faked: no test touches a real one
+
+    def ensure(key, mode, seconds):
+        state.key.ensured.append((key, mode, seconds))
+        return state.key.how
+    monkeypatch.setattr(keyload, "ensure", ensure)
+    monkeypatch.setattr(keyload, "remove", lambda key: state.key.removed.append(key) or True)
     cfg.deploy_command = [PY, "-c", "print('deployed ok')", "{key}"]
     cfg.deploy_key = "/keys/deploy_ed25519"
     cfg.deploy_timeout_minutes = 1
@@ -622,3 +629,57 @@ def test_the_deploy_command_line_takes_skip_ci():
     deploy.add_parsers(parser.add_subparsers())
     assert parser.parse_args(["deploy", "--skip-ci", "no minutes"]).skip_ci == "no minutes"
     assert parser.parse_args(["deploy"]).skip_ci is None
+
+
+# ---------------------------------------------------------------- the key (#162)
+
+def test_a_key_already_in_the_agent_is_not_loaded_nor_removed(world, capsys):
+    assert deploy.run(args()) == 0
+    assert world.key.ensured == [("/keys/deploy_ed25519", "auto", 1 * 60 * 1 + 600)]
+    assert world.key.removed == []
+    assert "no prompt" in capsys.readouterr().out
+
+
+def test_a_key_loaded_for_the_run_is_removed_at_the_end(world, capsys):
+    world.key.how = "gui"
+    assert deploy.run(args()) == 0
+    assert world.key.removed == ["/keys/deploy_ed25519"]
+    out = capsys.readouterr().out
+    assert "through the gui" in out and "removed from the SSH agent" in out
+
+
+def test_a_key_loaded_for_the_run_is_removed_after_a_failed_deploy(world, cfg):
+    world.key.how = "terminal"
+    cfg.deploy_command = [PY, "-c", "raise SystemExit(3)", "{key}"]
+    assert deploy.run(args()) == 1
+    assert world.key.removed == ["/keys/deploy_ed25519"]
+
+
+def test_the_dry_run_loads_the_key_too_when_a_command_uses_it(world, cfg):
+    cfg.deploy_dry_run = [PY, "-c", "print('dry')", "{key}"]
+    world.key.how = "gui"
+    assert deploy.run(args(dry=True)) == 0
+    assert len(world.key.ensured) == 1 and world.key.removed == ["/keys/deploy_ed25519"]
+
+
+def test_no_command_using_the_key_means_no_key_step(world, cfg):
+    cfg.deploy_command = [PY, "-c", "print('x')"]
+    assert deploy.run(args()) == 0
+    assert world.key.ensured == []
+
+
+def test_a_key_that_cannot_be_loaded_stops_before_any_check(world, cfg, monkeypatch, capsys):
+    def refuse(key, mode, seconds):
+        raise keyload.NoKey("no SSH agent is reachable")
+    monkeypatch.setattr(keyload, "ensure", refuse)
+    cfg.deploy_checks = [[PY, "-c", "raise SystemExit(9)", "{key}"]]
+    assert deploy.run(args()) == 1
+    out = capsys.readouterr().out
+    assert "the deploy key is not loaded: no SSH agent is reachable" in out and "check 1 failed" not in out
+    assert not world.gh.wrote("git", "tag") and world.key.removed == []
+
+
+def test_the_prompt_setting_reaches_the_ladder(world, cfg):
+    cfg.deploy_key_prompt = "terminal"
+    deploy.run(args())
+    assert world.key.ensured[0][1] == "terminal"

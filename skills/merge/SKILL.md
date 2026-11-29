@@ -19,7 +19,7 @@ Only the owner starts it; an auto run never does.
    When `[release] version_file` is set and the pull request changed the version in it, it then creates the GitHub release `v<version>`
    with the notes of the pull request's issues (nothing otherwise; it says so). If that release step fails, the merge stands: show the
    `next: saani release create ...` line and tell the owner to run it; never run it yourself.
-2. `--deploy`: after the merge (and the release step), `saani deploy` (the checks, the deploy, the log, the prod tag, the issues; `/saani:deploy`). If it refuses
+2. `--deploy`: after the merge (and the release step), `saani deploy` (the key into the SSH agent through a dialog or a terminal window when it is not there, the checks, the deploy, the log, the prod tag, the issues; `/saani:deploy`). If it refuses
    or fails, the merge stands; say that, and what the deploy's message says to do. `--skip-ci "<why>"` goes to the deploy (it skips
    the deploy's CI gate only, never the pull request's CI): only when the owner typed it, never added by you.
 3. Merged: say the pull request, that the issues were relabelled and which auto runs were removed. Refused: show the reason and the step it

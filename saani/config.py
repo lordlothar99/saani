@@ -53,6 +53,7 @@ class Config:
     deploy_checks: list = dataclasses.field(default_factory=list)     # command lists run before the deploy; each must exit 0
     deploy_log_ok: str = ""                      # a regex the deploy's output must match to count as a success
     deploy_key: str = ""                         # the PATH of the deploy key, never its content: only passed through
+    deploy_key_prompt: str = "auto"              # how `saani deploy` gets the key into the SSH agent: auto (dialog, terminal window, own command), gui, terminal, agent
     deploy_timeout_minutes: float = 30
     deploy_environment: str = "production"       # the GitHub Deployment's environment, recorded by `saani deploy`
     version_file: str = ""                       # the file whose version a merged pull request may change: then `saani merge` creates the GitHub release; empty: never
@@ -179,7 +180,7 @@ def from_toml(data, root, base=None):
             ("land", "generated"): "generated", ("land", "rebuild"): "rebuild", ("land", "frozen"): "frozen",
             ("land", "lock_stale_hours"): "lock_stale_hours", ("land", "push_attempts"): "push_attempts",
             ("deploy", "paths"): "deploy_paths", ("deploy", "command"): "deploy_command", ("deploy", "dry_run"): "deploy_dry_run",
-            ("deploy", "checks"): "deploy_checks", ("deploy", "log_ok"): "deploy_log_ok", ("deploy", "key"): "deploy_key",
+            ("deploy", "checks"): "deploy_checks", ("deploy", "log_ok"): "deploy_log_ok", ("deploy", "key"): "deploy_key", ("deploy", "key_prompt"): "deploy_key_prompt",
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
@@ -221,6 +222,8 @@ def from_toml(data, root, base=None):
         flat["labels"] = {**Config().labels, **flat["labels"]}
     if flat.get("ci_where", "cloud") not in ("cloud", "local"):
         raise SystemExit(f'{FILE}: [ci] where must be "cloud" or "local", not {flat["ci_where"]!r}')
+    if flat.get("deploy_key_prompt", "auto") not in ("auto", "gui", "terminal", "agent"):
+        raise SystemExit(f'{FILE}: [deploy] key_prompt must be "auto", "gui", "terminal" or "agent", not {flat["deploy_key_prompt"]!r}')
     if flat.get("status_enabled", "auto") not in ("auto", "off"):
         raise SystemExit(f'{FILE}: [status] enabled must be "auto" or "off"')
     if "status_names" in flat:
