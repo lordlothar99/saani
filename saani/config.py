@@ -338,6 +338,10 @@ def check_sentinel(cfg):
         if banned:
             raise SystemExit(f"{where} scripts: {name!r} holds {banned[0]!r}: the auto run's guard reads such a word as a secret path; "
                              "rename the script (e.g. app-errors, disk)")
+        from . import guard
+        if guard.secret_name(name):
+            raise SystemExit(f"{where} scripts: {name!r} reads as a secret file name to the auto run's guard (like id_rsa..., npmrc, "
+                             "credentials): rename the script (e.g. app-errors, disk)")
         if not isinstance(what, str) or "\n" in what or "\r" in what:
             raise SystemExit(f"{where} scripts: {name} needs a one-line description (a string)")
     for name in ("redact_emails", "redact_ips"):

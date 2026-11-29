@@ -124,7 +124,8 @@ def test_the_run_cannot_add_a_name_to_saani_toml(sctx):
     assert tool(sctx, "Write", file_path="{work}/saani.toml", content="[sentinel]\n")[0] == "deny"
 
 
-def test_a_registered_run_takes_the_names_from_saani_toml_and_logs_the_refusal(tmp_path, home, monkeypatch):
+def registered(tmp_path, home, monkeypatch):
+    """A registered auto run of acme/webshop whose saani.toml lists disk and app-errors; returns the issue's worktree."""
     import tempfile
     (tmp_path / "temp").mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))                     # pytest's tmp_path is inside the real temp
@@ -134,6 +135,29 @@ def test_a_registered_run_takes_the_names_from_saani_toml_and_logs_the_refusal(t
                                           'scripts = { disk = "disk space", app-errors = "the last errors" }\n')
     run = run_folder(tmp_path, main)
     post(home, run, AUTO_ON, ran(marker("run-1", run)))
+    return work
+
+
+def test_the_bash_tool_s_run_in_background_is_refused_for_saani_sentinel(sctx):
+    assert tool(sctx, "Bash", command="saani sentinel disk", run_in_background=True)[2] == "sentinel"
+    assert tool(sctx, "Bash", command="saani sentinel --list", run_in_background=True)[2] == "sentinel"
+    assert tool(sctx, "Bash", command="saani status && saani sentinel disk", run_in_background=True)[2] == "sentinel"
+    assert tool(sctx, "Bash", command="saani sentinel disk", run_in_background="yes")[2] == "sentinel"
+    assert tool(sctx, "Bash", command="saani sentinel disk", run_in_background=False)[0] == "allow"
+    assert tool(sctx, "Bash", command="saani status", run_in_background=True)[0] == "allow"        # only the Sentinel
+
+
+def test_run_in_background_is_refused_through_the_hook_and_logged(tmp_path, home, monkeypatch):
+    work = registered(tmp_path, home, monkeypatch)
+    out = hook(home, work, "Bash", command="saani sentinel disk", run_in_background=True)
+    assert out["permissionDecision"] == "deny" and "background" in out["permissionDecisionReason"]
+    rows = [json.loads(line) for line in (home / ".saani" / "auto" / guard.REFUSALS).read_text().splitlines()]
+    assert rows[-1]["reason"] == "sentinel" and rows[-1]["word"] == "saani"
+    assert hook(home, work, "Bash", command="saani sentinel disk")["permissionDecision"] == "allow"
+
+
+def test_a_registered_run_takes_the_names_from_saani_toml_and_logs_the_refusal(tmp_path, home, monkeypatch):
+    work = registered(tmp_path, home, monkeypatch)
     assert sorted(guard.state("s-1")["sentinel_scripts"]) == ["app-errors", "disk"]
     assert hook(home, work, "Bash", command="saani sentinel disk")["permissionDecision"] == "allow"
     out = hook(home, work, "Bash", command="saani sentinel uptime")

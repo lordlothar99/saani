@@ -595,7 +595,7 @@ def decide_tool(event, ctx):
         command = inp.get("command")
         if not isinstance(command, str) or not command.strip():
             return deny("unreadable command", "a Bash call without a command")
-        return bash(command, ctx)
+        return bash(command, ctx, background=inp.get("run_in_background") not in (None, False))
     if tool in READ_TOOLS:
         for key in (READ_TOOLS[tool], "file_path", "path", "pattern"):
             value = inp.get(key)
@@ -1980,8 +1980,9 @@ def rm_command(args, ctx, cwd):
     return None
 
 
-def bash(text, ctx):
-    """Every part of a compound command must be allowed; a `cd` moves the folder the later parts are read from."""
+def bash(text, ctx, background=False):
+    """Every part of a compound command must be allowed; a `cd` moves the folder the later parts are read from (`background`: the Bash
+    tool's run_in_background is set)."""
     try:
         parts = split_bash(text)
     except Unsure as e:
@@ -1994,8 +1995,8 @@ def bash(text, ctx):
     cwd, sure = ctx.cwd, True                    # sure: every part so far runs, in order (only && before it)
     for k, part in enumerate(parts):
         # saani sentinel runs as a command of its own: its redacted output goes to the run as printed, never into another command,
-        # and it never runs unseen in the background.
-        if (part.sep in ("|", "&") or (k and parts[k - 1].sep == "|")) and sentinel_part(part, ctx, cwd):
+        # and it never runs unseen in the background (a shell `&` or the Bash tool's run_in_background).
+        if (background or part.sep in ("|", "&") or (k and parts[k - 1].sep == "|")) and sentinel_part(part, ctx, cwd):
             return deny("sentinel", "saani sentinel in a pipe or in the background", "saani", how=SENTINEL_HOW)
         verdict, moved = command(part, ctx, cwd)
         if verdict:

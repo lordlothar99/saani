@@ -2,8 +2,8 @@
 "Sentinel"). Standard library only.
 
 The command owns every ssh detail, so an agent never builds an ssh command line: only a name listed in `[sentinel] scripts` runs, as the
-remote command of a restricted key (the server's dispatcher reads it as SSH_ORIGINAL_COMMAND). The key's path comes from saani.toml and is
-only passed on (`-i`); its content is never read. Before connecting, the key file must exist and be readable by this process (the one
+remote command of a restricted key (the server's dispatcher reads it as SSH_ORIGINAL_COMMAND). Every setting comes from the main checkout's saani.toml,
+whichever checkout the command runs in (`cfg`). The key's path is only passed on (`-i`); its content is never read. Before connecting, the key file must exist and be readable by this process (the one
 that starts ssh): it is opened and closed again, not a byte read. `--list` and `--dry-run` never touch it.
 
 ssh is the first `ssh` in an absolute folder of the PATH, run by its absolute path (never one in the current folder), with `-F none`: no
@@ -25,6 +25,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import tomllib
 
 from . import config, redact
 
@@ -37,8 +38,20 @@ class Refused(Exception):
     """Refused before ssh: the message says what to change (it never holds the key's content)."""
 
 
+def same_folder(a, b):
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+
+
 def cfg():
-    return config.current()
+    """The settings of the MAIN checkout's saani.toml, whichever checkout the command runs in: an older worktree's saani.toml could name
+    another host or key, or weaker redaction, and an auto run chooses the folder it runs from (the guard copies only the names in)."""
+    c = config.current()
+    if c.base is None or same_folder(c.base, c.root):
+        return c
+    path = pathlib.Path(c.root) / config.FILE
+    if not path.is_file():
+        raise SystemExit(f"saani sentinel reads [sentinel] from the main checkout's {config.FILE} ({c.root}), and there is none there")
+    return config.from_toml(tomllib.loads(path.read_text(encoding="utf-8")), c.root)
 
 
 # ---------------------------------------------------------------- pure functions

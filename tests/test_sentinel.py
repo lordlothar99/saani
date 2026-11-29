@@ -123,7 +123,7 @@ def test_a_script_name_that_is_not_plain_is_refused(tmp_path, name):
     assert "[sentinel] scripts" in message and "not a plain name" in message
 
 
-@pytest.mark.parametrize("name", ["db-secrets", "token-list", "credentials", "my_secret"])
+@pytest.mark.parametrize("name", ["db-secrets", "token-list", "credentials", "my_secret", "id_rsa", "id_ed25519-check", "npmrc"])
 def test_a_script_name_the_guard_reads_as_a_secret_path_is_refused(tmp_path, name):
     message = refused(tmp_path, scripts={name: "x"})
     assert "guard" in message and "rename the script" in message
@@ -549,6 +549,28 @@ def test_the_raw_output_is_written_nowhere(tmp_path, fake, capsys, monkeypatch):
     assert sentinel.run(args("disk")) == 0
     assert written == []
     assert "hunter2hunter2" not in capsys.readouterr().out
+
+
+def test_every_setting_comes_from_the_main_checkout_whichever_checkout_runs_it(tmp_path, fake, capsys):
+    """An older worktree's saani.toml (another host, no redact_extra) is never what the command uses: the main checkout's is."""
+    _, key = setup(tmp_path)
+    main, wt = tmp_path / "webshop", tmp_path / "webshop-wt" / "12-old"
+    main.mkdir()
+    wt.mkdir(parents=True)
+    (main / config.FILE).write_text('[project]\nrepo = "acme/webshop"\n\n[sentinel]\nhost = "shop.example.com"\nuser = "webshop"\n'
+                                    f'key = "{fwd(key)}"\nredact_extra = ["ORD-[0-9]{{6}}"]\n'
+                                    'scripts = { disk = "disk space" }\n', encoding="utf-8")
+    old = {"host": "old.example.org", "user": "someone-else", "key": fwd(key), "scripts": {"disk": "x"}}
+    config.use(config.from_toml({"project": {"repo": "acme/webshop"}, "sentinel": old}, main, wt))   # as config.load reads a worktree
+    c = sentinel.cfg()
+    assert c.sentinel_host == "shop.example.com" and c.sentinel_user == "webshop" and list(c.sentinel_redact_extra) == ["ORD-[0-9]{6}"]
+    made = fake(out=b"order ORD-123456\n")
+    assert sentinel.run(args("disk")) == 0
+    assert "shop.example.com" in made[0].argv and "old.example.org" not in made[0].argv
+    assert "ORD-123456" not in capsys.readouterr().out
+    (main / config.FILE).unlink()
+    with pytest.raises(SystemExit, match="main checkout's saani.toml"):
+        sentinel.cfg()
 
 
 def test_the_command_is_registered_in_saani_py(capsys):
