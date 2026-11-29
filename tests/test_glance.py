@@ -1,4 +1,6 @@
 """saani/glance.py: the At a glance table of an issue, read the same way for the map and the auto run."""
+import pathlib
+
 from saani import glance
 
 BODY = """## At a glance
@@ -46,6 +48,19 @@ def test_the_size_row_is_s_m_or_l_in_any_case_and_anything_else_is_none():
     assert glance.parse("## At a glance\n| Field | Value |\n|---|---|\n| Size | huge |\n")["size"] is None
     assert glance.size_of(BODY) is None and glance.size_of("no table") is None and glance.size_of(None) is None   # no row: no size, no error
     assert glance.size_of("## At a glance\n| Field | Value |\n|---|---|\n| SIZE | l |\n") == "L"
+
+
+def test_the_issue_templates_as_shipped_carry_no_size():
+    root = pathlib.Path(__file__).resolve().parent.parent / ".github" / "ISSUE_TEMPLATE"
+    for name in ("feature.md", "bug.md", "task.md"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "| Size |" in text, name
+        assert glance.size_of(text) is None, name
+
+
+def test_a_size_with_a_note_in_brackets_is_that_size():
+    row = lambda value: glance.size_of(f"## At a glance\n| Field | Value |\n|---|---|\n| Size | {value} |\n")
+    assert row("M (one area, several files)") == "M" and row("S") == "S" and row("L (guard code and/or CI)") == "L"
 
 
 def test_an_issue_without_the_table_says_nothing():

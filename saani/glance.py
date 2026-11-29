@@ -5,7 +5,7 @@ import re
 ROWS = {"auto": "auto", "long run": "auto",       # "Long run" is the old name of the row: issues written before the rename still read
         "deploy": "deploy", "needs the owner": "needs_owner", "blocked by": "blocked_by", "parent": "parent",
         "size": "size"}
-SIZE = re.compile(r"^([SML])\b(?!\s*/)", re.I)
+SIZE = re.compile(r"^([SML])\b(?!.*/\s*[SML]\b)", re.I)       # a value that names another size after a slash is the template left as it is
 FITS = (("✅", "yes"), ("🟡", "partly"), ("⛔", "no"))
 NONE = {"", "-", "—", "–", "none", "no", "n/a"}
 
