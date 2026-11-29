@@ -79,7 +79,8 @@ known_hosts = "~/.ssh/webshop_known_hosts"
 scripts = { disk = "disk space and inventory", app-errors = "the last application errors" }
 redact_extra = ["ORD-[0-9]{6}"]           # webshop's order ids
 ```
-`saani sentinel --list` prints the two names; `saani sentinel disk` runs `disk` on the server and prints its output, redacted.
+`saani sentinel --list` prints the two names; `saani sentinel disk` runs `disk` on the server and prints its output, redacted. The key, the
+server's user, the dispatcher and the checklist to tick first: docs/SENTINEL.md.
 
 ## Labels
 | Key | Default | Meaning |

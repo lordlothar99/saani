@@ -31,7 +31,7 @@ The status of each feature lives in its GitHub issue (epic: Saani v1), never in 
 - **The record of a change is its commit message**: `refs #n`, the trailers `Why:` and `Undo:`, then a comment on the issue. A commit on a
   worker's branch or on the integration branch without them is refused (the commit-msg hook, and `land` checks every commit).
 - **Narrow keys.** No worker holds a key that can do more than its one job (Deployer: a deploy-only key behind the owner's tap, see
-  "Deploy"; Sentinel: a key restricted on the server to named read-only diagnostics, see "Sentinel"). A passphrase is never pasted into
+  "Deploy"; Sentinel: a key restricted on the server to named read-only diagnostics, see "Sentinel" and the owner's setup guide and security checklist, docs/SENTINEL.md). A passphrase is never pasted into
   a chat. `saani/redact.py` is the step `saani sentinel` puts between what a server prints and a model: secrets always redacted, the project's own
   patterns, then emails, IP addresses, paths, host names, phone numbers and random-looking strings, each with a switch in the module;
   through `[sentinel]` only emails and IP addresses can be switched off (`redact_emails`, `redact_ips`), the rest is always on. On input
@@ -858,7 +858,7 @@ that uses `{key}` may ask for its own tap.
 ## Sentinel
 `saani sentinel <name>` (the `/saani:sentinel` skill; settings `[sentinel]`, docs/CONFIG.md) runs one named, read-only diagnostic on the
 project's server through a key the server restricts to its dispatcher, which reads the name as `SSH_ORIGINAL_COMMAND` and accepts only the
-known names (one key per project). The command owns every ssh detail, so an agent never builds an ssh command line: only a name from
+known names (one key per project; the owner's setup guide and security checklist: docs/SENTINEL.md). The command owns every ssh detail, so an agent never builds an ssh command line: only a name from
 `[sentinel] scripts` runs, exactly one, plain, nothing after it, checked before ssh starts. The key's path comes from saani.toml, absolute
 or `~/...` and outside every repo; before connecting the command checks that the file exists and that its own process (the one that
 starts ssh, a headless run's too) can open it, and refuses naming the setting otherwise; it never reads the key. `known_hosts`, when
