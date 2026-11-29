@@ -19,7 +19,7 @@ to In review (only forward; docs/SAANI.md, Issue statuses).
 | `### ↪ Stage` | `saani status sync --apply` posts it when only the GitHub status of an issue moves (no other comment would say so) | from, to, why (the statuses), and the machine line |
 | `### 🛠 Fix` | `saani doctor --fix` posts it when it sets an issue's labels and status right | labels and status changed, the diagnosis (where the path went wrong), why, how to undo it, and the machine line (`cmd=fix`). An issue it cannot settle gets a `Question` instead |
 
-`saani comment <n> <kind> [--text ...] [--field KEY=VALUE ...]` posts any of them (kinds: started, review, blocked, question, progress,
+`saani comment <n> <kind> [--text ... | --body-file PATH] [--field KEY=VALUE ...]` posts any of them (kinds: started, review, blocked, question, progress,
 on-dev, in-pr, on-main, deployed, linked), as a one-row table of the fields, a blank line, then the text, and sets the matching label.
 
 **The machine line.** A comment that changes a stage (started, review, question, on-dev, in-pr, on-main, deployed, stage, fix) ends with one

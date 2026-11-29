@@ -34,10 +34,22 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `checks` | `[]` | command lists run before the deploy (e.g. disk space); each must exit 0 (`{sha}`, `{python}` and `{key}` work) |
 | | `log_ok` | `""` | a regex the deploy's output must match to count as a success (with exit 0) |
 | | `key` | `""` | the path of the deploy key, never its content: only passed through as `{key}` (printed as `<key>`) |
+| | `key_prompt` | `"auto"` | how `saani deploy` gets the key into the SSH agent when a command uses `{key}` and the agent does not hold it: `auto` (a dialog, else a terminal window, else the one command for you to run), `gui` (the dialog only), `terminal` (the window only), `agent` (print the command and wait). A key already in the agent is never asked for (docs/SAANI.md, "The key") |
 | | `folder` | `""` | the deploy checkout (the folder on production), `{deploy_dir}` in commands and hints. Absolute, `~/...` or relative to the folder holding the `saani.toml` read; empty: `[board] folders.deploy`, else the main checkout |
 | | `timeout_minutes` | `30` | the deploy is stopped after this long |
 | | `paths` | `[]` | path prefixes a served project deploys; an issue on production whose commits touch none of them, still open, is flagged by the map's hygiene strip ("On main, still open"; empty: nothing is flagged) |
 | | `environment` | `"production"` | the environment of the GitHub Deployment `saani deploy` records (a `success` status on the deployed commit) |
+| `[sentinel]` | `host` | `""` | the server `saani sentinel <name>` runs a named diagnostic on (docs/SAANI.md, "Sentinel"), e.g. `shop.example.com`; one word: no space, no leading `-`. Empty: the command refuses |
+| | `user` | `""` | the ssh user, one word like `host`. Empty: the command refuses |
+| | `port` | `22` | the ssh port, 1 to 65535 |
+| | `key` | `""` | the PATH of the Sentinel's key, never its content: absolute or `~/...`, with no `%` or `$` (ssh would expand them), and outside the main checkout, the worktrees folder and every worktree (refused otherwise: a key never lives in a repo). No default: empty makes the command refuse with what to set. Before connecting, `saani sentinel` checks that the file exists and that the process that runs ssh (a headless run's too) can open it for reading, else it refuses naming this setting; it opens and closes it, never reads it. One key per project: the server's dispatcher accepts only the known names |
+| | `known_hosts` | `""` | optional: a file holding the server's host key (`-o UserKnownHostsFile=`); treated like `key`: absolute or `~/...`, no space, quote, `%` or `$`, and refused inside the main checkout, the worktrees folder or any worktree (a change in a repo could swap the host Saani trusts). Empty: ssh's own known_hosts. Either way an unknown host is refused (`StrictHostKeyChecking=yes`), never accepted, and ssh never writes a server's keys into it (`UpdateHostKeys=no`) |
+| | `timeout_seconds` | `60` | the script is stopped after this long (more than 0, at most 300) |
+| | `max_output_kb` | `256` | each of stdout and stderr is kept up to this size (1 to 10240); the rest is dropped, with the unfinished last line (a value cut in two would escape the redaction), and the output says so |
+| | `scripts` | `{}` | the only names that run: name -> a one-line description, e.g. `{ disk = "disk space and inventory", app-errors = "the last application errors" }`. A name matches `[a-z0-9][a-z0-9_-]{0,39}` and holds none of `secret`, `token`, `credential`, nor is any other name the auto run's guard reads as a secret file (`id_rsa...`, `id_ed25519...`, `npmrc`); otherwise refused. Every `[sentinel]` setting is read from the main checkout's saani.toml, whichever checkout the command runs in |
+| | `redact_emails` | `true` | redact email addresses in the output (saani/redact.py) |
+| | `redact_ips` | `true` | redact IP addresses in the output |
+| | `redact_extra` | `[]` | the project's own regular expressions (customer and order ids, personal names...), checked when `saani.toml` is read (a pattern that does not compile or may backtrack without end is refused). Secrets, paths, host names, phone numbers and random-looking strings are always redacted |
 | `[board]` | `folders` | `{}` | `work`, `deploy`, `auto`: the folders the map's prompts name; each is absolute, `~/...` or relative to the folder holding the `saani.toml` read (read by `saani ui`; the section keeps its old name, `board`). Only these three keys: any other is refused, and the old `longrun` is refused with its new name, `auto` |
 | | `session_match` | the repo name | Claude Code sessions whose project folder name contains this are listed |
 | | `port` | `8771` | the local port of `saani ui` |
@@ -56,6 +68,20 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `jobs` | `{pr-ci = {minutes = 20, heavy = true}}` | each job's measured cost (`minutes`); `heavy`; `what`, a note for the reader; `workflow` for a small automatic workflow `ci sync` switches on and off. A job named `relabel` with a `workflow` is the relabel workflow `saani ci merged` checks for |
 | | `relabel` | `[]` | a command that swaps `in_dev` for `in_main` on the issues a merged pull request carries, given its number; empty: `saani ci merged` does the swap itself with `gh` |
 | `[hints]` | `hotfix_after_merge` | a generic sentence | the text of a hotfix pull request's "after the merge" step (`[hints]` takes free texts: any other key is accepted and not read; `{root}` and `{deploy_dir}` are expanded in `hotfix_after_merge`) |
+
+## Sentinel, an example
+The invented project acme/webshop, its server `shop.example.com`:
+```toml
+[sentinel]
+host = "shop.example.com"
+user = "webshop-sentinel"                   # the dedicated user, not the app's account
+key = "~/.ssh/webshop-sentinel"            # outside every repo; the setup on the server is the project owner's
+known_hosts = "~/.ssh/webshop_known_hosts"
+scripts = { disk = "disk space and inventory", app-errors = "the last application errors" }
+redact_extra = ["ORD-[0-9]{6}"]           # webshop's order ids
+```
+`saani sentinel --list` prints the two names; `saani sentinel disk` runs `disk` on the server and prints its output, redacted. The key, the
+server's user, the dispatcher and the checklist to tick first: docs/SENTINEL.md.
 
 ## Labels
 | Key | Default | Meaning |

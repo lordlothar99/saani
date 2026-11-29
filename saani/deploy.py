@@ -5,7 +5,7 @@ Steps, each printed, the first failure stops with what to do next:
      (what `saani merge` leaves) without a status of its own counts when its tree equals a parent's that has them; a check run GitHub
      never started (merge.never_started) is not run: named, neither passed nor failed;
   2. no issue in production since the prod tag has an At a glance "Deploy" row that says not to deploy;
-  3. the `[deploy] checks`, then the `[deploy] dry_run` command;
+  3. the key in the SSH agent when a command uses {key} (saani/keyload.py), the `[deploy] checks`, then the `[deploy] dry_run` command;
   4. production fetched again (it must still be the commit checked), then the `[deploy] command` with a timeout, its output shown as it
      comes and kept in build/saani-deploy-<UTC>.log of the main checkout; a success is exit 0 and, when `log_ok` is set, a match of that
      regex in the output;
@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 
-from . import ci, comments, config, glance, kpis, merge, stagelog
+from . import ci, comments, config, glance, keyload, kpis, merge, stagelog
 
 
 class Stop(Exception):
@@ -223,6 +223,39 @@ def step_issues(gh, sha):
     return found
 
 
+def uses_key(dry=False):
+    """True when a [deploy] check, the dry run or (not in a dry run, which never runs it) the deploy uses `{key}`: the key must then be in the
+    SSH agent."""
+    c = cfg()
+    commands = [*c.deploy_checks, c.deploy_dry_run] + ([] if dry else [c.deploy_command])
+    return bool(c.deploy_key) and any("{key}" in part for command in commands for part in command)
+
+
+def key_seconds():
+    """How long the key may stay in the agent: the run only (every command that may use it, each up to the timeout, and a margin)."""
+    c = cfg()
+    commands = len(c.deploy_checks) + (1 if c.deploy_dry_run else 0) + 1
+    return int(c.deploy_timeout_minutes * 60 * commands) + 600
+
+
+def step_key(dry=False):
+    """Step 3, before the checks: the deploy key in the SSH agent (docs/SAANI.md, "The key"). Returns True when Saani loaded it (the run
+    removes it at the end), False when it was there already or no command uses it. The passphrase is typed into a dialog or a terminal and goes
+    to ssh-add only."""
+    c = cfg()
+    if not uses_key(dry):
+        return False
+    try:
+        how = keyload.ensure(c.deploy_key, c.deploy_key_prompt, key_seconds())
+    except keyload.NoKey as e:
+        raise Stop(f"the deploy key is not loaded: {e}")
+    if how == "present":
+        print("3. the deploy key is in the SSH agent: no prompt")
+        return False
+    print(f"3. the deploy key is loaded for this run (through the {how}); it is removed from the agent at the end")
+    return True
+
+
 def step_checks(sha):
     """Step 3: the checks, then the dry run."""
     c = cfg()
@@ -374,6 +407,7 @@ def run(args):
             print("refused: --skip-ci in an auto run: only the owner skips the CI gate, from their own terminal or session")
             return 1
     gh = ci.Run(False)
+    loaded = False
     try:
         sha = production_head(gh)
         skipped = None
@@ -387,6 +421,7 @@ def run(args):
             skipped = (why, str(e))
             print(f"1. CI gate SKIPPED (--skip-ci): {why}\n   the gate said: {e}\n   the issues, the checks, the dry run and the deploy still run")
         found = step_issues(gh, sha)
+        loaded = step_key(getattr(args, "dry_run", False))
         step_checks(sha)
         if getattr(args, "dry_run", False):
             print("dry-run: would deploy with: " + " ".join(expand(c.deploy_command, True, sha))
@@ -404,6 +439,10 @@ def run(args):
     except (Stop, SystemExit) as e:
         print(f"stopped: {e}")
         return 1
+    finally:
+        if loaded:
+            print("the deploy key " + ("was removed from the SSH agent" if keyload.remove(c.deploy_key)
+                                       else "could not be removed from the SSH agent (it expires on its own): ssh-add -d " + c.deploy_key))
 
 
 def add_parsers(sub):
