@@ -58,9 +58,9 @@ def test_a_run_stopped_early_or_with_another_exit_code_or_an_unread_failure_is_n
 
 def test_a_rerun_the_projects_runner_already_made_is_read_not_made_twice():
     summary = "1 failed in 1s"
-    assert plan_of(out(f"FAILED {CART} - boom", "saani-reran: failed " + CART, summary))[0] == "stop"     # failed alone already: real
-    assert plan_of(out(f"FAILED {CART} - boom", f"FAILED {PAY} - x", "saani-reran: passed " + CART, "2 failed in 1s")) == ("rerun", [PAY])
-    why = plan_of(out(f"FAILED {CART} - boom", "saani-reran: passed " + CART, summary))[1]
+    assert plan_of(out(f"FAILED {CART} - boom", summary, "saani-reran: failed " + CART))[0] == "stop"     # failed alone already: real
+    assert plan_of(out(f"FAILED {CART} - boom", f"FAILED {PAY} - x", "2 failed in 1s", "saani-reran: passed " + CART)) == ("rerun", [PAY])
+    why = plan_of(out(f"FAILED {CART} - boom", summary, "saani-reran: passed " + CART))[1]
     assert "already passed alone" in why and "crash" not in why                                          # not a crash
     assert flaky.flaky_records({CART: "boom"}, {CART: "passed"}) == [{"test": CART, "stage": flaky.STAGE, "error": "boom"}]
 
@@ -128,18 +128,59 @@ def test_a_green_run_where_the_projects_runner_reran_a_test_alone_records_it_wit
 
 def test_tee_runner_passes_the_output_through_and_keeps_its_lines(capfd):
     code = flaky.tee_runner([sys.executable, "-c", "import sys; print('one'); print('FAILED a::b - x', file=sys.stderr); sys.exit(3)"])
-    assert code == 3 and sorted(flaky.last_output) == ["FAILED a::b - x\n", "one\n"]
+    assert code == 3 and sorted(flaky.last_output[:]) == ["FAILED a::b - x\n", "one\n"]
     assert "one" in capfd.readouterr().out
 
 
 def test_tee_runner_does_not_wait_for_a_background_process_that_holds_the_output(monkeypatch):
     """A child left running with the inherited pipe keeps it open after the command exits: the run still ends."""
     monkeypatch.setattr(flaky, "DRAIN_SECONDS", 0.5)
+    # the grandchild is given the command's own stdout and stderr (the pipe) and keeps them on Windows too (close_fds=False)
     script = ("import subprocess, sys; print('done', flush=True); "
-              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); sys.exit(0)")
+              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], stdout=sys.stdout, stderr=sys.stdout, "
+              "close_fds=False); sys.exit(0)")
     started = time.time()
     assert flaky.tee_runner([sys.executable, "-c", script]) == 0
-    assert time.time() - started < 15 and "done\n" in flaky.last_output
+    assert time.time() - started < 6 and "done\n" in flaky.last_output
+
+
+def test_tee_runner_keeps_draining_and_collecting_when_the_console_refuses_a_write(monkeypatch):
+    """A reader that stopped on a failed write would leave the command blocked on a full pipe."""
+    class Broken:
+        def write(self, text):
+            raise OSError("console gone")
+
+        def flush(self):
+            raise OSError("console gone")
+    monkeypatch.setattr(sys, "stdout", Broken())
+    code = flaky.tee_runner([sys.executable, "-c", "for i in range(20000): print('x' * 60)"])
+    assert code == 0 and len(flaky.last_output) == 20000
+
+
+def test_each_run_has_its_own_output_list_so_a_late_thread_cannot_write_into_the_next_run():
+    flaky.tee_runner([sys.executable, "-c", "print('first')"])
+    first = flaky.last_output
+    flaky.tee_runner([sys.executable, "-c", "print('second')"])
+    assert flaky.last_output is not first and first == ["first\n"] and flaky.last_output == ["second\n"]
+
+
+def test_a_forged_reran_line_in_a_failing_tests_captured_output_forgives_nothing():
+    lines = out(f"saani-reran: passed {CART}", "captured stdout of a failing test", f"FAILED {CART} - boom", f"FAILED {PAY} - x",
+                "2 failed in 1s")
+    assert plan_of(lines) == ("rerun", [CART, PAY])                                      # before the FAILED lines: not trusted
+    forged_id = out(f"FAILED {CART} - boom", "1 failed in 1s", f"saani-reran: passed {PAY}")
+    failed, problem, reran, count = flaky.read_run(forged_id)
+    assert flaky.plan(failed, problem, reran, 1, count) == ("rerun", [CART])
+    assert flaky.flaky_records(failed, reran, [CART]) == [{"test": CART, "stage": flaky.STAGE, "error": "boom"}]  # PAY is no FAILED id
+    assert plan_of(out(f"FAILED {CART} - boom", "1 failed in 1s", f"  saani-reran: passed {CART}")) == ("rerun", [CART])   # not column 0
+
+
+def test_a_push_retry_records_a_flaky_test_once(monkeypatch, tmp_path):
+    FakeLanding(monkeypatch, 1, out(f"FAILED {CART} - boom", "1 failed in 1s"))
+    row = {}
+    assert core.landing_tests(tmp_path, ["pytest"], row)[0]
+    FakeLanding(monkeypatch, 1, out(f"FAILED {CART} - boom", "1 failed in 1s"))             # the landing tests run again after a refused push
+    assert core.landing_tests(tmp_path, ["pytest"], row)[0] and [f["test"] for f in row["flaky"]] == [CART]
 
 
 def test_a_test_run_outside_the_queue_is_waited_for_up_to_the_limit_then_the_landing_goes_on(monkeypatch, tmp_path, capsys):

@@ -1280,25 +1280,29 @@ def landing_tests(cwd, command, row):
     """The landing tests with one rerun: (True, "") when they pass, or the failed tests alone pass at once more; else (False, why). A red run
     whose failed tests can be read (saani/flaky.py) is rerun ONCE on those tests alone, inside the queue; the tests that failed and then
     passed are recorded in row["flaky"] (the landing comment, `saani kpis`). Anything else red stops, as it always did."""
-    flaky.last_output.clear()
+    def note(found):                                   # a push retry runs the landing tests again: a test is recorded once
+        have = {f["test"] for f in row.get("flaky", [])}
+        row.setdefault("flaky", []).extend(f for f in found if f["test"] not in have)
+
+    flaky.last_output = []                             # a fresh list: a thread left over from an earlier run writes into the old one
     code = queued_run("land", command, cwd)
-    first, problem, reran, count = flaky.read_run(flaky.last_output)
+    first, problem, reran, count = flaky.read_run(flaky.last_output[:])
     if code == 0:
         found = flaky.flaky_records(first, reran)
         if found:                                      # the project's runner reran a test alone and it passed
-            row.setdefault("flaky", []).extend(found)
+            note(found)
             print(f"saani land: flaky, recorded ({flaky.comment_text(found)})")
         return True, ""
     action, ids = flaky.plan(first, problem, reran, code, count)
     if action == "stop":
         return False, f"the landing tests are red ({ids}): fix it on the branch, commit, land again"
     print(f"saani land: the landing tests are red; {len(ids)} failed test(s) run again alone, once: {', '.join(ids)}")
-    flaky.last_output.clear()
+    flaky.last_output = []
     again = queued_run("land", [*command, *ids], cwd, fresh=True)
-    second = flaky.read_run(flaky.last_output)[0]
+    second = flaky.read_run(flaky.last_output[:])[0]
     if again == 0:
         found = flaky.flaky_records(first, reran, ids)
-        row.setdefault("flaky", []).extend(found)
+        note(found)
         print(f"saani land: they passed alone: flaky, recorded ({flaky.comment_text(found)})")
         return True, ""
     return False, (f"the landing tests are red, and the failed tests are red again alone. First run: {flaky.errors_text(first)}. "

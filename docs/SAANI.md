@@ -119,9 +119,9 @@ flowchart TB
   the landing and releases the lock: the worker resolves it, commits, and lands again.
 - **Generated files** (`[land] generated`, rebuilt by `[land] rebuild`) are rebuilt at landing and committed there, so workers never commit
   them.
-- **Landing tests red (after the one rerun below), or a push refused** (the integration branch moved): the landing merges again and retries, the landing tests
-  again only when the new commits touch the branch's files, at most `push_attempts` times; otherwise it stops and nothing reaches the
-  integration branch.
+- **Landing tests red** (after the one rerun below): the landing stops, the lock is released and nothing reaches the integration branch.
+- **A push refused** (the integration branch moved): the landing merges again and retries, the landing tests again only when the new
+  commits touch the branch's files, at most `push_attempts` times; then it stops and nothing reaches the integration branch.
 - **Flaky tests: one rerun.** A red landing run whose failed tests can be read is rerun ONCE, on those tests alone, inside the queue
   (the ids are appended to the landing command: `<landing command> <test id>...`, so a landing command that already names a path
   reruns that path too, not the failed tests alone); if they pass the landing goes on and each one is recorded as flaky, if they fail
@@ -130,7 +130,10 @@ flowchart TB
   and the summary's `N failed` equal to the ids read. Not rerun, the landing stops as before, with the reason in the landing row's
   `why`: another exit code (interrupted, crashed, timed out), an `ERROR ...` line (a collection or setup error), a run stopped early
   (`stopping after N failures`, `Interrupted`, `KeyboardInterrupt`, a fatal crash line), a count that does not match, no failed id,
-  or more than 5 failed tests (something real broke). A project whose runner already reruns a failed test
+  or more than 5 failed tests (something real broke). The rerun assumes the landing command is ONE pytest-like run: a command that
+  chains stages with their own failure wording is not detected, so such a project has its runner print `saani-reran:`-style outcomes
+  for every stage, or stays without the rerun (a runner that prints no `FAILED <id>` line is never rerun; there is no setting).
+  A `saani-reran:` line counts only at column 0, after the last `FAILED` and summary line, for a test among the `FAILED` ids. A project whose runner already reruns a failed test
   alone prints `saani-reran: passed <test id>` or `saani-reran: failed <test id>`; Saani reads that outcome instead of rerunning twice
   (`passed`: recorded as flaky; `failed`: a real failure, no rerun). The record (test id, stage, first error line) is in the landing's
   row of `build/saani-landings.jsonl`, in the landing comment, and `saani kpis` counts it over the window.

@@ -5,10 +5,20 @@ Project-neutral: Saani reads the failed test ids from the run's output, in the f
 
     FAILED <test id> - <first line of the error>        (the ` - <error>` part is optional)
 
-and reruns `<landing command> <test id>...` (the ids as extra arguments: the form pytest takes) inside the test queue. A run that is
-not a plain list of failed tests is never rerun: an `ERROR ...` line (a collection error, a setup error), no failed id at all (a crash, a
-whole-stage timeout), or more than MAX_RERUN failed ids (something real broke). A project's runner that already reran a test alone says
-so with one line per test, and Saani reads that outcome instead of rerunning twice:
+and reruns `<landing command> <test id>...` (the ids appended to the command, as pytest takes them: a command that already names a path
+reruns that path too) inside the test queue. A red run is rerun only when it is exactly a list of failed tests read in full: exit code
+exactly 1, every `FAILED` line parsed, the summary's `N failed` equal to the ids read, no `ERROR` line, no stopped-early or crash marker
+(`stopping after N failures`, `Interrupted`, `KeyboardInterrupt`, a fatal crash line), and at most MAX_RERUN failed ids (more: something
+real broke). Anything else stops the landing as before, and the reason goes to the landing row's `why`.
+
+Assumption: the landing command is ONE pytest-like run. A command that chains stages with their own failure wording (a stage that fails
+and prints nothing Saani recognises) is not detected: Saani would read only the stage that prints `FAILED` lines. Such a project should
+have its runner print `saani-reran:`-style outcomes for every stage, or stay without the rerun (the runner prints no `FAILED <id>` line,
+so Saani never has an id to rerun; there is no setting for it).
+
+A project's runner that already reran a test alone says so with one line per test, at column 0, AFTER its last `FAILED` and summary line
+(a failing test's own captured output is never trusted), for a test that is among the `FAILED` ids; Saani reads that outcome instead of
+rerunning twice:
 
     saani-reran: passed <test id>        (it failed in the run, passed alone: flaky, recorded)
     saani-reran: failed <test id>        (it failed alone too: a real failure, no second rerun)
@@ -45,11 +55,12 @@ def read_run(lines):
     failed, reran, problem, count = {}, {}, "", None
     for line in lines:
         line = line.rstrip()
-        m = RERAN.match(line)
+        m = RERAN.match(line)                               # column 0 only (the pattern is anchored)
         if m:
             reran[m.group(2)] = m.group(1)
         elif line.startswith("FAILED"):
-            m = FAILED.match(line)
+            reran.clear()                                   # a `saani-reran:` line is trusted only after the last FAILED line and
+            m = FAILED.match(line)                          # summary line: a failing test's captured output may print anything
             if m:
                 failed[m.group(1)] = (m.group(2) or "").strip() or "(no message)"
             else:
@@ -62,6 +73,7 @@ def read_run(lines):
             m = COUNT.search(line)
             if m and SUMMARY.search(line):
                 count = int(m.group(1))
+                reran.clear()
     return failed, problem, reran, count
 
 
@@ -73,6 +85,7 @@ def plan(failed, problem, reran, code=1, count=None):
         return "stop", f"the exit code is {code}, not 1 (a crash, a timeout or an interrupted run): not rerun"
     if problem:
         return "stop", f"{problem}: not rerun"
+    reran = {t: v for t, v in reran.items() if t in failed}          # only a test that is among the FAILED ids can be forgiven
     ids = [t for t in failed if reran.get(t) != "passed"]
     if count is None or count != len(failed):
         return "stop", (f"the summary says {'nothing' if count is None else count} failed and {len(failed)} failed test id(s) were read: "
@@ -90,6 +103,8 @@ def plan(failed, problem, reran, code=1, count=None):
 def flaky_records(first, reran, rerun_ids=()):
     """The flaky record: tests that failed and then passed alone. `first`: {id: error} of the first run; `reran`: the runner's own
     `saani-reran` lines of the first run; `rerun_ids`: the ids Saani reran, all passed (call it only for a green rerun)."""
+    if rerun_ids:                                       # a red first run: only the FAILED ids can have been forgiven
+        reran = {t: v for t, v in reran.items() if t in first}
     ids = list(rerun_ids) + [t for t, v in reran.items() if v == "passed" and t not in rerun_ids]
     return [{"test": t, "stage": STAGE, "error": first.get(t, "(no message)")} for t in ids]
 
@@ -106,22 +121,30 @@ def comment_text(flaky):
 # ---------------------------------------------------------------- the run
 
 def tee_runner(command, cwd=None):
-    """Run `command` like subprocess.call, passing its output through unchanged while keeping the newest lines in `last_output`; the exit
-    code. A line that cannot be decoded is shown with a replacement character. A reader thread takes the output, and the run ends when the
-    command's process ends: a background process that inherited the pipe and outlives it holds the pipe open, so the thread is given
-    DRAIN_SECONDS after the exit and then left (it is a daemon), never waited for."""
-    del last_output[:]
+    """Run `command` like subprocess.call, passing its output through unchanged while keeping the newest lines in a list of its own, which
+    becomes `last_output` (a thread left over from an earlier run keeps writing into the earlier list, never into this one; read a
+    copy, `last_output[:]`). The exit code. A line that cannot be decoded is shown with a replacement character. A reader thread takes
+    the output, and the run ends when the command's process ends: a background process that inherited the pipe and outlives it holds
+    the pipe open, so the thread is given DRAIN_SECONDS after the exit and then left (it is a daemon), never waited for. The thread keeps
+    draining and collecting when the console refuses a write: a full pipe would block the command."""
+    global last_output
+    lines = last_output = []
     proc = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                             errors="replace", bufsize=1)
 
     def read():
+        shown = True
         try:
             for line in proc.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                last_output.append(line)
-                if len(last_output) > KEEP_LINES:
-                    del last_output[:KEEP_LINES // 10]
+                if shown:
+                    try:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    except (OSError, ValueError):           # the console is gone: go on reading, show no more
+                        shown = False
+                lines.append(line)
+                if len(lines) > KEEP_LINES:
+                    del lines[:KEEP_LINES // 10]
         except (OSError, ValueError):                       # the pipe was closed under it
             pass
 
