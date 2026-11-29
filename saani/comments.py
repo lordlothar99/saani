@@ -1,6 +1,6 @@
 """Status comments (.github/COMMENT_KINDS.md): one comment per status change on an issue, and the label change that goes with it.
 
-  saani comment <n> <kind> [--text TEXT] [--field KEY=VALUE ...] [--dry-run]
+  saani comment <n> <kind> [--text TEXT | --body-file PATH] [--field KEY=VALUE ...] [--dry-run]
 
 A comment of a kind in STATUS_STEP also moves the issue's GitHub status forward (saani/status.py). A comment is its heading, then the fields as a one-row Markdown table (the keys are the header), then the text. `start`, `land`,
 `ci pr` and `ci merged` post theirs with `post()`. Standard library only; `gh` is the only thing it talks to, through `Direct` (or
@@ -243,14 +243,27 @@ def review_fields(fields, issue, worktree):
     return {**review.record_fields(cwd), **fields} if cwd else fields
 
 
+def read_body_file(path):
+    """The text of `--body-file` (UTF-8, a BOM stripped); a missing or unreadable file stops the command with a message, nothing posted."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise SystemExit(f"cannot read --body-file {path}: {e}")
+
+
 def cmd_comment(args):
+    body_file = getattr(args, "body_file", None)
+    if body_file is not None and args.text is not None:
+        raise SystemExit("give --text or --body-file, not both")
+    text = read_body_file(body_file) if body_file is not None else args.text
     fields = parse_fields(args.field)
     worktree = getattr(args, "worktree", None)
     if worktree and args.kind != "review":
         raise SystemExit("--worktree is for the review kind only (it names the worktree whose commit the comment records)")
     if args.kind == "review":
         fields = review_fields(fields, args.issue, worktree)
-    post(args.issue, args.kind, fields, args.text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
+    post(args.issue, args.kind, fields, text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
     if args.kind == "review":
         from . import review
         print(review.model_line(review.worktree_of(args.issue, worktree), issue_state(args.issue)[0]))
@@ -262,6 +275,7 @@ def add_parsers(sub):
     p.add_argument("issue", type=int)
     p.add_argument("kind", choices=[k for k in KINDS if k not in ("stage", "fix")])      # `stage` is posted by `status sync`, `fix` by `doctor --fix`: with their places
     p.add_argument("--text", help="the body, under the fields")
+    p.add_argument("--body-file", metavar="PATH", help="the body read from a UTF-8 file, instead of --text (safe for a long, multi-line body)")
     p.add_argument("--field", action="append", metavar="KEY=VALUE", help="a column of the one-row table (repeatable)")
     p.add_argument("--worktree", help="review only: the worktree whose HEAD and diff hash the comment records (saani review diff reads them)")
     p.add_argument("--dry-run", action="store_true", help="print the gh commands, post nothing")

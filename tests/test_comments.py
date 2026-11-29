@@ -313,6 +313,46 @@ def test_a_landing_whose_label_edit_fails_prints_only_the_label_step(monkeypatch
     assert core.mark_on_dev("14", row) is False
 
 
+def _args(**kw):
+    import argparse
+    return argparse.Namespace(**{"issue": 5, "kind": "progress", "text": None, "body_file": None, "field": None, "worktree": None,
+                                 "dry_run": False, **kw})
+
+
+def test_body_file_is_the_body_read_as_utf8_with_a_bom_stripped(tmp_path, monkeypatch):
+    f = tmp_path / "body.md"
+    f.write_bytes("﻿Line one\n\n- [ ] é two\n".encode("utf-8"))
+    seen = []
+    monkeypatch.setattr(comments, "post", lambda number, kind, fields, text, io, **kw: seen.append((number, kind, text)))
+    assert comments.cmd_comment(_args(body_file=str(f))) == 0
+    assert seen == [(5, "progress", "Line one\n\n- [ ] é two\n")]
+
+
+def test_body_file_and_text_together_is_a_usage_error_and_posts_nothing(tmp_path, monkeypatch):
+    f = tmp_path / "body.md"
+    f.write_text("x", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(comments, "post", lambda *a, **k: seen.append(a))
+    with pytest.raises(SystemExit, match="not both"):
+        comments.cmd_comment(_args(body_file=str(f), text="y"))
+    assert seen == []
+
+
+def test_a_missing_body_file_fails_with_a_message_and_posts_nothing(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(comments, "post", lambda *a, **k: seen.append(a))
+    with pytest.raises(SystemExit, match="cannot read --body-file"):
+        comments.cmd_comment(_args(body_file=str(tmp_path / "nope.md")))
+    assert seen == []
+
+
+def test_a_dry_run_prints_the_body_read_from_the_file(tmp_path, capsys, cfg):
+    f = tmp_path / "body.md"
+    f.write_text("Body from a file", encoding="utf-8")
+    assert comments.cmd_comment(_args(body_file=str(f), dry_run=True)) == 0
+    assert "Body from a file" in capsys.readouterr().out
+
+
 def test_a_dry_run_with_stdout_as_a_cp1252_pipe_prints_the_heading_and_exits_0(tmp_path):
     """The wrapper runs `python -I`, which ignores PYTHONIOENCODING: the command must set UTF-8 itself, on every command."""
     import os
