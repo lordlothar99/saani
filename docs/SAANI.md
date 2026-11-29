@@ -861,6 +861,13 @@ numbers); a project without `version_file` has no such check, and the output say
 and writes nothing. It is the owner's command: the guard does not allow it in an auto run, which ends with its report as before.
 `saani ci pr` and `saani merge` work on that pull request as before.
 
+Release check: after `/saani:release pr` opens or updates the pull request (not with `--dry-run`), the reviewer runs in release mode
+(Opus): for each issue listed with `Closes #n` it checks the acceptance criteria against dev as it is, since a later landing can undo
+part of an issue that was reviewed on its own branch, and a merge would close it as done. The pull request gets one comment (the issues
+checked, met or not, each with its link); an issue with an unmet criterion gets a `Question` comment (`saani comment <n> question --field
+Criterion=...`) with what dev has and a recommendation (finish it, or `refs` instead of `Closes`). Nothing is asked of the owner when every
+criterion is met. The pull request's lines stay the owner's to change.
+
 The release notes live in the GitHub issues, not in a file: each issue's `## Result`, its Type and the commits that landed it (`saani
 release notes`). `CHANGELOG.md` is frozen. `saani merge` turns them into a GitHub release by itself when it should: after the merge, with
 `[release] version_file` set (docs/CONFIG.md), it reads the version in that file on the merge commit and on its first parent (from GitHub,
