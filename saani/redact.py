@@ -24,7 +24,7 @@ matches across a line break, and a line longer than 2048 characters is replaced 
 
 On by default, each with its own switch:
 - `emails` -> `email`; `ips` (IPv4 and IPv6, checked with the standard `ipaddress`, also after a `word:` as in `[IPv6:...]` or
-  `remote:...`, and prefixes like `2001:db8::`) -> `ip`;
+  `remote:...`, and prefixes like `2001:db8::`; a port after it stays, `[2001:db8::1]:80` or `2001:db8::1:54321`) -> `ip`;
 - `paths`: Unix paths from the root or the home (`/x`, `~/x`, `file:///x`), paths that start `./` or `../`, and Windows paths (`C:\\x`,
   `C:/x`, `\\\\server\\share`) -> `path`. A URL's path goes too once its host is redacted;
 - `hosts`: dotted host names whose last label is a known top-level domain (generic ones like com, net, org, io, dev, info, internal,
@@ -47,9 +47,9 @@ Fail closed: input that is not text (a NUL byte, or more than 1% of U+FFFD once 
 an `extra` that is not a list of text patterns, a pattern that does not compile or has a shape that can backtrack exponentially (a
 repeated group that holds a repetition or an alternation, a backreference), a pattern that raises, or a run longer than `timeout`
 seconds: `RedactError`, never the raw text. Its message names the stage or the `extra` pattern's number, never a part of the text or
-of a pattern. The built-in patterns are linear (each run of characters is tried from its start only; the tests feed 1 MB lines). The
-time limit is checked between stages, at each match, and before each line an `extra` pattern reads; a single regex scan cannot be
-stopped from inside. So an `extra` pattern reads at most 2048 characters at a time (a longer line is `[redacted:custom]` whole): a
+of a pattern. The verbose flag (`(?x)`, `(?x:...)`) is refused in `extra`: the shape check reads spaces and `#` as written. The
+built-in patterns are linear (each run of characters is tried from its start only; the tests feed 1 MB lines). The time limit is checked
+between stages, at each match, and before each line an `extra` pattern reads; a single regex scan cannot be stopped from inside. So an `extra` pattern reads at most 2048 characters at a time (a longer line is `[redacted:custom]` whole): a
 quadratic pattern (`\\w+@\\w+`) costs at most some 4 million steps (well under a second) before the next check, but one of higher degree (`.*a.*b.*c`) can
 still run long on one line; keep `extra` patterns simple.
 
@@ -122,16 +122,21 @@ QUANTIFIER = re.compile(r"[*+?]|\{\d*(?:,\d*)?\}")
 FLAGS = set("aiLmsux-")
 
 
+BACKTRACKS = " can backtrack without end; write it without"
+VERBOSE = "the verbose flag (x) is not taken: this check reads spaces and # as literal; write it without"
+
+
 def risky(pattern):
-    """Why the pattern may backtrack without end (None when its shape is fine): a repeated group that holds a repetition or an
-    alternation, or a backreference."""
+    """Why the pattern is refused (None when its shape is fine): a repeated group that holds a repetition or an alternation, or a
+    backreference, may backtrack without end; the verbose flag (`(?x)`, `(?x:...)`) makes spaces and `#` comments mean nothing,
+    which this reading of the shape does not follow, so it is refused too."""
     stack = [False]                      # per open group: does it hold a repetition or an alternation?
     i, n = 0, len(pattern)
     while i < n:
         c = pattern[i]
         if c == "\\":
             if i + 1 < n and pattern[i + 1] in "123456789":
-                return "a backreference"
+                return "a backreference" + BACKTRACKS
             i += 2
             continue
         if c == "[":
@@ -150,7 +155,7 @@ def risky(pattern):
             continue
         if c == "(":
             if pattern.startswith("(?P=", i):
-                return "a backreference"
+                return "a backreference" + BACKTRACKS
             if pattern.startswith("(?#", i):
                 end = pattern.find(")", i)
                 i = n if end < 0 else end + 1
@@ -164,8 +169,11 @@ def risky(pattern):
                 i += 3
             elif pattern.startswith("?", i):
                 i += 1
+                flags = i
                 while i < n and pattern[i] in FLAGS:
                     i += 1
+                if "x" in pattern[flags:i].partition("-")[0]:
+                    return VERBOSE
                 if i < n and pattern[i] in ":=!>":
                     i += 1
             continue
@@ -175,7 +183,7 @@ def risky(pattern):
             q = QUANTIFIER.match(pattern, i)
             if q:
                 if inner:
-                    return "a repeated group that holds a repetition or an alternation"
+                    return "a repeated group that holds a repetition or an alternation" + BACKTRACKS
                 i = q.end()
             if inner or q:
                 stack[-1] = True
@@ -212,9 +220,9 @@ def compile_extra(extra):
             error = f"extra pattern {number}: not a valid regular expression ({type(e).__name__})"
         if error:
             raise RedactError(error)
-        why = risky(pattern)
+        why = VERBOSE if compiled.flags & re.VERBOSE else risky(pattern)
         if why:
-            raise RedactError(f"extra pattern {number}: {why} can backtrack without end; write it without")
+            raise RedactError(f"extra pattern {number}: {why}")
         out.append(compiled)
     return out
 
@@ -435,14 +443,16 @@ def is_ipv6(candidate):
 
 def find_ipv6(run):
     """(start, end) of the first IPv6 address in a run of word characters, dots and colons: the whole run, or what follows one of
-    its colons (`IPv6:2001:db8::7`, `remote:fe80::1`); as written (`2001:db8::`), then without a trailing `.` or `:`. Only the last
-    characters of a long run are tried, so a run costs no more than its length."""
+    its colons (`IPv6:2001:db8::7`, `remote:fe80::1`); as written (`2001:db8::`), then without a trailing `.` or `:`, then without
+    its last `:group` (a port written without brackets, `2001:db8::1:54321`, or a ninth group: the port stays, the address goes).
+    Only the last characters of a long run are tried, so a run costs no more than its length."""
     n = len(run)
-    starts = [0] if n <= IPV6_MAX + 2 else []
-    starts += [i + 1 for i in range(max(0, n - IPV6_MAX - 3), n) if run[i] == ":" and i + 1 < n]
+    starts = [0] if n <= IPV6_MAX + 8 else []
+    starts += [i + 1 for i in range(max(0, n - IPV6_MAX - 9), n) if run[i] == ":" and i + 1 < n]
     for start in starts:
         tail = run[start:]
-        for candidate in dict.fromkeys((tail, tail.rstrip("."), tail.rstrip(":."))):
+        bare = tail.rstrip(":.")
+        for candidate in dict.fromkeys((tail, tail.rstrip("."), bare, bare.rpartition(":")[0])):
             if is_ipv6(candidate):
                 return start, start + len(candidate)
     return None

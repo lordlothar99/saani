@@ -155,6 +155,17 @@ def test_ipv6_after_a_word_and_ending_in_two_colons(text, out):
     assert redact(text, paths=False) == out
 
 
+@pytest.mark.parametrize("text, out", [
+    ("client 2001:db8::1:54321 closed", "client [redacted:ip]:54321 closed"),
+    ("old 2001:db8:0:0:0:0:0:1:443 x", "old [redacted:ip]:443 x"),
+    ("peer remote:2001:db8:1234:5678:9abc:def0:1234:5678:65535.", "peer remote:[redacted:ip]:65535."),
+    ("at [2001:db8::1]:80", "at [[redacted:ip]]:80"),
+    ("at 2001:db8::1:8080", "at [redacted:ip]"),                  # itself a valid address: all of it goes
+])
+def test_ipv6_with_a_port_without_brackets(text, out):
+    assert redact(text, paths=False) == out
+
+
 def test_ip_like_values_that_are_not_ips():
     text = "version 1.2.3.4.5 at 12:30:45, mac aa:bb:cc:dd:ee:ff, 999.1.1.1"
     assert redact(text) == text
@@ -266,6 +277,19 @@ def test_bad_extra_names_its_position_never_the_pattern_or_text():
 def test_extra_that_backtracks_without_end_is_refused(pattern):
     with pytest.raises(RedactError, match="extra pattern 1"):
         redact("text", extra=[pattern])
+
+
+# Each would hang on "a" * 40 + "!" if taken; the text here is short, so even a pattern let through by mistake ends at once.
+@pytest.mark.parametrize("pattern", [r"(?x)(a+) +$", "(?x)(?:a+ #)\n)+", r"(?x:(a+) +)$", r"(?ix)(a+) +$", r"(?i:(?x:a+) +)"])
+def test_extra_with_the_verbose_flag_is_refused(pattern):
+    with pytest.raises(RedactError, match="extra pattern 2: the verbose flag") as e:
+        redact("a!", extra=[r"ORD-\d+", pattern])
+    assert "a+" not in str(e.value)
+
+
+@pytest.mark.parametrize("pattern", [r"(?-x:a b)", r"(?i)x\(?x\)", r"[(?x)]+"])
+def test_extra_that_only_looks_verbose_is_taken(pattern):
+    redact("text", extra=[pattern])
 
 
 @pytest.mark.parametrize("pattern", [r"ORD-\d+", r"(?i)jane doe", r"(?:cust|client)-\d{6}", r"[A-Z]{2}\d{4}", r"(?P<id>x)-\d+"])
