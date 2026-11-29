@@ -164,6 +164,21 @@ def dev_commits(ref, since=None):
     return commits
 
 
+def issue_facts(repo, limit=500):
+    """({issue number: size S|M|L}, {issue number: review rounds}) from the issues' At a glance Size rows and the reviews recorded in their
+    `In review` comments (saani/review.py). Both empty when gh cannot be read: the breakdown then lists every issue under "?"."""
+    from . import comments, glance, review
+    try:
+        r = subprocess.run(["gh", "issue", "list", "--repo", repo, "--state", "all", "--limit", str(limit), "--json", "number,body,comments"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        rows = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        rows = []
+    sizes = {i["number"]: s for i in rows if (s := glance.size_of(i.get("body")))}
+    rounds = {i["number"]: len(review.records(comments.trusted_bodies(i.get("comments")))) for i in rows}
+    return sizes, rounds
+
+
 def run_command(a):
     c = config.current()
     until = a.until or datetime.date.today()
@@ -172,8 +187,9 @@ def run_command(a):
         raise SystemExit("--until is before --since")
     first = baseline_window(since, until)[0] if a.baseline else since
     build = core.main_checkout() / "build"
+    sizes, rounds = issue_facts(c.repo)
     r = report(dev_commits(a.ref or f"origin/{c.integration}", first - datetime.timedelta(days=1)), queue.rows(build / core.LANDINGS),
-               queue.rows(build / core.TESTS_LOG), since, until, a.baseline, datetime.date.today(), cost.read(c, since, until))
+               queue.rows(build / core.TESTS_LOG), since, until, a.baseline, datetime.date.today(), cost.read(c, since, until, sizes=sizes, rounds=rounds))
     print(json.dumps(r, indent=2) if a.json else text(r))
     return 0
 

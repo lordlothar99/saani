@@ -103,6 +103,13 @@ def test_a_plain_issue_is_eligible_and_flagged_when_it_has_no_table():
     assert eligible[0]["flags"] == [] and eligible[1]["flags"] == ["no At a glance"]
 
 
+def test_pick_gives_each_eligible_issue_its_size_or_none():
+    sized = body(extra="").replace("| Blocked by | — |", "| Blocked by | — |\n| Size | m |")
+    eligible, _ = auto.choose([issue(1, text=sized), issue(2), issue(3, text=sized.replace("| m |", "| huge |"))], set(), {}, "2026-11-22")
+    assert {e["number"]: e["size"] for e in eligible} == {1: "M", 2: None, 3: None}
+    assert json.loads(json.dumps(eligible))[0]["size"] == "M"
+
+
 def test_partly_is_eligible_no_is_not():
     got, why = choose([issue(1, text=body("🟡 Partly: the data model")), issue(2, text=body("⛔ No: the guard"))])
     assert got == [1] and why == {2: "Auto: no"}

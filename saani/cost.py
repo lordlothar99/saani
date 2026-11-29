@@ -12,6 +12,7 @@ An issue is found, first match: the worker branch (`task/12-words`), the worktre
 description; else "unattributed" (the main session's own overhead). A role is "architect" for Claude Code's main session, else the subagent's type
 without its `saani:` prefix.
 """
+import collections
 import datetime
 import json
 import os
@@ -230,6 +231,41 @@ def aggregate(rows, top=10):
     return out
 
 
+def by_size(rows, sizes, rounds):
+    """The cost by issue size x role x model. `sizes`: {issue number: "S" | "M" | "L"} (an issue not in it, or the unattributed rows, is "?");
+    `rounds`: {issue number: how many reviews its `In review` comments record}. One entry per (size, role, model), sizes S, M, L, ?:
+    {size, role, model, issues (how many issues of the size spent anything in this entry), cost (USD estimate, `unpriced` as in aggregate),
+    cost_per_issue, review_rounds_per_issue (of all the issues of the size that the rows name)}. Only the cost of an issue is the model's:
+    a cheaper model that causes more rounds shows in the second figure."""
+    def size_of(issue):
+        return sizes.get(issue) or "?"
+    members = collections.defaultdict(set)
+    cells = {}
+    for r in rows:
+        s = size_of(r["issue"])
+        if isinstance(r["issue"], int):
+            members[s].add(r["issue"])
+        t = cells.setdefault((s, r["role"], r["model"]), {"issues": set(), **_empty()})
+        t["issues"].add(r["issue"])
+        t["messages"] += 1
+        for f in FIELDS:
+            t[f] += r[f]
+        c = cost_of(r["model"], r)
+        if c is None:
+            t["unpriced"] = True
+        else:
+            t["cost"] += c
+    order = {"S": 0, "M": 1, "L": 2, "?": 3}
+    out = []
+    for (s, role, model), t in sorted(cells.items(), key=lambda kv: (order.get(kv[0][0], 9), kv[0][1], kv[0][2])):
+        n = len(t["issues"])
+        got = members[s]
+        out.append({"size": s, "role": role, "model": model, "issues": n, "cost": round(t["cost"], 4), "unpriced": t["unpriced"],
+                    "cost_per_issue": round(t["cost"] / n, 4) if n else 0.0,
+                    "review_rounds_per_issue": round(sum(rounds.get(i, 0) for i in got) / len(got), 2) if got else None})
+    return out
+
+
 def money(e):
     if e["unpriced"]:
         return "?" if e["cost"] == 0 else f"${e['cost']:.2f}+?"
@@ -250,6 +286,14 @@ def text(c):
     lines += [line(e["role"], e) for e in c["per_role"]]
     lines.append("  per model")
     lines += [line(e["model"], e) for e in c["per_model"]]
+    if "by_size" in c:
+        lines.append("  by issue size x role x model (size from the At a glance Size row, ? when none; cost per issue; review rounds per issue of the size)")
+        for e in c["by_size"]:
+            per = money({"unpriced": e["unpriced"], "cost": e["cost_per_issue"]})
+            rounds = "?" if e["review_rounds_per_issue"] is None else e["review_rounds_per_issue"]
+            lines.append(f"    {e['size']} {e['role']} {e['model']}: {per} per issue ({e['issues']} issues), {rounds} review rounds per issue")
+        if not c["by_size"]:
+            lines.append("    nothing to show")
     return "\n".join(lines)
 
 
@@ -260,7 +304,11 @@ def claude_dir():
     return pathlib.Path(env) if env else pathlib.Path.home() / ".claude"
 
 
-def read(c, since, until, top=10):
-    """The cost report of the project settings `c` over the window."""
+def read(c, since, until, top=10, sizes=None, rounds=None):
+    """The cost report of the project settings `c` over the window. With `sizes` (and `rounds`, see by_size) it adds `by_size`."""
     files = transcripts(project_folders(claude_dir() / "projects", c.root, c.wt_dir))
-    return aggregate(usage_rows(files, c.wt_dir.name, since, until, c.worker_branch), top)
+    rows = usage_rows(files, c.wt_dir.name, since, until, c.worker_branch)
+    out = aggregate(rows, top)
+    if sizes is not None:
+        out["by_size"] = by_size(rows, sizes, rounds or {})
+    return out

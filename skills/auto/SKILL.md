@@ -118,7 +118,19 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
      issues in the run's order (milestone by version, bugs first; At a glance fit, blocked, needs the owner, labels, Type and overlapping
      files already checked, `skipped` says why not). With issue numbers as arguments (`/saani:auto away 12 15`), run `saani auto pick --json --only 12 15`.
    - For each free slot take the first eligible issue: `saani start <n>` (posts Started), then `saani:coder` in that worktree, **run in the
-     background** so several issues progress at once. Model: sonnet; opus for an issue labelled or titled as hard or security. Brief it with
+     background** so several issues progress at once. Model and effort: by the issue's `size` from `pick` (the Size row; the `hard` or `security` label means `L`), the Agent tool's `model` and `effort`:
+
+     | Size | Coder | Reviewer |
+     |---|---|---|
+     | S | sonnet, effort low | sonnet |
+     | M | sonnet | opus |
+     | L (or label `hard`, `security`) | opus | opus, effort high |
+     | none (`null`) | sonnet | opus |
+
+     The reviewer's model is also bound by the line `saani comment <n> review` prints (below): its `opus` always wins, so guard, landing, CI,
+     deploy code and the `security` label get Opus whatever the size; the table's sonnet (size S) holds only when that line says sonnet.
+     Say the choice in the `In review` comment (`--text "Size M: coder sonnet, reviewer opus"`, `Size none` with no size), so the owner sees
+     it on the issue. You never write the Size row (the planner does, the owner may change it). Brief it with
      the issue number, the worktree path and what the issue asks, not with file dumps. Also in the brief, the command forms (a refusal
      counts toward the 40 and a refused `git commit` leaves the issue uncommitted): every path absolute with forward slashes
      (`C:/<path>`; never a drive-relative `C:x` or a backslash path); read with Read, search with Grep (no `sed`, `cat`,
@@ -130,7 +142,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
      session sees the repo and the issues and nothing else. A design artifact link comes from the issue (docs/DESIGN-SYNC.md).
    - **Alone:** a change of a few lines in one or two files (a typo, a sentence, a setting) you make yourself in that worktree: no coder,
      no reviewer, then land it.
-   - When a coder is done: `saani:reviewer` on that diff (always for guard, landing, CI and deploy code), and `saani comment <n> review --worktree <worktree>` when the review starts, before the reviewer (it records the reviewed commit and prints `reviewer model: opus (<path or label security>)` or `reviewer model: sonnet`: start the reviewer with that model, the Agent tool's `model`; opus for a diff touching `[review] always_whole` or an issue labelled `security`); a re-review after fixes reads only the commits after the earlier record, `saani review diff <n>` (a record at HEAD is skipped, so the order of the two does not matter), and guard, landing, CI and deploy code stays whole). Real findings go back to
+   - When a coder is done: `saani:reviewer` on that diff (always for guard, landing, CI and deploy code), and `saani comment <n> review --worktree <worktree>` when the review starts, before the reviewer (it records the reviewed commit and prints `reviewer model: opus (<path or label security>)` or `reviewer model: sonnet`: start the reviewer with the table's model for the size (above), except that an `opus` on that line always wins: a diff touching `[review] always_whole` or an issue labelled `security`); a re-review after fixes reads only the commits after the earlier record, `saani review diff <n>` (a record at HEAD is skipped, so the order of the two does not matter), and guard, landing, CI and deploy code stays whole). Real findings go back to
      the same coder (you decide which are real); a new commit.
    - Then `saani land --worktree <path>` (posts On dev). Landings are one at a time, the lock does it. A conflict at landing goes back to
      the coder of that issue.

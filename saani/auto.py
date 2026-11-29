@@ -139,7 +139,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
     others are eligible; also with `only`); None (the repo has none, or they are off): no status filter.
     An issue whose place (saani/profile.py) is on dev or main, or that a signal says is there, is left (`already on dev`, `already on main`).
     `started`: issue numbers with a worktree folder; `branched`: with a worker branch only; `only`: take just these (set before the overlap pass); `running`: {issue number: [paths its worktree changed]}.
-    Returns (eligible, skipped): eligible [{number, title, milestone, type, flags, decision}] (`decision`: the issue's latest `Decision`, #102) in the run's order, skipped [{number, reason}]."""
+    Returns (eligible, skipped): eligible [{number, title, milestone, type, flags, decision, size}] (`size`: S, M, L or None, from the At a glance Size row) (`decision`: the issue's latest `Decision`, #102) in the run's order, skipped [{number, reason}]."""
     labels = labels or cfg().labels
     types = cfg().types if types is None else types
     owner_labels = {labels["answer"], labels["act"], labels["idea"]}
@@ -202,7 +202,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
             continue
         named[n] = paths
         eligible.append({"number": n, "title": i.get("title", ""), "milestone": i.get("milestone"), "type": i.get("type"), "flags": flags,
-                         "decision": i.get("decision")})
+                         "decision": i.get("decision"), "size": g.get("size")})
     return eligible, sorted(skipped, key=lambda s: s["number"])
 
 

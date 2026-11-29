@@ -555,10 +555,16 @@ permissions never take over by timeout. A tool call whose command or paths are o
 new content, an edit's text and an agent's prompt are not counted: the guard does not judge them).
 
 Issues and comments have one shape. A new issue starts from the template of its Type (`.github/ISSUE_TEMPLATE/`): an **At a glance** table
-(Auto, Deploy, Needs the owner, Blocked by, Parent), then Context, Result, Acceptance criteria, Scope, Decisions for the owner and Links. A
+(Auto, Deploy, Needs the owner, Blocked by, Parent, Size), then Context, Result, Acceptance criteria, Scope, Decisions for the owner and Links. A
 comment starts with one of the kinds in `.github/COMMENT_KINDS.md` (`▶ Started`, `🔎 In review`, `⚙ Progress`, `❓ Question`, `⛔ Blocked`, `✅
 On dev`, `📦 In PR`, `🚀 On main`, `✔ Deployed`, `🔗 Linked`). `saani/glance.py` reads the At a glance table (the auto fit, what is deployed,
-what the owner is asked, what blocks the issue); the map and the auto run read it through that one parser.
+what the owner is asked, what blocks the issue, the size); the map and the auto run read it through that one parser.
+
+The **Size** row says how big the issue is, and an auto run picks the models of the coder and the reviewer from it (skills/auto/SKILL.md; the
+planner sets it, the owner may change it, a run never writes it). **S**: one file or two, a clear change, no guard, landing, CI or deploy
+code. **M**: one area, several files. **L**: several modules, or guard, landing, CI, deploy or security code, or the label `hard`. A change of
+a few lines stays "Alone" (the main session does it, no coder). A missing or unknown value is no size: the run keeps its default (coder
+sonnet, reviewer opus). `saani auto pick --json` gives each eligible issue its `size` (S, M, L or null).
 
 ### An auto run
 An auto run (`/saani:auto`) keeps up to `[auto] parallel` issues in flight (`0`, the default: sized from the cores and the free RAM, at most 2;
@@ -875,7 +881,10 @@ landings and conflicts by file, the flaky tests (failed, then passed alone at la
 machine record: it says "not measured". It also reads Claude Code's session transcripts (`~/.claude/projects/<folder>/`, or under
 `CLAUDE_CONFIG_DIR`; the folder of the main checkout and those of the worktrees, subagents included, never a sibling project's) and shows
 "Tokens and cost (estimate)": input, output, cache read and cache write tokens and an estimated cost per issue (top 10 by cost), per role
-(`architect`: Claude Code's main session, or the subagent's type: coder, reviewer...) and per model, also in `--json` under `tokens`. Only
+(`architect`: Claude Code's main session, or the subagent's type: coder, reviewer...) and per model, also in `--json` under `tokens`. A
+breakdown by issue size x role x model (`by_size` under `tokens`) takes each issue's size from its At a glance Size row (`?` when it has none
+or `gh` cannot be read) and shows the cost per issue and the review rounds per issue of the size (the reviews recorded in its `In review`
+comments), so a cheaper model that causes more rework shows. Only
 ids, models, usage numbers, folders, branches, times and subagent descriptions are kept, never a message's text (the lines are parsed whole,
 only those fields are retained); a message id counts once. A message belongs to the issue named by its worker branch (the project's own
 branch pattern), else by its worktree folder, else by `#n` in its subagent's description, else to "unattributed" (the main session's

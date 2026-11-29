@@ -20,14 +20,20 @@ The coder, the tester and the reviewer never `cd`: they name the worktree (file 
 
 | Role | Model (first guess, to be measured) | Job |
 |---|---|---|
-| Coder | Sonnet, Opus for hard issues | writes the change for one issue in its own worktree |
+| Coder | Sonnet (the `agents/` default); an auto run takes the model and effort from the issue's Size (below) | writes the change for one issue in its own worktree |
 | Tester | Haiku | drives `saani test`, reports only failures and what they mean |
-| Reviewer | Sonnet, Opus for guard, landing, CI, deploy, security | reviews the diff with fresh eyes, never the coder's reasoning; the model is the line `saani comment <n> review` prints (`reviewer model: ...`), `agents/reviewer.md` keeps Opus as the default |
+| Reviewer | Opus (the `agents/` default); an auto run takes it from the issue's Size (below); Opus always for guard, landing, CI, deploy, security | reviews the diff with fresh eyes, never the coder's reasoning; the model is the line `saani comment <n> review` prints (`reviewer model: ...`), `agents/reviewer.md` keeps Opus as the default |
 | Planner | Sonnet | writes the plan in GitHub: rewrites an issue's body (a body file and `gh issue edit --body-file`), sets its Type, creates and links sub-issues, posts the owner's questions (`saani comment <n> question`); never moves an issue to Todo, never changes a milestone; for attended sessions, since an auto run's guard refuses body edits |
 | Designer | Sonnet | owns the sync of a page between the repo and its Claude Design artifact ([DESIGN-SYNC.md](DESIGN-SYNC.md)), with the Artifact tool; comments a real conflict as a question with both versions |
 | Researcher | Sonnet | reads docs, releases and code, brings back the answer |
 | Sentinel (planned) | Sonnet | server diagnostics with a read-only key |
 | Deployer | Sonnet | runs `saani deploy --dry-run`, reports the risks (the issues and commits in the range), reads a deploy log and says what a failure means; never deploys, never touches keys: the main session, which sees the owner, runs `saani deploy` or `saani merge --deploy` after the owner asks and taps their SSH agent |
+
+An auto run picks the coder's and the reviewer's model (and effort) per issue from the Size row of its At a glance table (docs/SAANI.md), by
+the one table in `skills/auto/SKILL.md`: S, coder Sonnet at low effort and reviewer Sonnet; M, coder Sonnet and reviewer Opus; L, coder Opus and
+reviewer Opus at high effort. The main session passes it when it starts the subagent, which overrides the `model:` line for that task only; the
+`agents/` models stay the defaults, and an issue with no size keeps them (coder Sonnet, reviewer Opus). `saani kpis` shows cost and review rounds
+per size and model, so the table is tuned from numbers.
 
 ## The pipeline from an issue to dev
 Claude Code (the main session, strongest model) runs it; the Coder, Tester and Reviewer are its hands (the Planner writes the plan before step 1, in an attended session).

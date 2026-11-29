@@ -37,6 +37,17 @@ def test_each_answer_of_each_row_has_its_meaning():
     assert row("Parent", "—")["parent"] is None
 
 
+def test_the_size_row_is_s_m_or_l_in_any_case_and_anything_else_is_none():
+    row = lambda value: glance.size_of(f"## At a glance\n| Field | Value |\n|---|---|\n| Size | {value} |\n")
+    assert [row(v) for v in ("S", "M", "L")] == ["S", "M", "L"]
+    assert [row(v) for v in ("s", "m", "l", " m ")] == ["S", "M", "L", "M"]
+    assert row("M (one area, several files)") == "M" and row("L: several modules") == "L"
+    assert [row(v) for v in ("", "XL", "big", "—", "none", "2", "S / M / L")] == [None] * 7      # unknown, or the template left as it is
+    assert glance.parse("## At a glance\n| Field | Value |\n|---|---|\n| Size | huge |\n")["size"] is None
+    assert glance.size_of(BODY) is None and glance.size_of("no table") is None and glance.size_of(None) is None   # no row: no size, no error
+    assert glance.size_of("## At a glance\n| Field | Value |\n|---|---|\n| SIZE | l |\n") == "L"
+
+
 def test_an_issue_without_the_table_says_nothing():
     assert glance.parse("Just some words\n| a | b |") == {} and glance.parse(None) == {}
 
