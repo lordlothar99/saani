@@ -951,6 +951,65 @@ def test_the_command_to_start_by_hand_carries_the_variable():
     assert auto.by_hand(argv, windows=False) == "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p x"
 
 
+def test_the_model_is_one_argv_in_away_watch_and_by_hand_and_none_means_no_flag(world, tmp_path, capsys):
+    assert "--model" not in auto.away_command("r1", "/f")                       # none: today's argv
+    argv = auto.away_command("r1", "/f", model="opus")
+    assert argv[3:5] == ["--model", "opus"] and argv[-4:] == ["--permission-mode", "auto", "--permission-prompts", "none"]
+    assert auto.by_hand(argv, windows=False, model="opus").startswith("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 SAANI_AUTO_MODEL=opus claude -p")
+    assert "$env:SAANI_AUTO_MODEL='opus'; claude" in auto.by_hand(argv, windows=True, model="opus")
+    assert auto.away_env({}, model="opus")[auto.MODEL_VAR] == "opus" and auto.MODEL_VAR not in auto.away_env({auto.MODEL_VAR: "x"})
+    seen = []
+    def popen(a, **kw):
+        seen.append((a, kw))
+        return type("P", (), {"pid": 1})()
+    auto.cmd_away(args(only=None, model="haiku"), which=lambda name: "claude", popen=popen)    # --model over the (empty) setting
+    assert seen[0][0][-2:] == ["--model", "haiku"]
+    assert "model:  haiku" in capsys.readouterr().out
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root, model="sonnet"))
+    auto.cmd_away(args(only=None, id="r2"), which=lambda name: "claude", popen=popen)           # the setting alone
+    assert seen[1][0][-2:] == ["--model", "sonnet"]
+    auto.cmd_away(args(only=None, id="r3", model="claude-opus-4-1"), which=lambda name: "claude", popen=popen)
+    assert seen[2][0][-2:] == ["--model", "claude-opus-4-1"]                                    # the option wins
+    assert "model:  the machine's default" not in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="sonnet, opus, haiku or a full model id"):
+        auto.cmd_away(args(only=None, id="r4", model="gpt-4"), which=lambda name: "claude", popen=popen)
+    assert len(seen) == 3
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root))
+    auto.cmd_away(args(only=None, id="r5"), which=lambda name: "claude", popen=popen)
+    assert "--model" not in seen[3][0] and "model:  the machine's default" in capsys.readouterr().out
+    real = fake_popen(tmp_path)
+    watched = []
+    def wpopen(a, **kw):
+        watched.append((a, kw))
+        return real(a, **kw)
+    auto.cmd_watch(watch_args(model="opus"), which=lambda n: "claude", popen=wpopen)
+    assert watched[0][0] == auto.away_command("r1", "/w/auto-r1", [], False, claude="claude", model="opus")
+    assert watched[0][1]["env"][auto.MODEL_VAR] == "opus"
+    assert auto.watch_command("r1", "/f", model="opus")[-2:] == ["--model", "opus"]
+    assert "--model" not in auto.watch_command("r1", "/f")
+
+
+def test_the_record_status_and_report_say_the_model(world, monkeypatch):
+    monkeypatch.delenv(auto.MODEL_VAR, raising=False)
+    auto.cmd_on(args())
+    assert auto.read_record()["model"] is None
+    assert "model:   the machine's default" in auto.status_text(auto.read_record())
+    (world.git / auto.RECORD).unlink()
+    monkeypatch.setenv(auto.MODEL_VAR, "opus")
+    auto.cmd_on(args())
+    rec = auto.read_record()
+    assert rec["model"] == "opus" and "model:   opus" in auto.status_text(rec)
+    text = auto.render_report(rec, auto.utc_now(), [], {}, {}, [], "c")
+    assert "| Model | opus |" in text
+    assert "| Model | the machine's default |" in auto.render_report({**rec, "model": None}, auto.utc_now(), [], {}, {}, [], "c")
+
+
+def test_the_model_belongs_to_away_and_watch_only(world):
+    with pytest.raises(SystemExit, match="--model belongs to `saani auto away` and `saani auto watch`"):
+        core.cmd_auto(type("A", (), {"action": "status", "folder": None, "id": None, "json": False, "limit": None, "only": None,
+                                    "deploy": False, "check": False, "pr": None, "post": False, "run_id": None, "model": "opus"})())
+
+
 def test_away_warns_when_claude_code_does_not_trust_the_folder_but_still_starts(world, capsys):
     popen = lambda argv, **kw: type("P", (), {"pid": 1})()
     home = pathlib.Path(os.environ["USERPROFILE"])

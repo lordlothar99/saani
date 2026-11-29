@@ -60,6 +60,7 @@ class Config:
     parallel: int = 0                            # issues an auto run keeps in flight: 0 = sized from the cores and free memory (at most 2); n up to 10, a warning above 5
     ci_attempts: int = 3                         # an auto run: the most `saani ci pr` rounds (fix, land, again) before it leaves the pull request open
     keep_on_quiet_minutes: float = 60            # an auto run started with --keep-on: the quiet time (nothing running, nothing eligible) that ends it
+    model: str = ""                              # an away run's main session: sonnet, opus, haiku or a full id `claude-...`; empty = no --model (the machine's default)
     reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
     reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
     ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
@@ -127,7 +128,22 @@ def resolve_folder(raw, base):
 FOLDER_KEYS = ("work", "deploy", "auto")                     # [board] folders: the folders the map's prompts name
 RENAMED_FOLDERS = {"longrun": "auto"}                       # old keys, refused with the new name
 RENAMED_TESTS = {"tier1": "landing"}                        # old [tests] keys, still read, with a message naming the new one
+MODEL_ALIASES = ("sonnet", "opus", "haiku")                  # [auto] model / --model: an alias, or a full id starting `claude-`
 _warned = set()
+
+
+def check_model(value, where):
+    """The model of an away run's main session, checked: an alias, a full id `claude-...` (letters, digits, `.`, `-`, `_`, `[`, `]`
+    only, so it is one safe word on a command line), or empty (no --model). Anything else: SystemExit naming the allowed forms."""
+    import re
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.strip() == "":
+        return ""
+    if isinstance(value, str) and (value in MODEL_ALIASES or re.fullmatch(r"claude-[A-Za-z0-9._\[\]-]+", value)):
+        return value
+    raise SystemExit(f"{where} must be {', '.join(MODEL_ALIASES)} or a full model id starting with `claude-` (not {value!r}); "
+                     "empty or missing: no --model, the machine's default")
 
 
 def warn(message):
@@ -156,7 +172,7 @@ def from_toml(data, root, base=None):
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
-            ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints"}
+            ("release", "version_file"): "version_file", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints"}
     for table, values in data.items():
         if table == "hints":
             flat["hints"] = dict(values)
@@ -217,6 +233,8 @@ def from_toml(data, root, base=None):
     quiet = flat.get("keep_on_quiet_minutes", 60)
     if not isinstance(quiet, (int, float)) or isinstance(quiet, bool) or quiet <= 0:
         raise SystemExit(f"{FILE}: [auto] keep_on_quiet_minutes must be a number of minutes, more than 0")
+    if "model" in flat:
+        flat["model"] = check_model(flat["model"], f"{FILE}: [auto] model")
     clones = flat.get("reference_clones", [])
     if not isinstance(clones, list) or not all(isinstance(c, str) and c.strip() for c in clones):
         raise SystemExit(f'{FILE}: [auto] reference_clones must be a list of folders, e.g. ["../upstream-lib"]')
