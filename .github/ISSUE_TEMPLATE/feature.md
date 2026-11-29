@@ -11,6 +11,7 @@ type: Feature
 | Needs the owner | No / Answer: <question> / Act: <step> |
 | Blocked by | — / #n / a date (YYYY-MM-DD) |
 | Parent | — / #n |
+| Size | S (one or two files, a clear change) / M (one area, several files) / L (several modules, or guard, landing, CI, deploy or security code) |
 
 ## Context
 - Why this exists: the problem or the wish, with facts.

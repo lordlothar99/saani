@@ -108,6 +108,48 @@ def test_kpis_report_carries_the_tokens():
     assert r["tokens"]["total"]["messages"] == 0 and "Tokens and cost" in kpis.text(r)
 
 
+def test_by_size_compares_sizes_roles_and_models_on_transcripts(tmp_path, monkeypatch):
+    root, wt = tmp_path / "webshop", tmp_path / "webshop-wt"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    projects = tmp_path / "claude" / "projects"
+    small, big = projects / cost.slug(wt / "5-small"), projects / cost.slug(wt / "6-big")
+    write(small / "a.jsonl", [msg("s1", cwd=str(wt / "5-small"), o=1_000_000)])                        # 5: S, sonnet, $10
+    write(big / "b.jsonl", [msg("b1", cwd=str(wt / "6-big"), model="claude-opus-9", i=1_000_000)])     # 6: L, opus, $4
+    write(big / "c.jsonl", [msg("b2", cwd=str(wt / "6-big"), model="claude-opus-9", i=1_000_000)])      # 6 again: $4 more
+    write(projects / cost.slug(root) / "m.jsonl", [msg("o1", i=1_000_000)])                              # unattributed: size ?
+    c = config.Config(repo="acme/webshop", root=root)
+    r = cost.read(c, SINCE, UNTIL, sizes={5: "S", 6: "L"}, rounds={5: 1, 6: 3})
+    got = {(e["size"], e["role"], e["model"]): e for e in r["by_size"]}
+    assert [e["size"] for e in r["by_size"]] == ["S", "L", "?"]
+    s, l = got[("S", "architect", "claude-sonnet-5-5")], got[("L", "architect", "claude-opus-9")]
+    assert s["issues"] == 1 and s["cost_per_issue"] == 10.0 and s["review_rounds_per_issue"] == 1.0
+    assert l["issues"] == 1 and l["cost_per_issue"] == 8.0 and l["review_rounds_per_issue"] == 3.0
+    assert got[("?", "architect", "claude-sonnet-5-5")]["review_rounds_per_issue"] is None
+    t = cost.text(r)
+    assert "by issue size x role x model" in t and "S architect claude-sonnet-5-5: $10.00 per issue" in t and "3.0 review rounds per issue" in t
+    assert "by_size" not in cost.read(c, SINCE, UNTIL)
+
+
+def test_by_size_counts_review_rounds_over_the_issues_of_the_size():
+    rows = [{"issue": n, "role": "coder", "model": "claude-sonnet-5-5", "input": 0, "output": 1_000_000, "cache_read": 0, "cache_write": 0}
+            for n in (1, 2)]
+    got = cost.by_size(rows, {1: "M", 2: "M"}, {1: 0, 2: 3})
+    assert len(got) == 1 and got[0]["issues"] == 2 and got[0]["cost_per_issue"] == 10.0 and got[0]["review_rounds_per_issue"] == 1.5
+
+
+def test_issue_facts_read_the_size_rows_and_the_recorded_reviews(monkeypatch):
+    heading = "### 🔎 In review"
+    review = f"{heading}\n| Reviewed commit | Diff hash |\n|---|---|\n| abc1234 | ffff |\n"
+    rows = [{"number": 5, "body": "## At a glance\n| Field | Value |\n|---|---|\n| Size | S |\n",
+             "comments": [{"authorAssociation": "OWNER", "body": review}, {"authorAssociation": "NONE", "body": review}]},
+            {"number": 6, "body": "none", "comments": []}]
+    run = type("R", (), {"returncode": 0, "stdout": json.dumps(rows)})()
+    monkeypatch.setattr(kpis.subprocess, "run", lambda *a, **k: run)
+    assert kpis.issue_facts("acme/webshop") == ({5: "S"}, {5: 1, 6: 0})
+    monkeypatch.setattr(kpis.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no gh")))
+    assert kpis.issue_facts("acme/webshop") == ({}, {})
+
+
 def test_folders_are_the_main_checkouts_and_the_worktrees_never_a_sibling_project(tmp_path):
     for name in ("d--work-webshop", "d--work-webshop-wt", "d--work-webshop-wt-42-slug", "d--work-webshop-admin",
                  "d--work-webshop-wtools", "d--work-other"):

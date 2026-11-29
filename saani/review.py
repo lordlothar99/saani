@@ -69,6 +69,24 @@ def always_whole(files):
     return [f for f in files if any(fnmatch.fnmatchcase(f, pat) for pat in cfg().review_whole)]
 
 
+def model(cwd, labels, base=None):
+    """(the reviewer's model, the reason): "opus" when the diff `saani review diff` reads touches a path of `[review] always_whole` (the
+    first one is the reason) or the issue has the label `security`, else "sonnet". The files are those of the whole diff: a re-review
+    reads the always-whole files of the whole diff anyway. No worktree (`cwd` None): the labels only."""
+    files = core.git("diff", "--name-only", f"{base or base_ref()}...HEAD", cwd=cwd).splitlines() if cwd else []
+    hit = always_whole(files)
+    if hit:
+        return "opus", hit[0]
+    if "security" in (labels or ()):
+        return "opus", "label security"
+    return "sonnet", None if cwd else "no worktree found, diff not checked"
+
+
+def model_line(cwd, labels, base=None):
+    got, why = model(cwd, labels, base)
+    return f"reviewer model: {got} ({why})" if why else f"reviewer model: {got}"
+
+
 def plan(cwd, bodies, base=None):
     """What to review. {"mode": "whole" | "since", "since": the commit or None, "why": a sentence, "diff": the text, "whole": [files that
     are always reviewed whole], "whole_diff": their diff, "hash"}. `since`: the commits after the latest recorded review that is not at

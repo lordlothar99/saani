@@ -35,6 +35,13 @@ def no_doctor_scan(monkeypatch):
     monkeypatch.setattr(doctor, "collect", lambda: [])
 
 
+@pytest.fixture(autouse=True)
+def no_outside_wait(monkeypatch):
+    """`saani land` looks at the PC's processes for test runs outside the queue and waits for them: no test does, unless it calls it itself."""
+    from saani import core
+    monkeypatch.setattr(core, "wait_outside_runs", lambda *a, **k: True)
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A home of its own, so the registry (~/.saani/auto) and ~ are the test's, never the machine's."""

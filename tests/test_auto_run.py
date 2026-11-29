@@ -395,7 +395,7 @@ def test_the_report_without_anything(world, monkeypatch):
     fake_world(monkeypatch)
     auto.cmd_report(args())
     text = (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
-    assert text.count("- none") == 3 and "(0)" in text and "`/saani:merge`" in text
+    assert text.count("- none") == 4 and "(0)" in text and "`/saani:merge`" in text
 
 
 def test_the_git_log_is_asked_for_the_integration_branch_since_the_start(world, monkeypatch):
@@ -951,6 +951,83 @@ def test_the_command_to_start_by_hand_carries_the_variable():
     assert auto.by_hand(argv, windows=False) == "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 claude -p x"
 
 
+def test_the_model_is_one_argv_in_away_watch_and_by_hand_and_none_means_no_flag(world, tmp_path, capsys):
+    assert "--model" not in auto.away_command("r1", "/f")                       # none: today's argv
+    argv = auto.away_command("r1", "/f", model="opus")
+    assert argv[3:5] == ["--model", "opus"] and argv[-4:] == ["--permission-mode", "auto", "--permission-prompts", "none"]
+    assert auto.by_hand(argv, windows=False, model="opus").startswith("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 SAANI_AUTO_MODEL=opus claude -p")
+    assert "$env:SAANI_AUTO_MODEL='opus'; claude" in auto.by_hand(argv, windows=True, model="opus")
+    assert auto.away_env({}, model="opus")[auto.MODEL_VAR] == "opus" and auto.MODEL_VAR not in auto.away_env({auto.MODEL_VAR: "x"})
+    seen = []
+    def popen(a, **kw):
+        seen.append((a, kw))
+        return type("P", (), {"pid": 1})()
+    auto.cmd_away(args(only=None, model="haiku"), which=lambda name: "claude", popen=popen)    # --model over the (empty) setting
+    assert seen[0][0][-2:] == ["--model", "haiku"]
+    assert "model:  haiku" in capsys.readouterr().out
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root, model="sonnet"))
+    auto.cmd_away(args(only=None, id="r2"), which=lambda name: "claude", popen=popen)           # the setting alone
+    assert seen[1][0][-2:] == ["--model", "sonnet"]
+    auto.cmd_away(args(only=None, id="r3", model="claude-opus-4-1"), which=lambda name: "claude", popen=popen)
+    assert seen[2][0][-2:] == ["--model", "claude-opus-4-1"]                                    # the option wins
+    assert "model:  the machine's default" not in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="sonnet, opus, haiku or a full model id"):
+        auto.cmd_away(args(only=None, id="r4", model="gpt-4"), which=lambda name: "claude", popen=popen)
+    assert len(seen) == 3
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root))
+    auto.cmd_away(args(only=None, id="r5"), which=lambda name: "claude", popen=popen)
+    assert "--model" not in seen[3][0] and "model:  the machine's default" in capsys.readouterr().out
+    real = fake_popen(tmp_path)
+    watched = []
+    def wpopen(a, **kw):
+        watched.append((a, kw))
+        return real(a, **kw)
+    auto.cmd_watch(watch_args(model="opus"), which=lambda n: "claude", popen=wpopen)
+    assert watched[0][0] == auto.away_command("r1", "/w/auto-r1", [], False, claude="claude", model="opus")
+    assert watched[0][1]["env"][auto.MODEL_VAR] == "opus"
+    assert auto.watch_command("r1", "/f", model="opus")[-2:] == ["--model", "opus"]
+    assert "--model" not in auto.watch_command("r1", "/f")
+
+
+def test_the_record_status_and_report_say_the_model(world, monkeypatch):
+    monkeypatch.delenv(auto.MODEL_VAR, raising=False)
+    auto.cmd_on(args())
+    assert auto.read_record()["model"] is None
+    assert "model:   the machine's default" in auto.status_text(auto.read_record())
+    (world.git / auto.RECORD).unlink()
+    monkeypatch.setenv(auto.MODEL_VAR, "opus")
+    auto.cmd_on(args())
+    rec = auto.read_record()
+    assert rec["model"] == "opus" and "model:   opus" in auto.status_text(rec)
+    text = auto.render_report(rec, auto.utc_now(), [], {}, {}, [], "c")
+    assert "| Model | opus |" in text
+    assert "| Model | the machine's default |" in auto.render_report({**rec, "model": None}, auto.utc_now(), [], {}, {}, [], "c")
+
+
+def test_a_here_run_an_old_record_and_a_stale_variable_are_told_apart(world, monkeypatch):
+    argv = ["claude", "-p", "x"]
+    assert auto.by_hand(argv, windows=True, model="opus").endswith("; claude -p x; Remove-Item Env:SAANI_AUTO_MODEL")
+    assert "Remove-Item" not in auto.by_hand(argv, windows=True) and "Remove-Item" not in auto.by_hand(argv, windows=False, model="opus")
+    now = auto.utc_now()
+    assert auto.model_shown({"mode": "here", "model": None}) == "the owner's session"
+    assert "model:   the owner's session" in auto.status_text(record(world, mode="here", model=None))
+    assert "| Model | the owner's session |" in auto.render_report(record(world, mode="here", model=None), now, [], {}, {}, [], "c")
+    assert auto.model_shown({"mode": "away"}) == "unknown"                              # written before the model was recorded
+    assert auto.model_shown({"mode": "away", "model": None}) == "the machine's default"
+    monkeypatch.setenv(auto.MODEL_VAR, "not a model; rm")
+    assert auto.env_model() is None                                                     # a value that is no model is read as none
+    auto.cmd_on(args())
+    assert auto.read_record()["model"] is None
+    monkeypatch.setenv(auto.MODEL_VAR, "claude-opus-4-1")
+    assert auto.env_model() == "claude-opus-4-1"
+
+
+def test_the_model_belongs_to_away_and_watch_only(world):
+    with pytest.raises(SystemExit, match="--model belongs to `saani auto away` and `saani auto watch`"):
+        core.cmd_auto(type("A", (), {"action": "status", "folder": None, "id": None, "json": False, "limit": None, "only": None,
+                                    "deploy": False, "check": False, "pr": None, "post": False, "run_id": None, "model": "opus"})())
+
+
 def test_away_warns_when_claude_code_does_not_trust_the_folder_but_still_starts(world, capsys):
     popen = lambda argv, **kw: type("P", (), {"pid": 1})()
     home = pathlib.Path(os.environ["USERPROFILE"])
@@ -1423,6 +1500,33 @@ def test_a_run_that_started_issues_does_not_report_an_old_pick_note(world):
     rows = [{"time": "t", "kind": "pick", "note": "no slot: a"}, {"time": "t", "issue": 3, "kind": "started"}]
     assert auto.idle_reason(rows) is None
     assert auto.idle_reason(rows[:1]) == "no slot: a" and auto.idle_reason([]) is None
+
+
+def test_the_report_lists_the_todo_issues_the_last_pick_did_not_take(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    fake_world(monkeypatch)
+    auto.journal_pick("nothing eligible (2 issues skipped) - not taken: #150 overlaps #129 (saani/auto.py); +4 more")
+    auto.cmd_report(args())
+    text = (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
+    assert "## Eligible or in Todo, not taken\n- #150 overlaps #129 (saani/auto.py)\n- +4 more\n" in text
+    assert "| Stopped by | nothing eligible (2 issues skipped) |" in text
+
+
+def test_the_report_says_none_when_the_last_pick_left_nothing(world, monkeypatch):
+    record(world, started=auto.utc_now())
+    fake_world(monkeypatch)
+    auto.cmd_report(args())
+    assert "## Eligible or in Todo, not taken\n- none\n" in (world.root / "build" / "saani-auto-r1.md").read_text(encoding="utf-8")
+
+
+def test_a_run_whose_last_pick_found_an_issue_did_not_finish_the_list():
+    rows = [{"time": "t", "issue": 3, "kind": "started"}, {"time": "t", "issue": 3, "kind": "landed"},
+            {"time": "t", "kind": "pick", "note": "eligible - not taken: #150 eligible; #132 eligible"}]
+    assert auto.idle_reason(rows) == "ended with issues still eligible: #150, #132"
+    mixed = rows[:2] + [{"time": "t", "kind": "pick", "note": "eligible - not taken: #150 eligible; #151 blocked by #129"}]
+    assert auto.idle_reason(mixed) == "ended with issues still eligible: #150"
+    taken = rows + [{"time": "t", "issue": 150, "kind": "started"}, {"time": "t", "issue": 132, "kind": "started"}]
+    assert auto.idle_reason(taken) is None
 
 
 def test_a_reason_given_to_the_report_is_in_it_and_in_the_journal(world, monkeypatch):

@@ -294,13 +294,31 @@ class FakeMergeGh:
         return ""
 
 
-MERGED = {"state": "MERGED", "mergedAt": "2026-11-22T14:26:00Z", "title": "Release (refs #2, #12)", "body": "#15 and the pull request #26",
+MERGED = {"state": "MERGED", "mergedAt": "2026-11-22T14:26:00Z", "title": "Release (refs #2, #12)", "body": "Closes #15\nrefs #26",
           "commits": [{"messageHeadline": "Board (refs #27)", "messageBody": "Why: x\nUndo: y"}]}
 
 
 def test_the_issues_a_pull_request_names_come_from_its_title_body_and_commits():
     assert fci.issues_named(MERGED) == [2, 12, 15, 26, 27]
     assert fci.issues_named({}) == []
+
+
+def test_free_text_with_a_number_names_no_issue_only_the_closes_and_refs_forms_do():
+    notes = ("## Release notes\n\n- #7 Fix the year display (#2026): Result: the year 2026 shows, see #99 and issue #100\n\n"
+             "Closes #7\nrefs #8")
+    assert fci.issues_named({"title": "Release v1.0.0 (#2026)", "body": notes}) == [7, 8]
+    assert fci.issues_named({"title": "Release (#2026)", "body": "see #99"}) == []
+
+
+def test_commit_forms_refs_lists_and_parentheses_name_their_issues():
+    commits = [{"messageHeadline": "Cart total (refs #14)", "messageBody": "Why: x\nUndo: y"},
+               {"messageHeadline": "Cart", "messageBody": "Refs #12, #13\nsee #99"}]
+    assert fci.issues_named({"commits": commits}) == [12, 13, 14]
+
+
+def test_the_hotfix_pull_request_body_still_names_its_issue(cfg):
+    from saani import core
+    assert fci.issues_named({"title": "Hotfix", "body": core.hotfix_pr_body(12)}) == [12]
 
 
 def test_after_a_merge_the_issues_in_dev_swap_to_in_main_by_gh_when_no_relabel_command_is_set(jobs, monkeypatch, capsys):

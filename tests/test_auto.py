@@ -103,6 +103,13 @@ def test_a_plain_issue_is_eligible_and_flagged_when_it_has_no_table():
     assert eligible[0]["flags"] == [] and eligible[1]["flags"] == ["no At a glance"]
 
 
+def test_pick_gives_each_eligible_issue_its_size_or_none():
+    sized = body(extra="").replace("| Blocked by | — |", "| Blocked by | — |\n| Size | m |")
+    eligible, _ = auto.choose([issue(1, text=sized), issue(2), issue(3, text=sized.replace("| m |", "| huge |"))], set(), {}, "2026-11-22")
+    assert {e["number"]: e["size"] for e in eligible} == {1: "M", 2: None, 3: None}
+    assert json.loads(json.dumps(eligible))[0]["size"] == "M"
+
+
 def test_partly_is_eligible_no_is_not():
     got, why = choose([issue(1, text=body("🟡 Partly: the data model")), issue(2, text=body("⛔ No: the guard"))])
     assert got == [1] and why == {2: "Auto: no"}
@@ -504,8 +511,39 @@ def test_the_nothing_eligible_note_has_the_right_plural():
     assert auto.pick_note({**base, "skipped": []}) == "nothing eligible (0 issues skipped)"
 
 
-def test_a_pick_with_something_to_start_writes_no_note(monkeypatch, capsys):
-    monkeypatch.setattr(auto, "journal_pick", lambda note: pytest.fail("no note"))
+def test_a_pick_with_something_to_start_writes_no_note_but_names_what_it_found(monkeypatch, capsys):
+    notes = []
+    monkeypatch.setattr(auto, "journal_pick", notes.append)
     fake_world(monkeypatch, [issue(1)])
     assert run_saani(monkeypatch, ["auto", "pick", "--json"]) == 0
     assert "note" not in json.loads(capsys.readouterr().out)
+    assert notes == ["eligible - not taken: #1 eligible"]
+
+
+def test_the_eligible_line_keeps_the_skipped_todo_issues_with_their_reasons():
+    got = {"slots": 1, "parallel": 1, "running": [], "eligible": [{"number": 7}],
+           "skipped": [{"number": 150, "reason": "overlaps #7 (saani/auto.py)", "todo": True}, {"number": 151, "reason": "in Backlog"}]}
+    assert auto.eligible_note(got) == "eligible - not taken: #7 eligible; #150 overlaps #7 (saani/auto.py)"
+
+
+def test_a_nothing_eligible_line_names_each_skipped_todo_issue_with_its_reason():
+    base = {"slots": 1, "parallel": 1, "running": [], "eligible": []}
+    skipped = [{"number": 150, "reason": "overlaps #129 (saani/auto.py)", "todo": True}, {"number": 151, "reason": "in Backlog"},
+               {"number": 152, "reason": "blocked by #129", "todo": True}]
+    assert auto.pick_note({**base, "skipped": skipped}) == (
+        "nothing eligible (3 issues skipped) - not taken: #150 overlaps #129 (saani/auto.py); #152 blocked by #129")
+
+
+def test_the_reasons_of_a_pick_line_stop_at_twenty_then_say_how_many_more():
+    base = {"slots": 1, "parallel": 1, "running": [], "eligible": []}
+    skipped = [{"number": n, "reason": "Auto: no", "todo": True} for n in range(1, 24)]
+    note = auto.pick_note({**base, "skipped": skipped})
+    assert note.endswith("#20 Auto: no; +3 more") and "#21" not in note
+
+
+def test_choose_marks_a_skipped_issue_in_todo(monkeypatch):
+    todo = {"name": "Todo", "category": "planned"}
+    statuses = [todo, {"name": "Backlog", "category": "backlog"}]
+    _, skipped = auto.choose([{**issue(1, text=body("⛔ No")), "status": todo}, issue(2, text=body("⛔ No"))], set(), {}, "2026-11-22",
+                             statuses=statuses)
+    assert [(s["number"], s.get("todo")) for s in skipped] == [(1, True), (2, None)]

@@ -15,6 +15,7 @@ class Fake:
     def __init__(self, open_pr=None, versions=("1.3.0", "1.2.0"), milestones=("v1.3", "v1.3")):
         self.open_pr, self.versions, self.calls, self.body = open_pr, versions, [], None
         self.milestones = milestones
+        self.parents, self.parent_reads = [], 0
         self.issues = {1: ("OPEN", GLANCE_YES, milestones[0]), 2: ("OPEN", GLANCE_PARTLY, milestones[1]), 3: ("CLOSED", GLANCE_YES, None)}
 
     def __call__(self, *args):
@@ -27,6 +28,9 @@ class Fake:
             state, body, milestone = self.issues[int(args[2])]
             return json.dumps({"number": int(args[2]), "title": f"Issue {args[2]}", "state": state, "body": body, "labels": [], "comments": [],
                                "milestone": {"title": milestone} if milestone else None, "url": f"https://github.com/acme/webshop/issues/{args[2]}"})
+        if args[:2] == ("api", "--paginate") and "sub_issues_summary" in args[-1]:
+            self.parent_reads += 1
+            return "".join(f"{n}\n" for n in self.parents)
         if args[:2] == ("api", "--paginate"):
             return "1\tFeature\n2\tFeature\n3\tBug\n"
         if args[:2] == ("pr", "list"):

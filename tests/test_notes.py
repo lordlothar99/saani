@@ -507,3 +507,52 @@ def test_a_merge_not_known_to_git_is_still_dropped_by_its_subject(monkeypatch):
     pr = {"commits": [{"oid": "a" * 40, "messageHeadline": "Merge branch 'dev' into x", "messageBody": "refs #3"},
                       {"oid": "b" * 40, "messageHeadline": "Real work", "messageBody": "refs #3"}]}
     assert [c["subject"] for c in notes.pr_commits(pr)] == ["Real work"]
+
+
+# ---- Closes or refs in the release pull request (closing_lines)
+
+def glance_body(auto, needs=None):
+    rows = f"| Auto | {auto} |\n" + (f"| Needs the owner | {needs} |\n" if needs else "")
+    return f"## At a glance\n| Field | Value |\n|---|---|\n{rows}\n## Result\nThe cart shows the total."
+
+
+@pytest.mark.parametrize("body,parents,expected", [
+    (glance_body("✅ Yes", "No"), (), "Closes"),                                        # yes
+    (glance_body("⛔ No: a map change", "No"), (), "Closes"),                           # no + needs nothing: done when it lands
+    (glance_body("⛔ No: a map change", "No (the owner asked for it)"), (), "Closes"),
+    (glance_body("⛔ No: attended", "Answer: which colour?"), (), "refs"),             # no + an answer
+    (glance_body("⛔ No: attended", "Act: run the deploy"), (), "refs"),               # no + an action
+    (glance_body("⛔ No: attended"), (), "refs"),                                       # no, no Needs row: not sure
+    (glance_body("⛔ No: attended", "Yes"), (), "refs"),                                # anything but No is refs
+    (glance_body("⛔ No: attended", "Owner to check the deploy"), (), "refs"),
+    (glance_body("⛔ No: attended", "Nothing"), (), "refs"),
+    (glance_body("🟡 Partly: the owner checks it", "No"), (), "refs"),                  # partly
+    (glance_body("✅ Yes", "No"), (7,), "refs"),                                        # a parent with an open sub-issue
+    (glance_body("⛔ No: attended", "No"), (7,), "refs"),
+    ("no table here", (), "refs"),                                                      # no At a glance
+    (None, (), "refs"),
+])
+def test_closing_lines_follow_the_rules(body, parents, expected):
+    assert notes.closing_lines([{"number": 7, "body": body}], parents) == [f"{expected} #7"]
+
+
+def test_closing_lines_are_sorted_and_a_parent_is_per_issue():
+    rows = [{"number": 9, "body": glance_body("✅ Yes", "No")}, {"number": 4, "body": glance_body("✅ Yes", "No")}]
+    assert notes.closing_lines(rows, {9}) == ["Closes #4", "refs #9"]
+
+
+def test_open_sub_issues_are_read_once_per_release_pull_request(monkeypatch):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return "9\n"
+    monkeypatch.setattr(notes, "gh", fake)
+    rows = [{"number": n, "body": glance_body("✅ Yes", "No")} for n in (4, 9)]
+    issues = [{"number": n, "title": "T", "body": "", "type": None, "commits": []} for n in (4, 9)]
+    body = notes.release_body(rows, issues)
+    assert body.rstrip().endswith("Closes #4\nrefs #9") and len(calls) == 1
+    assert "issues?state=open" in calls[0][2] and "state=all" not in calls[0][2]
+    calls.clear()
+    notes.release_body([{"number": 4, "body": glance_body("🟡 Partly: x", "No")}], issues[:1])
+    assert calls == []                                                                  # nothing would close: nothing to read

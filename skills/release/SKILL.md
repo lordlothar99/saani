@@ -13,7 +13,15 @@ argument-hint: "notes <milestone> | notes --pr <N> [--short] [--post] | pr [--dr
    release `v<version>` (or edits the notes of one that exists: a tag is never moved). Add `--post` only when the owner asked for it.
    `saani merge` already creates the release when a merge changes the version (`[release] version_file`).
    `pr` opens or updates the one integration -> production pull request (`--dry-run` writes nothing) and refuses, with the next step,
-   unless the version in `[release] version_file` is higher than production's.
+   unless the version in `[release] version_file` is higher than production's. Its lines: `Closes #n` when nothing is left for the
+   owner (At a glance Auto yes, or Auto no with Needs the owner No), `refs #n` when Auto is partly, Needs the owner is an answer or an
+   action, the issue has an open sub-issue, or it has no At a glance.
+   **Release check (`pr` without `--dry-run`, after the pull request is opened or updated):** start the `saani:reviewer` subagent in
+   its release mode (model opus) with the pull request's number. It checks each issue listed with `Closes #n` against its acceptance
+   criteria on the PR's head. Post its summary (the issues checked, met or not, each with its link) on the PR with `gh pr comment <n>
+   --body-file <file>`. For each unmet criterion run `saani comment <issue> question --field Criterion="<the criterion>" --text
+   "<what dev has, and the recommendation: finish it, or refs instead of Closes>"`. When every criterion is met, ask the owner nothing.
+   With `--dry-run` there is no pull request and no review. Never change the pull request's lines.
 2. Show the output as it is. For notes, say which issues have no `## Result` (their line is the title alone). For `create`, say what it
    did: created, or only edited the notes.
 

@@ -12,6 +12,9 @@ a chat. You decide nothing that is the owner's to decide.
 2. Rewrite the body: write the new text to a file in the worktree's `build/` folder with the Write tool, then
    `gh issue edit <n> --body-file <file>`. Keep what the owner wrote and their decisions; add the scope, the files, the tests and the
    documents that must change with it. Never invent a fact: say what you do not know.
+   Fill in the At a glance Size row: S (one or two files, a clear change, no guard, landing, CI or deploy code), M (one area, several
+   files), L (several modules, or guard, landing, CI, deploy or security code, or the label `hard`). The auto run picks the coder's and
+   the reviewer's model from it (skills/auto/SKILL.md); a run never writes it, the owner may change it.
 3. Set the issue's Type (Feature, Task or Bug). Split a large issue into sub-issues: create each one and link it as a sub-issue of the
    parent, each small enough for one Coder in one worktree.
 4. A choice only the owner can make is a question: `saani comment <n> question --body-file <file>`, one question per comment, with the

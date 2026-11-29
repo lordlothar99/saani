@@ -135,11 +135,11 @@ def order_key(issue):
 
 def choose(issues, started, running, today, labels=None, types=None, only=None, branched=(), statuses=None):
     """Splits the open `issues` ([{number, title, labels, milestone, body, type}]) into those a run may take now and those it leaves.
-    `statuses`: the repo's GitHub issue statuses (saani/status.py): every ready issue is taken except those in Backlog (no status, Todo and the
+    `statuses`: the repo's GitHub issue statuses (saani/status.py): every ready issue is taken except those in Backlog or with no status (Todo and the
     others are eligible; also with `only`); None (the repo has none, or they are off): no status filter.
     An issue whose place (saani/profile.py) is on dev or main, or that a signal says is there, is left (`already on dev`, `already on main`).
     `started`: issue numbers with a worktree folder; `branched`: with a worker branch only; `only`: take just these (set before the overlap pass); `running`: {issue number: [paths its worktree changed]}.
-    Returns (eligible, skipped): eligible [{number, title, milestone, type, flags, decision}] (`decision`: the issue's latest `Decision`, #102) in the run's order, skipped [{number, reason}]."""
+    Returns (eligible, skipped): eligible [{number, title, milestone, type, flags, decision, size}] (`size`: S, M, L or None, from the At a glance Size row) (`decision`: the issue's latest `Decision`, #102) in the run's order, skipped [{number, reason}]."""
     labels = labels or cfg().labels
     types = cfg().types if types is None else types
     owner_labels = {labels["answer"], labels["act"], labels["idea"]}
@@ -168,6 +168,8 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
             reason = "needs the owner or is an idea (label " + ", ".join(sorted(have & owner_labels)) + ")"
         elif found and found.place == "backlog" and step == "backlog":
             reason = "in Backlog"
+        elif statuses is not None and step is None and not i.get("status"):
+            reason = "no status (Backlog)"   # nobody triaged it: like the map, which puts it in Backlog
         elif found and found.place == "backlog" and step in ("done", "closed"):
             reason = "status: " + i["status"]["name"] + " (open, but marked finished)"   # reopened with Done, or left open as Not planned
         elif fit == "no":
@@ -180,7 +182,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
         elif i.get("type") not in types:
             reason = "no Type"
         if reason:
-            skipped.append({"number": n, "reason": reason})
+            skipped.append({"number": n, "reason": reason, **({"todo": True} if step == "todo" else {})})
             continue
         if fit is None:
             flags.append("no At a glance")
@@ -196,11 +198,11 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
                 hit = (m, found[0])
                 break
         if hit:
-            skipped.append({"number": n, "reason": f"overlaps #{hit[0]} ({hit[1]})"})
+            skipped.append({"number": n, "reason": f"overlaps #{hit[0]} ({hit[1]})", **({"todo": True} if step == "todo" else {})})
             continue
         named[n] = paths
         eligible.append({"number": n, "title": i.get("title", ""), "milestone": i.get("milestone"), "type": i.get("type"), "flags": flags,
-                         "decision": i.get("decision")})
+                         "decision": i.get("decision"), "size": g.get("size")})
     return eligible, sorted(skipped, key=lambda s: s["number"])
 
 
@@ -324,15 +326,70 @@ def run_parked_issues():
     return {n for n, kind in last.items() if kind == "blocked"}
 
 
+NOT_TAKEN_MARK = " - not taken: "      # in a `pick` line: the head, this mark, then the issues not taken, "; " apart (#153)
+NOT_TAKEN_CAP = 20                      # the first 20 are named, then "+n more"
+
+
+def not_taken_items(got):
+    """[(number, reason)] of what this pick left in Todo: each skipped issue in the Todo status with its reason, and, when no slot is
+    free, each eligible issue (it waits for a slot). Pure."""
+    items = [(s["number"], s["reason"]) for s in got.get("skipped", []) if s.get("todo")]
+    if got["slots"] <= 0:
+        items += [(e["number"], "eligible, waits for a free slot") for e in got.get("eligible", [])]
+    return sorted(items)
+
+
+def not_taken_text(items):
+    """The tail of a `pick` line for `items`: '#150 overlaps #129 (saani/auto.py); ...; +n more' (the first NOT_TAKEN_CAP), '' for none."""
+    if not items:
+        return ""
+    shown = [f"#{n} {why}".replace("\n", " ") for n, why in items[:NOT_TAKEN_CAP]]
+    if len(items) > NOT_TAKEN_CAP:
+        shown.append(f"+{len(items) - NOT_TAKEN_CAP} more")
+    return NOT_TAKEN_MARK + "; ".join(shown)
+
+
+def eligible_note(got):
+    """The `pick` line of a pick that has issues to start: they are named, so a run that ends with them can say so (#153), else None."""
+    if not got.get("eligible") or got["slots"] <= 0:
+        return None
+    skipped = [(s["number"], s["reason"]) for s in got.get("skipped", []) if s.get("todo")]
+    first = "; ".join(f"#{e['number']} eligible" for e in got["eligible"])
+    return "eligible" + NOT_TAKEN_MARK + first + (("; " + not_taken_text(sorted(skipped)).removeprefix(NOT_TAKEN_MARK)) if skipped else "")
+
+
 def pick_note(got):
-    """One sentence for why a pick gives nothing to start (no slot, or nothing eligible), else None."""
+    """One sentence for why a pick gives nothing to start (no slot, or nothing eligible), else None. It names the issues in Todo
+    that were not taken, each with its reason (the first 20)."""
     if got.get("eligible") and got["slots"] > 0:
         return None
+    tail = not_taken_text(not_taken_items(got))
     if got["slots"] <= 0:
         mine = ", ".join(f"#{n}" for n in got["running"])
-        return f"no slot: this run's issues {mine} are in flight ({got['parallel']} allowed)"
+        return f"no slot: this run's issues {mine} are in flight ({got['parallel']} allowed)" + tail
     n = len(got["skipped"])
-    return f"nothing eligible ({n} {'issue' if n == 1 else 'issues'} skipped)"
+    return f"nothing eligible ({n} {'issue' if n == 1 else 'issues'} skipped)" + tail
+
+
+def not_taken_of(journal_rows):
+    """[(number or None, text)] the last `pick` line names as not taken, without the issues the run started after that line (they were
+    taken); [] when there is no such line. The report's section "Eligible or in Todo, not taken"."""
+    picks = [i for i, r in enumerate(journal_rows) if r.get("kind") == "pick" and r.get("note")]
+    if not picks:
+        return []
+    last = picks[-1]
+    note = journal_rows[last]["note"]
+    if NOT_TAKEN_MARK not in note:
+        return []
+    later = {int(r["issue"]) for r in journal_rows[last + 1:] if r.get("kind") == "started" and r.get("issue") is not None}
+    out = []
+    for item in note.split(NOT_TAKEN_MARK, 1)[1].split("; "):
+        m = re.match(r"#(\d+) (.*)$", item)
+        if not m:
+            out.append((None, item))
+        elif int(m.group(1)) not in later:
+            out.append((int(m.group(1)), m.group(2)))
+    return out
 
 
 def pick(today=None, only=None):
@@ -458,6 +515,8 @@ def cmd_pick(args):
     if note:
         got["note"] = note
         journal_pick(note)                    # inside a run only: the report says why a run that did nothing stopped
+    elif not got.get("stop") and eligible_note(got):
+        journal_pick(eligible_note(got))      # a pick that finds issues is the last pick too: a run that ends with them says so (#153)
     if args.limit is not None:
         got["eligible"] = got["eligible"][:max(0, args.limit)]
     if args.json:
@@ -556,6 +615,26 @@ def cmd_wait(args):
 
 # ---------------------------------------------------------------- the run: saani auto on | off | status | report
 
+MACHINE_MODEL = "the machine's default"      # what status and report print for a run started without a model
+OWNER_MODEL = "the owner's session"          # a `here` run has no model of its own: it runs in the owner's session
+UNKNOWN_MODEL = "unknown"                    # a record written before the model was recorded
+
+
+def model_shown(rec):
+    """What status and report say of the run's model."""
+    if rec.get("mode") == "here":
+        return OWNER_MODEL
+    if "model" not in rec:
+        return UNKNOWN_MODEL
+    return rec["model"] or MACHINE_MODEL
+
+
+def env_model():
+    """The model the away session was started with (its environment), checked; a value that is no model is read as none."""
+    try:
+        return config.check_model(os.environ.get(MODEL_VAR), MODEL_VAR) or None
+    except SystemExit:
+        return None
 RECORD = "saani-auto-run.json"      # in the repository's shared git folder: one run per repository, git never tracks it
 LIMITS = {"refusals": 40, "same_reason": 10, "hours": 10}   # the stop rules, in one place (docs/SAANI.md, An auto run); a run copies them at `on`
 LIMIT_WORDS = {"refusals": "refusals in total", "same_reason": "refusals for the same reason in a row", "hours": "hours"}
@@ -902,7 +981,8 @@ def cmd_on(args):
         raise SystemExit("saani auto on: not inside a git checkout")
     here_mode = bool(getattr(args, "here", False))
     rec = {"id": run_id, "started": stamp(now), "folder": str(folder), "deploy": bool(args.deploy), "limits": dict(LIMITS),
-           "mode": "here" if here_mode else "away"}
+           "mode": "here" if here_mode else "away",
+           "model": None if here_mode else env_model()}     # the main session's model, as `away` started it; null: none given
     token = os.environ.get(WATCH_VAR)
     if token and not here_mode:
         rec["watch"] = token          # the watcher that started this session (#67): only it ends this record; written here and nowhere else
@@ -939,6 +1019,7 @@ def status_text(rec, now=None):
     by = refusals_by_reason(rec["id"])
     lines = [f"auto run {rec['id']}", f"  started: {rec['started']}, elapsed {duration((now - started).total_seconds())}",
              f"  folder:  {rec.get('folder')}", f"  deploy:  {'yes' if rec.get('deploy') else 'no'}",
+             f"  model:   {model_shown(rec)}",
              f"  refusals: {got['refusals']}" + (": " + ", ".join(f"{r} {n}" for r, n in sorted(by.items(), key=lambda x: -x[1])) if by else ""),
              "  limits (a stop at any of them):"]
     for k in LIMITS:
@@ -1201,11 +1282,15 @@ def cost_text(rec, now):
 
 def idle_reason(journal_rows):
     """Why a run that did nothing stopped, from its journal: the last `pick` line's note (no slot, nothing eligible), when the run
-    started no issue at all; else None."""
+    started no issue at all; else None. A run whose last pick found issues it did not then start did not finish the list: it says so (#153)."""
+    notes = [r for r in journal_rows if r.get("kind") == "pick" and r.get("note")]
+    if notes and notes[-1]["note"].startswith("eligible" + NOT_TAKEN_MARK):
+        left = [n for n, why in not_taken_of(journal_rows) if n is not None and why == "eligible"]
+        if left:
+            return "ended with issues still eligible: " + ", ".join(f"#{n}" for n in left)
     if any(r.get("kind") == "started" for r in journal_rows):
         return None
-    notes = [r.get("note") for r in journal_rows if r.get("kind") == "pick" and r.get("note")]
-    return notes[-1] if notes else None
+    return notes[-1]["note"].split(NOT_TAKEN_MARK, 1)[0] if notes else None
 
 
 def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None, stopped=None, reason=None, end=None):
@@ -1220,11 +1305,13 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
     if reason:
         why = f"{why}; {reason}" if why else str(reason)
     elif not why:
-        why = (idle_reason(journal_rows) if not landed else None) or "finished the list"
+        idle = idle_reason(journal_rows)
+        why = (idle if idle and (not landed or idle.startswith("ended with")) else None) or "finished the list"
     why = esc(why)
     out = [f"# Auto run {rec['id']}", "", "| | |", "|---|---|", f"| Start | {rec['started']} |", f"| End | {stamp(now)} |",
            f"| Duration | {duration((now - started).total_seconds())} |", f"| Stopped by | {why} |", f"| Id | {rec['id']} |",
-           f"| Folder | {esc(folder)} |", f"| Deploy | {'the owner started the run so' if rec.get('deploy') else 'no'} |", "",
+           f"| Folder | {esc(folder)} |", f"| Deploy | {'the owner started the run so' if rec.get('deploy') else 'no'} |",
+           f"| Model | {esc(model_shown(rec))} |", "",
            f"## Issues landed on the integration branch ({len(landed)})"]
     out += [f"- #{n} {esc(title) or esc(subject)}" for n, title, subject in landed] or ["- none"]
     if end and end.get("error"):
@@ -1238,6 +1325,8 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
         out += ["| Issue | Kind | Title |", "|---|---|---|"] + [f"| #{n} | {k} | {esc(t)} |" for n, (k, t) in sorted(left.items())]
     else:
         out.append("- none")
+    out += ["", "## Eligible or in Todo, not taken"]
+    out += [f"- #{n} {esc(t)}" if n is not None else f"- {esc(t)}" for n, t in not_taken_of(journal_rows)] or ["- none"]
     fixed = [r for r in journal_rows if r.get("kind") == "fix" and r.get("issue") is not None]
     if fixed:
         out += ["", f"## Profiles fixed or asked at the start ({len(fixed)})"]
@@ -1288,12 +1377,20 @@ def cmd_report(args):
 
 # ---- away: the run in a headless Claude Code session, started from the owner's session (#50)
 
-def away_command(run_id, folder, only=(), deploy=False, claude="claude", keep_on=False):
+def away_command(run_id, folder, only=(), deploy=False, claude="claude", keep_on=False, model=""):
     """The headless session of an away run: it runs the skill's away part (`/saani:auto run ...`), which switches the run on in that
     session (so the guard registers it, never the owner's session) and does the run. Every permission prompt becomes a refusal Claude
     reads (`--permission-prompts none`); Claude Code's classifier decides what the guard does not (`--permission-mode auto`)."""
     prompt = f"/saani:auto run {run_id} --folder {folder}" + (" --deploy" if deploy else "") + (" --keep-on" if keep_on else "") + "".join(f" {n}" for n in only)
-    return [claude, "-p", prompt, "--permission-mode", "auto", "--permission-prompts", "none"]
+    return [claude, "-p", prompt] + (["--model", model] if model else []) + ["--permission-mode", "auto", "--permission-prompts", "none"]
+
+
+def away_model(given):
+    """The model of an away run's main session: `--model` (checked), else `[auto] model`, else "" (no --model: the machine's default)."""
+    return config.check_model(given, "saani auto away: --model") if given else cfg().model
+
+
+MODEL_VAR = "SAANI_AUTO_MODEL"   # the model the session was started with: `saani auto on` copies it into the run's record
 
 
 WAIT_VAR = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"   # `claude -p` stops its background tasks this long after the last turn; 0 = wait for them
@@ -1302,20 +1399,26 @@ WAIT_VAR = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"   # `claude -p` stops its back
 WATCH_VAR = "SAANI_AUTO_WATCH"   # the watcher's token for its session: `saani auto on` copies it into the run's record (#67)
 
 
-def away_env(environ=None, token=None):
-    """The headless session's environment: ours, and `claude -p` waits for its background coders (#52); with `token`, the watcher's."""
+def away_env(environ=None, token=None, model=""):
+    """The headless session's environment: ours, and `claude -p` waits for its background coders (#52); with `token`, the watcher's; with
+    `model`, the model the session runs on (for the run's record)."""
     env = {**(os.environ if environ is None else environ), WAIT_VAR: "0"}
     env.pop(WATCH_VAR, None)            # never one inherited from elsewhere
+    env.pop(MODEL_VAR, None)
     if token:
         env[WATCH_VAR] = token
+    if model:
+        env[MODEL_VAR] = model
     return env
 
 
-def by_hand(argv, windows=None):
-    """The command to type for an away run, with the variable the started session gets (PowerShell 5.1 on Windows, else sh)."""
+def by_hand(argv, windows=None, model=""):
+    """The command to type for an away run, with the variables the started session gets (PowerShell 5.1 on Windows, else sh)."""
     if os.name == "nt" if windows is None else windows:
-        return f"$env:{WAIT_VAR}='0'; {shown(argv)}"
-    return f"{WAIT_VAR}=0 {shown(argv)}"
+        # the variable is set in the owner's window: removed after the run's command, so a later start by hand cannot record a stale model
+        return (f"$env:{WAIT_VAR}='0'; " + (f"$env:{MODEL_VAR}='{model}'; " if model else "") + shown(argv)
+                + (f"; Remove-Item Env:{MODEL_VAR}" if model else ""))
+    return f"{WAIT_VAR}=0 " + (f"{MODEL_VAR}={model} " if model else "") + shown(argv)
 
 
 def norm_key(path):
@@ -1392,11 +1495,12 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
     main = pathlib.Path(cfg().root)                     # the main folder: the project's committed relative settings resolve from it
     log = main / "build" / f"saani-auto-{run_id}.log"
     keep_on = bool(getattr(args, "keep_on", False))
-    argv = away_command(run_id, folder, args.only or (), bool(args.deploy), keep_on=keep_on)
+    model = away_model(getattr(args, "model", None))
+    argv = away_command(run_id, folder, args.only or (), bool(args.deploy), keep_on=keep_on, model=model)
     exe = (which or shutil.which)("claude")
     if exe is None:
         print("saani auto away: `claude` is not on the PATH, so the run cannot start by itself. Start it by hand, in a terminal, from "
-              f"{main}:\n  {by_hand(argv)}\n{BY_HAND_END.format(id=run_id)}")
+              f"{main}:\n  {by_hand(argv, model=model)}\n{BY_HAND_END.format(id=run_id)}")
         return 2
     if not folder_trusted(main):
         print(f"saani auto away: WARNING: {main} is not marked as trusted in Claude Code's config, so the project's allow rules may be "
@@ -1407,9 +1511,9 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
     except OSError:
         pass
     try:
-        pid = start_detached(watch_command(run_id, folder, args.only or (), bool(args.deploy), keep_on), main, log, popen)
+        pid = start_detached(watch_command(run_id, folder, args.only or (), bool(args.deploy), keep_on, model=model), main, log, popen)
     except OSError as e:
-        print(f"saani auto away: the headless session could not start ({e}). Start it by hand, in a terminal, from {main}:\n  {by_hand(argv)}\n"
+        print(f"saani auto away: the headless session could not start ({e}). Start it by hand, in a terminal, from {main}:\n  {by_hand(argv, model=model)}\n"
               + BY_HAND_END.format(id=run_id))
         return 2
     print(f"saani auto: away {run_id} started (watcher process {pid}), in a minimized window" if os.name == "nt" else
@@ -1418,6 +1522,7 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
     if warning:
         print(f"  {warning}")
     print(f"  log:    {log}")
+    print(f"  model:  {model or MACHINE_MODEL}")
     print("  follow: saani auto status (once the run is on), the log, or /saani:ui")
     if keep_on:
         print(f"  mode:   --keep-on: the run stays on and takes newly eligible issues, until a stop rule or {cfg().keep_on_quiet_minutes:g} quiet minutes end it the normal way")
@@ -1429,11 +1534,11 @@ BY_HAND_END = ("  Started by hand there is no watcher: when the session ends, en
                "(or `saani auto off --run {id}` from a terminal).")
 
 
-def watch_command(run_id, folder, only=(), deploy=False, keep_on=False, python=None):
+def watch_command(run_id, folder, only=(), deploy=False, keep_on=False, python=None, model=""):
     """What `saani auto away` starts detached: this saani's `auto watch`, which runs the session and then switches the run off."""
     saani_py = pathlib.Path(__file__).resolve().parent.parent / "saani.py"
     return ([python or sys.executable, "-I", str(saani_py), "auto", "watch", "--id", run_id, "--folder", str(folder)]
-            + (["--deploy"] if deploy else []) + (["--keep-on"] if keep_on else []) + (["--only"] + [str(n) for n in only] if only else []))
+            + (["--deploy"] if deploy else []) + (["--keep-on"] if keep_on else []) + (["--model", model] if model else []) + (["--only"] + [str(n) for n in only] if only else []))
 
 
 def watch_note(text):
@@ -1502,7 +1607,8 @@ def cmd_watch(args, which=None, popen=subprocess.Popen):
     run_id = args.id
     if not run_id or not valid_id(run_id) or not args.folder:
         raise SystemExit("saani auto watch: --id (letters, digits, - and _ only) and --folder are needed; `saani auto away` starts it")
-    argv = away_command(run_id, args.folder, args.only or (), bool(args.deploy), keep_on=bool(getattr(args, "keep_on", False)))
+    model = config.check_model(getattr(args, "model", None), "saani auto watch: --model")    # given by `away`, which resolved it
+    argv = away_command(run_id, args.folder, args.only or (), bool(args.deploy), keep_on=bool(getattr(args, "keep_on", False)), model=model)
     exe = (which or shutil.which)("claude")
     code = None
     token = secrets.token_hex(16)           # the session's `saani auto on` writes it in the record: only a record with it is this one's to end
@@ -1512,7 +1618,7 @@ def cmd_watch(args, which=None, popen=subprocess.Popen):
         log = build_dir() / f"saani-auto-{run_id}.log"
         with open(log, "ab") as out:          # the session's output, appended to the log the watcher's own lines go to
             proc = popen([exe] + argv[1:], cwd=str(cfg().root), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         env=away_env(token=token))
+                         env=away_env(token=token, model=model))
             try:
                 pid_path(run_id).write_text(str(proc.pid), encoding="utf-8")
             except OSError:

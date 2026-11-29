@@ -547,14 +547,30 @@ def named_commits():
     return found
 
 
-def closing_lines(rows):
-    """`Closes #n` for an issue whose At a glance Auto row is yes (GitHub closes it at the merge), `refs #n` for the others (an owner part
-    stays open: the owner closes it; no At a glance is "not sure": refs)."""
-    out = []
-    for r in sorted(rows, key=lambda r: r["number"]):
-        fit = (glance.parse(r.get("body")).get("auto") or {}).get("fit")
-        out.append(f"{'Closes' if fit == 'yes' else 'refs'} #{r['number']}")
-    return out
+def open_parents():
+    """The numbers of the issues that have an open sub-issue, in one paginated REST read (`sub_issues_summary`)."""
+    out = gh("api", "--paginate", f"repos/{cfg().repo}/issues?state=open&per_page=100", "--jq",
+             r'.[] | select(.pull_request | not) | select((.sub_issues_summary.total // 0) > (.sub_issues_summary.completed // 0)) | .number')
+    return {int(n) for n in out.split() if n.isdigit()}
+
+
+def closes(body, has_open_sub_issue=False):
+    """True when nothing is left for the owner once the issue has landed: Auto yes; or Auto no and Needs the owner No (made in an attended
+    session). Partly, an answer or an action for the owner, an open sub-issue, no At a glance or a missing row: False (refs)."""
+    if has_open_sub_issue:
+        return False
+    fit = (glance.parse(body).get("auto") or {}).get("fit")
+    if fit == "yes":
+        return True
+    raw = (glance.table(body).get("needs the owner") or "").strip().lower()
+    return fit == "no" and re.match(r"no\b", raw) is not None                # "Yes" or free text is not "nothing left": refs
+
+
+def closing_lines(rows, parents=frozenset()):
+    """`Closes #n` for an issue with nothing left for the owner (GitHub closes it at the merge: see `closes`), `refs #n` for the others
+    (an owner part stays open: the owner closes it; no At a glance is "not sure": refs). `parents`: the issues with an open sub-issue."""
+    return [f"{'Closes' if closes(r.get('body'), r['number'] in parents) else 'refs'} #{r['number']}"
+            for r in sorted(rows, key=lambda r: r["number"])]
 
 
 def shared_milestone(rows):
@@ -566,7 +582,9 @@ def shared_milestone(rows):
 def release_body(rows, issues):
     """The pull request body: the release notes of its issues, then the Closes / refs lines."""
     section = with_section("", render("Release notes", issues, list(cfg().types))) if issues else f"{SECTION}\n\nNo open issue is named by the commits.\n"
-    lines = closing_lines(rows)
+    would_close = [r for r in rows if closes(r.get("body"))]
+    parents = open_parents() if would_close else frozenset()                 # read once per release pull request, only when it matters
+    lines = closing_lines(rows, parents)
     return section.rstrip() + ("\n\n" + "\n".join(lines) if lines else "") + "\n"
 
 

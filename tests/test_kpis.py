@@ -53,9 +53,22 @@ def test_landings_give_conflicts_per_landing_and_by_file_inside_the_window_only(
 
 
 def test_no_landing_and_no_test_job_give_zeros_not_an_error():
-    assert fk.landing_kpis([], SINCE, UNTIL) == {"landed": 0, "stopped": 0, "with_conflicts": 0, "conflicts_per_landing": 0.0,
-                                                 "by_file": {}, "auto_resolved": 0, "median_seconds": None}
+    assert fk.landing_kpis([], SINCE, UNTIL) == {"landed": 0, "stopped": 0, "flaky": 0, "flaky_tests": {}, "with_conflicts": 0,
+                                                 "conflicts_per_landing": 0.0, "by_file": {}, "auto_resolved": 0, "median_seconds": None}
     assert fk.test_kpis([], SINCE, UNTIL) == {}
+
+
+def test_flaky_tests_of_the_landings_in_the_window_are_counted_and_shown():
+    flaky = {"test": "tests/test_cart.py::test_total", "stage": "landing tests", "error": "AssertionError: timeout"}
+    rows = [{"time": "2026-11-21T10:00:00", "result": "landed", "seconds": 300, "flaky": [flaky]},
+            {"time": "2026-11-22T10:00:00", "result": "landed", "seconds": 300, "flaky": [flaky, {**flaky, "test": "tests/test_b.py::test_b"}]},
+            {"time": "2026-11-22T11:00:00", "result": "landed", "seconds": 300},
+            {"time": "2026-11-23T10:00:00", "result": "landed", "seconds": 300, "flaky": [flaky]}]      # outside the window
+    k = fk.landing_kpis(rows, SINCE, UNTIL)
+    assert k["flaky"] == 3 and k["flaky_tests"] == {"tests/test_cart.py::test_total": 2, "tests/test_b.py::test_b": 1}
+    shown = fk.text(fk.report([], rows, [], SINCE, UNTIL))
+    assert "flaky tests (failed, then passed alone at landing): 3 (tests/test_cart.py::test_total 2, tests/test_b.py::test_b 1)" in shown
+    assert "flaky tests (failed, then passed alone at landing): 0" in fk.text(fk.report([], [], [], SINCE, UNTIL))
 
 
 def test_test_jobs_give_per_kind_medians_and_failures():

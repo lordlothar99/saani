@@ -3,7 +3,9 @@ and the auto run. No network, no settings: it reads the Markdown of an issue bod
 import re
 
 ROWS = {"auto": "auto", "long run": "auto",       # "Long run" is the old name of the row: issues written before the rename still read
-        "deploy": "deploy", "needs the owner": "needs_owner", "blocked by": "blocked_by", "parent": "parent"}
+        "deploy": "deploy", "needs the owner": "needs_owner", "blocked by": "blocked_by", "parent": "parent",
+        "size": "size"}
+SIZE = re.compile(r"^([SML])\b(?!.*/\s*[SML]\b)", re.I)       # a value that names another size after a slash is the template left as it is
 FITS = (("✅", "yes"), ("🟡", "partly"), ("⛔", "no"))
 NONE = {"", "-", "—", "–", "none", "no", "n/a"}
 
@@ -41,7 +43,7 @@ def issue_numbers(text):
 def parse(body):
     """What the table of an issue body says. Keys that are not in the table are absent:
     auto {fit: yes|partly|no, why}, deploy (text or None), needs_owner {kind: answer|act|none, what}, blocked_by {issues, date, text},
-    parent (issue number or None)."""
+    parent (issue number or None), size (S, M, L or None)."""
     rows = {ROWS[k]: v for k, v in table(body).items() if k in ROWS}
     out = {}
     if "auto" in rows:
@@ -63,7 +65,16 @@ def parse(body):
     if "parent" in rows:
         nums = issue_numbers(rows["parent"])
         out["parent"] = nums[0] if nums else None
+    if "size" in rows:
+        m = SIZE.match(rows["size"].strip())
+        out["size"] = m.group(1).upper() if m else None
     return out
+
+
+def size_of(body):
+    """The Size row of an issue body: "S", "M" or "L" (any case, a note after it is allowed), else None (no row, an empty or unknown value,
+    the template's own "S / M / L")."""
+    return parse(body).get("size")
 
 
 def is_blocked(parsed, open_issues, today=None):

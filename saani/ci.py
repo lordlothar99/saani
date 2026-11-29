@@ -394,12 +394,19 @@ def merged_at(pr):
         return None
 
 
+NAMING_FORM = re.compile(r"\b(?:refs?|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(#\d+(?:\s*(?:,|and|&)\s*#\d+)*)", re.I)
+
+
 def issues_named(pr):
-    """The issue numbers (`#n`) a pull request names in its title, body and commits."""
+    """The issue numbers a pull request names on purpose, in its title, body and commits: only after `refs`, `Closes`, `Fixes` or `Resolves`
+    (any case; `refs #12, #13` names both). Free text (release notes, a quoted title or Result) names nothing, even with a `#n` in it."""
     texts = [pr.get("title") or "", pr.get("body") or ""]
     for commit in pr.get("commits") or []:
         texts += [commit.get("messageHeadline") or "", commit.get("messageBody") or ""]
-    return sorted({int(n) for n in re.findall(r"#(\d+)", "\n".join(texts))})
+    found = set()
+    for group in NAMING_FORM.findall("\n".join(texts)):
+        found.update(int(n) for n in re.findall(r"#(\d+)", group))
+    return sorted(found)
 
 
 CLOSING_KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)", re.I)

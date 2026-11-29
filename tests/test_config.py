@@ -44,6 +44,17 @@ def test_auto_keep_on_quiet_minutes_is_read_and_validated():
             config.from_toml({**base, "auto": {"keep_on_quiet_minutes": bad}}, ".")
 
 
+def test_auto_model_is_an_alias_or_a_full_id_and_empty_means_none():
+    base = {"project": {"repo": "acme/webshop"}}
+    assert config.from_toml(base, ".").model == ""
+    for good in ("sonnet", "opus", "haiku", "claude-opus-4-1", "claude-sonnet-4-5-20250929", "claude-opus-4-1[1m]"):
+        assert config.from_toml({**base, "auto": {"model": good}}, ".").model == good
+    assert config.from_toml({**base, "auto": {"model": ""}}, ".").model == ""
+    for bad in ("gpt-4", "Opus", "claude", "claude-", "claude-opus 4", "claude-x;rm", 5, True, ["opus"]):
+        with pytest.raises(SystemExit, match=r"\[auto\] model must be sonnet, opus, haiku or a full model id starting with `claude-`"):
+            config.from_toml({**base, "auto": {"model": bad}}, ".")
+
+
 def test_auto_reference_clones_are_read_and_validated(tmp_path, git):
     base = {"project": {"repo": "acme/webshop"}, "worktrees": {"folder": "../webshop-wt"}}
     main, upstream = tmp_path / "webshop", tmp_path / "upstream-lib"

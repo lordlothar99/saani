@@ -5,7 +5,7 @@ description: Run a Saani auto run (Claude Code works for hours on the open GitHu
 
 # /saani:auto: a Saani auto run
 
-**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
+**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--model <model>` if they typed it (`away` only), `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
 separated by spaces or commas: only those issues; none: a full run). The run is switched off by itself when it is done; `--keep-on` is the
 **keep-on mode** (section "Keep-on mode"): the run stays on and takes new eligible issues when its list is empty (`/saani:auto away --keep-on`,
 `/saani:auto here --keep-on`).
@@ -36,8 +36,10 @@ the owner answers the prompts. Then "The run" in this session; ask whenever an a
 recommendation.
 
 **Away:** "Before the run" steps 0 to 3 here, then start the headless session, alone, from the project's main folder:
-`saani auto away --id <id> --folder <run folder> [--only <issue numbers>] [--deploy] [--keep-on]` (`--deploy` only if the owner said, in
-their own words, that the run may deploy; `--keep-on` only if the owner typed it). It starts a small watcher, detached, which runs the
+`saani auto away --id <id> --folder <run folder> [--only <issue numbers>] [--deploy] [--keep-on] [--model <model>]` (`--deploy` only if the owner said, in
+their own words, that the run may deploy; `--keep-on` only if the owner typed it; `--model <model>` only if the owner typed it as
+`/saani:auto away --model <model>`, an alias `sonnet`, `opus`, `haiku` or a full id `claude-...`, passed through as typed: without it the
+run uses `[auto] model` of `saani.toml`, and without that the machine's default, and the lines `saani auto away` prints say which). It starts a small watcher, detached, which runs the
 headless session and, when the session ends (done, stopped or failed), switches the run off by itself and logs it.
 It prints the id, the log (`build/saani-auto-<id>.log`), how to follow the run and how it ends: give the owner those lines, and stop.
 This session stays in present mode. If it exits 2 (no `claude` on the PATH, or the session could not start), give the owner the command
@@ -118,7 +120,19 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
      issues in the run's order (milestone by version, bugs first; At a glance fit, blocked, needs the owner, labels, Type and overlapping
      files already checked, `skipped` says why not). With issue numbers as arguments (`/saani:auto away 12 15`), run `saani auto pick --json --only 12 15`.
    - For each free slot take the first eligible issue: `saani start <n>` (posts Started), then `saani:coder` in that worktree, **run in the
-     background** so several issues progress at once. Model: sonnet; opus for an issue labelled or titled as hard or security. Brief it with
+     background** so several issues progress at once. Model and effort: by the issue's `size` from `pick` (the Size row; the `hard` or `security` label means `L`), the Agent tool's `model` and `effort`:
+
+     | Size | Coder | Reviewer |
+     |---|---|---|
+     | S | sonnet, effort low | sonnet |
+     | M | sonnet | opus |
+     | L (or label `hard`, `security`) | opus | opus, effort high |
+     | none (`null`) | sonnet | opus |
+
+     The reviewer's model is also bound by the line `saani comment <n> review` prints (below): its `opus` always wins, so guard, landing, CI,
+     deploy code and the `security` label get Opus whatever the size; the table's sonnet (size S) holds only when that line says sonnet.
+     Say the choice in the `In review` comment (`--text "Size M: coder sonnet, reviewer opus"`, `Size none` with no size), so the owner sees
+     it on the issue. You never write the Size row (the planner does, the owner may change it). Brief it with
      the issue number, the worktree path and what the issue asks, not with file dumps. Also in the brief, the command forms (a refusal
      counts toward the 40 and a refused `git commit` leaves the issue uncommitted): every path absolute with forward slashes
      (`C:/<path>`; never a drive-relative `C:x` or a backslash path); read with Read, search with Grep (no `sed`, `cat`,
@@ -130,15 +144,19 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
      session sees the repo and the issues and nothing else. A design artifact link comes from the issue (docs/DESIGN-SYNC.md).
    - **Alone:** a change of a few lines in one or two files (a typo, a sentence, a setting) you make yourself in that worktree: no coder,
      no reviewer, then land it.
-   - When a coder is done: `saani:reviewer` on that diff (always for guard, landing, CI and deploy code), and `saani comment <n> review` when the review starts (it records the reviewed commit; a re-review after fixes reads only the commits after the earlier record, `saani review diff <n>` (a record at HEAD is skipped, so the order of the two does not matter), and guard, landing, CI and deploy code stays whole). Real findings go back to
+   - When a coder is done: `saani:reviewer` on that diff (always for guard, landing, CI and deploy code), and `saani comment <n> review --worktree <worktree>` when the review starts, before the reviewer (it records the reviewed commit and prints `reviewer model: opus (<path or label security>)` or `reviewer model: sonnet`: start the reviewer with the table's model for the size (above), except that an `opus` on that line always wins: a diff touching `[review] always_whole` or an issue labelled `security`); a re-review after fixes reads only the commits after the earlier record, `saani review diff <n>` (a record at HEAD is skipped, so the order of the two does not matter), and guard, landing, CI and deploy code stays whole). Real findings go back to
      the same coder (you decide which are real); a new commit.
    - Then `saani land --worktree <path>` (posts On dev). Landings are one at a time, the lock does it. A conflict at landing goes back to
      the coder of that issue.
    - An issue that is blocked or needs the owner: `saani comment <n> blocked` or `question` with the context and a recommendation, and
      move on. A partly blocked issue: the repo's part, comment the rest. Never change an issue's milestone.
    - **As soon as one issue lands, pick again.** `saani auto pick --json` is run again whenever a slot frees, never from a list made at the
-     start, so an issue created, relabelled or answered during the run is seen. The loop ends when nothing is running and nothing is eligible
+     start, so an issue created, relabelled or answered during the run is seen. Parking an issue (`saani comment <n> blocked` or `question`)
+     frees its slot too: a pick follows it. The loop ends when nothing is running and nothing is eligible
      (with `--keep-on`, it waits instead: see "Keep-on mode").
+   - **One last pick before the end.** When nothing is running and the last pick found nothing, run `saani auto status --check`, then
+     `saani auto pick --json` once more, right before "Review and clean" and the report: anything eligible goes back into the loop. The pick
+     journals, on its `pick` line, each skipped issue in Todo with its reason (the first 20, then "+n more"); the report lists them.
    - **Before each pick, and whenever a slot frees: `saani auto status --check`** (and after each landing, which frees a slot). Exit 0: go
      on. Exit 3: a stop rule is reached (40 refusals in total, 10 refusals for the same reason in a row, 10 hours, or the run record is
      missing; the output says which). A stopped run ends the normal way: start no new issue; let the running ones finish, or park them
@@ -161,7 +179,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    file it writes. (If the session ends without one, the watcher writes it.) `saani auto report --pr <N> --post` writes `build/saani-auto-<id>.md` in the main checkout and comments it on the
    pull request; when the branch was not ahead there is no pull request: `saani auto report` alone writes the file, and you say so in the chat. The report's "Release pull request" section says why there is one even though the run landed nothing ("the integration branch was ahead: N commits").
    It holds the start, end, duration, why the run stopped (a limit, or "finished the list"), the id and the folder's name, the issues landed, the issues left with a question or blocked, the
-   refusals by reason, the cost, the timeline and the next step. Add to the chat (headless: your last message, which the owner's
+   refusals by reason, the section "Eligible or in Todo, not taken" (each Todo issue the last pick skipped, with its reason), the cost, the timeline and the next step. Add to the chat (headless: your last message, which the owner's
    terminal prints) what only you know: a table of what is pending (issue |
    question with context | options with pros and cons), and which issues waited for overlapping files (best effort: only the paths an issue names between backticks are compared, so an issue that names none never waits). Then stop: the run is over. A `here` run: end it yourself with `saani auto off --run <id>` after the report (this session is not guarded). An away run's headless session: the guard confines it and refuses `saani auto off`, and the watcher switches the run off when this session ends. In keep-on mode, if an issue landed after the pull request was opened (a fix of the `saani ci pr` rounds, or an issue taken during the wait), it joined that pull request (it runs from the integration branch): say so in the chat and in the report. The report ends
    with `/saani:merge <N>` (or `/saani:merge <N> --deploy`) for the owner, saying that it merges the pull request, relabels the issues and removes this run's folder and
