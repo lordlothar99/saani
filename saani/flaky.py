@@ -19,11 +19,17 @@ of the failure that was forgiven), in the landing's row of build/saani-landings.
 import re
 import subprocess
 import sys
+import threading
 
+DRAIN_SECONDS = 3                    # after the command exits, how long its last output is still read
 MAX_RERUN = 5                        # more failed tests than this: no rerun (something real broke)
 STAGE = "landing tests"             # the stage Saani itself runs; a project's runner is one command, so one stage
-FAILED = re.compile(r"^FAILED\s+(\S+)(?:\s+-\s+(.*))?$")
+FAILED = re.compile(r"^FAILED\s+(\S.*?)(?:\s+-\s+(.*))?$")          # an id may hold spaces (`test_x[a b]`)
 ERRORED = re.compile(r"^ERROR\b")
+STOPPED = re.compile(r"stopping after \d+ failure|Interrupted|KeyboardInterrupt|Fatal Python error|Segmentation fault|timed out|"
+                     r"Timeout (?:expired|exceeded)", re.IGNORECASE)
+COUNT = re.compile(r"\b(\d+) failed\b")
+SUMMARY = re.compile(r"\bin \d+(?:\.\d+)?\s*s\b|\bpassed\b|^\s*=*\s*\d+ failed")      # the summary line, not a test's own output
 RERAN = re.compile(r"^saani-reran:\s+(passed|failed)\s+(\S+)\s*$")
 KEEP_LINES = 20000                   # the newest lines of a run kept for reading
 
@@ -33,30 +39,47 @@ last_output = []                     # the lines of the last run of `tee_runner`
 # ---------------------------------------------------------------- pure functions
 
 def read_run(lines):
-    """(failed, problem, reran) from a run's output lines: `failed` {test id: first error line} in order; `problem` True when the run
-    shows a failure that is not a failed test (an ERROR line); `reran` {test id: "passed" | "failed"} for the runner's own reruns."""
-    failed, reran, problem = {}, {}, False
+    """(failed, problem, reran, count) from a run's output lines: `failed` {test id: first error line} in order; `problem` the reason
+    (text) when the run shows more than failed tests: an ERROR line, a FAILED line that does not parse, a run stopped early or crashed,
+    else ""; `reran` {test id: "passed" | "failed"} for the runner's own reruns; `count` the `N failed` of the summary line, or None."""
+    failed, reran, problem, count = {}, {}, "", None
     for line in lines:
         line = line.rstrip()
         m = RERAN.match(line)
         if m:
             reran[m.group(2)] = m.group(1)
-        elif ERRORED.match(line):
-            problem = True
-        else:
+        elif line.startswith("FAILED"):
             m = FAILED.match(line)
             if m:
                 failed[m.group(1)] = (m.group(2) or "").strip() or "(no message)"
-    return failed, problem, reran
+            else:
+                problem = problem or f"a FAILED line that does not parse ({line[:80]})"
+        elif ERRORED.match(line):
+            problem = problem or "an error that is not a failed test (collection, setup)"
+        elif STOPPED.search(line):
+            problem = problem or f"the run stopped early or crashed ({line.strip()[:80]})"
+        else:
+            m = COUNT.search(line)
+            if m and SUMMARY.search(line):
+                count = int(m.group(1))
+    return failed, problem, reran, count
 
 
-def plan(failed, problem, reran):
-    """What to do with a red run: ("rerun", ids), or ("stop", why). The arguments come from read_run."""
+def plan(failed, problem, reran, code=1, count=None):
+    """What to do with a red run: ("rerun", ids), or ("stop", why). The arguments come from read_run, `code` is the run's exit code. Safety
+    first: a red run is rerun only when it is exactly a list of failed tests that was read in full (exit code 1, the summary's count of
+    failed tests equals the ids read); anything unclear stops the landing, as it did before the rerun existed."""
+    if code != 1:
+        return "stop", f"the exit code is {code}, not 1 (a crash, a timeout or an interrupted run): not rerun"
     if problem:
-        return "stop", "the run has an error that is not a failed test (collection, setup): not rerun"
+        return "stop", f"{problem}: not rerun"
     ids = [t for t in failed if reran.get(t) != "passed"]
+    if count is None or count != len(failed):
+        return "stop", (f"the summary says {'nothing' if count is None else count} failed and {len(failed)} failed test id(s) were read: "
+                        f"not every failure was read, not rerun")
     if not ids:
-        return "stop", "no failed test id found in the output (a crash or a timeout of the whole stage): not rerun"
+        return "stop", ("every failed test already passed alone in the project's runner, yet the run is red: not rerun" if failed
+                        else "no failed test id found in the output: not rerun")
     if any(reran.get(t) == "failed" for t in ids):
         return "stop", "the project's own runner already reran a failed test alone and it failed again: not rerun"
     if len(ids) > MAX_RERUN:
@@ -84,20 +107,32 @@ def comment_text(flaky):
 
 def tee_runner(command, cwd=None):
     """Run `command` like subprocess.call, passing its output through unchanged while keeping the newest lines in `last_output`; the exit
-    code. A line that cannot be decoded is shown with a replacement character."""
+    code. A line that cannot be decoded is shown with a replacement character. A reader thread takes the output, and the run ends when the
+    command's process ends: a background process that inherited the pipe and outlives it holds the pipe open, so the thread is given
+    DRAIN_SECONDS after the exit and then left (it is a daemon), never waited for."""
     del last_output[:]
     proc = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                             errors="replace", bufsize=1)
+
+    def read():
+        try:
+            for line in proc.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                last_output.append(line)
+                if len(last_output) > KEEP_LINES:
+                    del last_output[:KEEP_LINES // 10]
+        except (OSError, ValueError):                       # the pipe was closed under it
+            pass
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     try:
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            last_output.append(line)
-            if len(last_output) > KEEP_LINES:
-                del last_output[:KEEP_LINES // 10]
+        code = proc.wait()
     except BaseException:
         proc.kill()
         raise
-    finally:
+    reader.join(DRAIN_SECONDS)
+    if not reader.is_alive():
         proc.stdout.close()
-    return proc.wait()
+    return code

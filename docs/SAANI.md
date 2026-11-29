@@ -123,10 +123,14 @@ flowchart TB
   again only when the new commits touch the branch's files, at most `push_attempts` times; otherwise it stops and nothing reaches the
   integration branch.
 - **Flaky tests: one rerun.** A red landing run whose failed tests can be read is rerun ONCE, on those tests alone, inside the queue
-  (`<landing command> <test id>...`); if they pass the landing goes on and each one is recorded as flaky, if they fail again it stops
-  with both runs' errors. The ids come from the output lines `FAILED <test id> - <first error line>` (pytest's short summary; any runner
-  can print them). Not rerun, the landing stops as before: an `ERROR ...` line (a collection or setup error), no failed id (a crash, a
-  timeout of the whole stage), or more than 5 failed tests (something real broke). A project whose runner already reruns a failed test
+  (the ids are appended to the landing command: `<landing command> <test id>...`, so a landing command that already names a path
+  reruns that path too, not the failed tests alone); if they pass the landing goes on and each one is recorded as flaky, if they fail
+  again it stops with both runs' errors. The ids come from the output lines `FAILED <test id> - <first error line>` (pytest's short
+  summary; any runner can print them). A red run is rerun only when every failure was read: exit code 1, every `FAILED` line parsed,
+  and the summary's `N failed` equal to the ids read. Not rerun, the landing stops as before, with the reason in the landing row's
+  `why`: another exit code (interrupted, crashed, timed out), an `ERROR ...` line (a collection or setup error), a run stopped early
+  (`stopping after N failures`, `Interrupted`, `KeyboardInterrupt`, a fatal crash line), a count that does not match, no failed id,
+  or more than 5 failed tests (something real broke). A project whose runner already reruns a failed test
   alone prints `saani-reran: passed <test id>` or `saani-reran: failed <test id>`; Saani reads that outcome instead of rerunning twice
   (`passed`: recorded as flaky; `failed`: a real failure, no rerun). The record (test id, stage, first error line) is in the landing's
   row of `build/saani-landings.jsonl`, in the landing comment, and `saani kpis` counts it over the window.
@@ -859,7 +863,8 @@ for a past version too (`--target` a commit, `--milestone` or `--notes-file` for
 
 ## KPIs
 `saani kpis` counts what the repository and the logs know: issues landed per day (from the `refs #n` of the integration branch's commits),
-landings and conflicts by file, test jobs per kind (median wait and run, failures). The owner's waiting time and interventions have no
+landings and conflicts by file, the flaky tests (failed, then passed alone at landing: the count and per test; JSON keys `flaky` and
+`flaky_tests` under `landings`), test jobs per kind (median wait and run, failures). The owner's waiting time and interventions have no
 machine record: it says "not measured". It also reads Claude Code's session transcripts (`~/.claude/projects/<folder>/`, or under
 `CLAUDE_CONFIG_DIR`; the folder of the main checkout and those of the worktrees, subagents included, never a sibling project's) and shows
 "Tokens and cost (estimate)": input, output, cache read and cache write tokens and an estimated cost per issue (top 10 by cost), per role

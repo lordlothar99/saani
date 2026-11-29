@@ -1,6 +1,7 @@
 """saani/flaky.py and core.landing_tests: a red landing run is rerun once on its failed tests alone; flaky tests are recorded; the
-waiting for test runs outside the queue."""
+waiting for test runs outside the queue. Safety: a red run is rerun only when every failure was read."""
 import sys
+import time
 
 import pytest
 
@@ -15,66 +16,102 @@ def out(*lines):
     return [line + "\n" for line in lines]
 
 
+def plan_of(lines, code=1):
+    failed, problem, reran, count = flaky.read_run(lines)
+    return flaky.plan(failed, problem, reran, code, count)
+
+
 def test_the_failed_tests_and_their_first_error_line_are_read_from_the_output():
-    failed, problem, reran = flaky.read_run(out("....F", f"FAILED {CART} - AssertionError: 3 != 4", f"FAILED {PAY}", "1 failed"))
-    assert failed == {CART: "AssertionError: 3 != 4", PAY: "(no message)"} and not problem and reran == {}
+    failed, problem, reran, count = flaky.read_run(
+        out("....F", f"FAILED {CART} - AssertionError: 3 != 4", f"FAILED {PAY}", "2 failed, 5 passed in 1.20s"))
+    assert failed == {CART: "AssertionError: 3 != 4", PAY: "(no message)"} and not problem and reran == {} and count == 2
 
 
-def test_only_a_plain_list_of_failed_tests_is_rerun():
-    ok = {CART: "boom"}
-    assert flaky.plan(ok, False, {}) == ("rerun", [CART])
-    assert flaky.plan(ok, True, {})[0] == "stop"                                        # a collection or setup error
-    assert flaky.plan({}, False, {})[0] == "stop"                                       # a crash, a timeout of the whole stage
-    many = {f"tests/t.py::t{i}": "x" for i in range(flaky.MAX_RERUN + 1)}
-    assert flaky.plan(many, False, {})[0] == "stop"                                     # something real broke
-    assert flaky.plan({f"tests/t.py::t{i}": "x" for i in range(flaky.MAX_RERUN)}, False, {})[0] == "rerun"
+def test_a_test_id_with_spaces_is_read_whole():
+    failed = flaky.read_run(out("FAILED tests/test_x.py::test_x[a b] - boom", "1 failed in 0.1s"))[0]
+    assert failed == {"tests/test_x.py::test_x[a b]": "boom"}
+
+
+def test_only_a_plain_list_of_failed_tests_read_in_full_is_rerun():
+    assert plan_of(out(f"FAILED {CART} - boom", "1 failed in 1s")) == ("rerun", [CART])
+    assert plan_of(out("ERROR tests/test_cart.py - ImportError", f"FAILED {CART} - boom", "1 failed, 1 error in 1s"))[0] == "stop"
+    assert plan_of(out("1 failed in 1s"))[0] == "stop"                                  # no id read at all
+    many = [f"FAILED tests/t.py::t{i} - x" for i in range(flaky.MAX_RERUN + 1)]
+    assert plan_of(out(*many, f"{len(many)} failed in 1s"))[0] == "stop"                # something real broke
+    few = [f"FAILED tests/t.py::t{i} - x" for i in range(flaky.MAX_RERUN)]
+    assert plan_of(out(*few, f"{len(few)} failed in 1s"))[0] == "rerun"
+
+
+def test_a_run_stopped_early_or_with_another_exit_code_or_an_unread_failure_is_never_rerun():
+    base = [f"FAILED {CART} - boom", "1 failed in 1s"]
+    assert plan_of(out(*base)) == ("rerun", [CART])
+    assert "exit code" in plan_of(out(*base), code=2)[1] and "exit code" in plan_of(out(*base), code=-9)[1]   # interrupted, crashed, timeout
+    assert plan_of(out(f"FAILED {CART} - boom", "!!!! stopping after 1 failures !!!!", "1 failed in 1s"))[0] == "stop"     # -x, --maxfail
+    assert plan_of(out(f"FAILED {CART} - boom", "!!!! KeyboardInterrupt !!!!", "1 failed in 1s"))[0] == "stop"
+    assert plan_of(out(f"FAILED {CART} - boom", "Interrupted: 1 error during collection", "1 failed in 1s"))[0] == "stop"
+    assert plan_of(out(f"FAILED {CART} - boom", "Fatal Python error: Segmentation fault", "1 failed in 1s"))[0] == "stop"   # crash beside FAILED
+    assert plan_of(out("FAILED", f"FAILED {CART} - boom", "2 failed in 1s"))[0] == "stop"       # a FAILED line that does not parse
+    assert "does not parse" in plan_of(out("FAILED", f"FAILED {CART} - boom", "2 failed in 1s"))[1]
+    assert plan_of(out(f"FAILED {CART} - boom", "2 failed in 1s"))[0] == "stop"                 # the count says more failed than were read
+    assert plan_of(out(f"FAILED {CART} - boom"))[0] == "stop"                                   # no summary count: not every failure is known
 
 
 def test_a_rerun_the_projects_runner_already_made_is_read_not_made_twice():
-    assert flaky.plan({CART: "boom"}, False, {CART: "failed"})[0] == "stop"             # failed alone already: real
-    assert flaky.plan({CART: "boom", PAY: "x"}, False, {CART: "passed"}) == ("rerun", [PAY])
-    assert flaky.plan({CART: "boom"}, False, {CART: "passed"})[0] == "stop"             # nothing left to rerun
+    summary = "1 failed in 1s"
+    assert plan_of(out(f"FAILED {CART} - boom", "saani-reran: failed " + CART, summary))[0] == "stop"     # failed alone already: real
+    assert plan_of(out(f"FAILED {CART} - boom", f"FAILED {PAY} - x", "saani-reran: passed " + CART, "2 failed in 1s")) == ("rerun", [PAY])
+    why = plan_of(out(f"FAILED {CART} - boom", "saani-reran: passed " + CART, summary))[1]
+    assert "already passed alone" in why and "crash" not in why                                          # not a crash
     assert flaky.flaky_records({CART: "boom"}, {CART: "passed"}) == [{"test": CART, "stage": flaky.STAGE, "error": "boom"}]
 
 
-class FakeTier1:
-    """A queued_run that fails the first `fails` times with `lines` of output, then passes; keeps every command it was given."""
+class FakeLanding:
+    """A queued_run that fails the first `fails` times with an output per run, then passes; keeps every command it was given."""
 
-    def __init__(self, monkeypatch, fails, first_lines, second_lines=()):
-        self.commands, self.fails, self.lines = [], fails, [first_lines, second_lines]
+    def __init__(self, monkeypatch, fails, first_lines, second_lines=(), code=1):
+        self.commands, self.fails, self.lines, self.code = [], fails, [first_lines, second_lines], code
         monkeypatch.setattr(core, "queued_run", self)
 
     def __call__(self, kind, command, cwd, fresh=False):
         n = len(self.commands)
         self.commands.append((kind, list(command), fresh))
         flaky.last_output[:] = self.lines[min(n, 1)] if n < self.fails else []
-        return 1 if n < self.fails else 0
+        return self.code if n < self.fails else 0
 
 
-def test_a_tier_1_failing_once_then_passing_lands_and_the_flaky_test_is_recorded(monkeypatch, tmp_path, capsys):
-    fake = FakeTier1(monkeypatch, 1, out(f"FAILED {CART} - AssertionError: 3 != 4", "1 failed"))
+def test_a_landing_run_failing_once_then_passing_lands_and_the_flaky_test_is_recorded(monkeypatch, tmp_path, capsys):
+    fake = FakeLanding(monkeypatch, 1, out(f"FAILED {CART} - AssertionError: 3 != 4", "1 failed in 1s"))
     row = {}
     assert core.landing_tests(tmp_path, ["pytest", "-q"], row) == (True, "")
-    assert fake.commands == [("land", ["pytest", "-q"], False), ("land", ["pytest", "-q", CART], True)]     # one rerun, the ids alone
+    assert fake.commands == [("land", ["pytest", "-q"], False), ("land", ["pytest", "-q", CART], True)]     # one rerun, the ids added
     assert row["flaky"] == [{"test": CART, "stage": flaky.STAGE, "error": "AssertionError: 3 != 4"}]
     assert "flaky, recorded" in capsys.readouterr().out
     assert CART in core.landing_fields({**row, "head": "abc1234", "seconds": 5})["Tests"]                  # the landing comment says it
 
 
-def test_a_tier_1_failing_twice_stops_with_both_runs_errors_and_records_nothing(monkeypatch, tmp_path):
-    fake = FakeTier1(monkeypatch, 2, out(f"FAILED {CART} - AssertionError: first"), out(f"FAILED {CART} - AssertionError: second"))
+def test_a_landing_run_failing_twice_stops_with_both_runs_errors_and_records_nothing(monkeypatch, tmp_path):
+    fake = FakeLanding(monkeypatch, 2, out(f"FAILED {CART} - AssertionError: first", "1 failed in 1s"),
+                       out(f"FAILED {CART} - AssertionError: second", "1 failed in 1s"))
     row = {}
     ok, why = core.landing_tests(tmp_path, ["pytest", "-q"], row)
     assert not ok and len(fake.commands) == 2 and "flaky" not in row                                       # never a second rerun
     assert "AssertionError: first" in why and "AssertionError: second" in why
 
 
-@pytest.mark.parametrize("lines", [out("ERROR tests/test_cart.py - ImportError"), out("Fatal Python error: crash"),
-                                   out(*[f"FAILED tests/t.py::t{i} - x" for i in range(flaky.MAX_RERUN + 1)])])
-def test_a_failure_that_is_not_a_few_failed_tests_is_not_rerun(monkeypatch, tmp_path, lines):
-    fake = FakeTier1(monkeypatch, 9, lines)
-    ok, why = core.landing_tests(tmp_path, ["pytest", "-q"], {})
-    assert not ok and "red" in why and len(fake.commands) == 1
+@pytest.mark.parametrize("lines,code", [
+    (out("ERROR tests/test_cart.py - ImportError", "1 error in 1s"), 1),
+    (out("Fatal Python error: crash"), 1),
+    (out(*[f"FAILED tests/t.py::t{i} - x" for i in range(flaky.MAX_RERUN + 1)], f"{flaky.MAX_RERUN + 1} failed in 1s"), 1),
+    (out(f"FAILED {CART} - boom", "!!!! stopping after 1 failures !!!!", "1 failed in 1s"), 1),          # -x or --maxfail: the rest never ran
+    (out("FAILED", "1 failed in 1s"), 1),                                                                   # an id that cannot be read
+    (out(f"FAILED {CART} - boom", "3 failed, 1 passed in 1s"), 1),                                          # the count does not match
+    (out(f"FAILED {CART} - boom", "1 failed in 1s"), 2),                                                    # interrupted: exit code 2
+])
+def test_a_failure_that_is_not_a_few_failed_tests_read_in_full_is_not_rerun_and_says_why(monkeypatch, tmp_path, lines, code):
+    fake = FakeLanding(monkeypatch, 9, lines, code=code)
+    row = {}
+    ok, why = core.landing_tests(tmp_path, ["pytest", "-q"], row)       # `why` is what `stop` puts in the landing row
+    assert not ok and "red" in why and "not rerun" in why and len(fake.commands) == 1 and "flaky" not in row
 
 
 def test_a_green_run_where_the_projects_runner_reran_a_test_alone_records_it_without_a_rerun(monkeypatch, tmp_path):
@@ -93,6 +130,16 @@ def test_tee_runner_passes_the_output_through_and_keeps_its_lines(capfd):
     code = flaky.tee_runner([sys.executable, "-c", "import sys; print('one'); print('FAILED a::b - x', file=sys.stderr); sys.exit(3)"])
     assert code == 3 and sorted(flaky.last_output) == ["FAILED a::b - x\n", "one\n"]
     assert "one" in capfd.readouterr().out
+
+
+def test_tee_runner_does_not_wait_for_a_background_process_that_holds_the_output(monkeypatch):
+    """A child left running with the inherited pipe keeps it open after the command exits: the run still ends."""
+    monkeypatch.setattr(flaky, "DRAIN_SECONDS", 0.5)
+    script = ("import subprocess, sys; print('done', flush=True); "
+              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); sys.exit(0)")
+    started = time.time()
+    assert flaky.tee_runner([sys.executable, "-c", script]) == 0
+    assert time.time() - started < 15 and "done\n" in flaky.last_output
 
 
 def test_a_test_run_outside_the_queue_is_waited_for_up_to_the_limit_then_the_landing_goes_on(monkeypatch, tmp_path, capsys):

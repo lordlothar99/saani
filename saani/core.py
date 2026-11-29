@@ -1282,17 +1282,16 @@ def landing_tests(cwd, command, row):
     passed are recorded in row["flaky"] (the landing comment, `saani kpis`). Anything else red stops, as it always did."""
     flaky.last_output.clear()
     code = queued_run("land", command, cwd)
-    first, problem, reran = flaky.read_run(flaky.last_output)
+    first, problem, reran, count = flaky.read_run(flaky.last_output)
     if code == 0:
         found = flaky.flaky_records(first, reran)
         if found:                                      # the project's runner reran a test alone and it passed
             row.setdefault("flaky", []).extend(found)
             print(f"saani land: flaky, recorded ({flaky.comment_text(found)})")
         return True, ""
-    action, ids = flaky.plan(first, problem, reran)
+    action, ids = flaky.plan(first, problem, reran, code, count)
     if action == "stop":
-        print(f"saani land: the landing tests are red; {ids}")
-        return False, "the landing tests are red: fix it on the branch, commit, land again"
+        return False, f"the landing tests are red ({ids}): fix it on the branch, commit, land again"
     print(f"saani land: the landing tests are red; {len(ids)} failed test(s) run again alone, once: {', '.join(ids)}")
     flaky.last_output.clear()
     again = queued_run("land", [*command, *ids], cwd, fresh=True)
