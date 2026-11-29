@@ -7,7 +7,7 @@ import pytest
 from saani import config, keyload
 
 KEY = "/keys/deploy_ed25519"
-WINKEY = "C:\\Users\\First Last\\.ssh\\key"
+WINKEY = "D:\\My Keys\\deploy key"
 
 
 @pytest.fixture
