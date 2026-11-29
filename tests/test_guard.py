@@ -258,7 +258,7 @@ DENIED = [
     ("saani kpis --out x", "saani command"), ("saani ui --json=1", "saani command"), ("saani ci pr --head feat/1-x", "saani command"),
     ("saani comment 12", "saani command"), ("saani comment 12 question --body-file", "saani command"),
     ("saani comment 12 question --body build/q.md", "saani command"), ("saani comment 12 question --body-fi build/q.md", "saani command"),
-    ("saani comment 12 question --body-file .env", "secret"),("saani progress show .env", "secret"), ("saani status -h", "saani command"),
+    ("saani comment 12 question --body-file .env", "secret"), ("saani progress show .env", "secret"), ("saani status -h", "saani command"),
     ("saani test --kind landing --foo -- python -m pytest -q", "saani command"),
     ("saani test --kind land -- python -m pytest -q", "saani command"), ("saani test --kind=land -- python -m pytest -q", "saani command"),
     ("cd {run} ; rm -rf build", "cd outside the worktrees"), ("cd {run} | ls", "cd outside the worktrees"),
