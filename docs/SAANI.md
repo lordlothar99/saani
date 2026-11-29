@@ -31,9 +31,10 @@ The status of each feature lives in its GitHub issue (epic: Saani v1), never in 
 - **The record of a change is its commit message**: `refs #n`, the trailers `Why:` and `Undo:`, then a comment on the issue. A commit on a
   worker's branch or on the integration branch without them is refused (the commit-msg hook, and `land` checks every commit).
 - **Narrow keys.** No worker holds a key that can do more than its one job (Deployer: a deploy-only key behind the owner's tap, see
-  "Deploy"; planned: Sentinel with read-only diagnostics). A passphrase is never pasted into a chat. What a server prints reaches a
-  model only through `saani/redact.py`: secrets always redacted, then emails, IP addresses, paths, host names, phone numbers,
-  random-looking strings and the project's own patterns, each with a switch; on input it cannot read it gives no output.
+  "Deploy"; planned: Sentinel with read-only diagnostics). A passphrase is never pasted into a chat. `saani/redact.py` is the step the
+  Sentinel will put between what a server prints and a model (nothing calls it yet): secrets always redacted, the project's own
+  patterns, then emails, IP addresses, paths, host names, phone numbers and random-looking strings, each with a switch; on input it
+  cannot read it gives no output.
 
 ## At a glance
 ```mermaid

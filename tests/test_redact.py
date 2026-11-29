@@ -59,6 +59,8 @@ def test_a_key_block_on_one_line_and_a_public_block():
     ("Cookie: session=4f2a9c; cart=acme", "Cookie: "),
     ("Set-Cookie: sid=31d4d96e407aad42; Path=/; Secure", "Set-Cookie: "),
     ('{"Authorization": "Bearer abc.def"}', '{"Authorization": '),
+    ("HTTP_AUTHORIZATION=Basic YWNtZTpzM2NyM3Q=", "HTTP_AUTHORIZATION="),
+    ("HTTP_COOKIE=sessionid=4f2a9c", "HTTP_COOKIE="),
 ])
 def test_header_values(line, kept):
     assert redact(line) == kept + "[redacted:header]"
@@ -69,6 +71,12 @@ def test_password_in_a_url():
     out = redact(text, hosts=False)
     assert out == "connecting to postgres://webshop:[redacted:password]@db.example.com:5432/shop"
     assert redact("https://acme:p@ss@example.com/x", hosts=False, paths=False) == "https://acme:[redacted:password]@example.com/x"
+
+
+@pytest.mark.parametrize("emails", [True, False])
+def test_password_with_a_slash_in_a_url(emails):
+    out = redact("postgres://webshop:ab/cd+ef@db.example.com/shop", emails=emails)
+    assert out == "postgres://webshop:[redacted:password]@[redacted:host][redacted:path]"
 
 
 @pytest.mark.parametrize("text, out", [
@@ -104,6 +112,8 @@ def test_known_token_shapes(token):
 def test_bearer_run():
     assert redact("curl -H 'X: Bearer 9f86d081884c7d659a2feaa0c55ad015' x", entropy=False) == "curl -H 'X: Bearer [redacted:token]' x"
     assert redact("Bearer authentication failed") == "Bearer authentication failed"
+    assert redact("Bearer Authentication failed") == "Bearer Authentication failed"
+    assert redact("Bearer AbCdEfGhIjKlMnOpQrStUvWx", entropy=False) == "Bearer [redacted:token]"
 
 
 def test_secret_at_the_end_with_no_newline():
@@ -132,14 +142,29 @@ def test_ips():
     assert redact(text, ips=False, paths=False) == text
 
 
+@pytest.mark.parametrize("text, out", [
+    ("[IPv6:2001:db8::7]", "[IPv6:[redacted:ip]]"),
+    ("ipv6:2001:db8::7", "ipv6:[redacted:ip]"),
+    ("remote:2001:db8::7 up", "remote:[redacted:ip] up"),
+    ("src:2001:db8::7", "src:[redacted:ip]"),
+    ("node:fe80::1.", "node:[redacted:ip]."),
+    ("prefix 2001:db8::", "prefix [redacted:ip]"),
+    ("route 2001:db8:abcd::/48", "route [redacted:ip]/48"),
+])
+def test_ipv6_after_a_word_and_ending_in_two_colons(text, out):
+    assert redact(text, paths=False) == out
+
+
 def test_ip_like_values_that_are_not_ips():
     text = "version 1.2.3.4.5 at 12:30:45, mac aa:bb:cc:dd:ee:ff, 999.1.1.1"
     assert redact(text) == text
 
 
-@pytest.mark.parametrize("number", [
-    "+1 555 555 0123", "+15555550123", "+46 70 123 45 67", "(555) 555-0123", "555-555-0123", "555.555.0123", "555-0123",
-    "070-123 45 67",
+@pytest.mark.parametrize("number", [                           # ranges kept for fiction: US 555-01xx, UK 020 7946 0xxx and
+    "+1 555 555 0123", "+15555550123", "(555) 555-0123", "555-555-0123", "555.555.0123", "555-0123",   # 07700 900xxx, Sweden
+    "+46 70 174 06 05", "+46 (0)70 174 06 05", "070-174 06 05", "0701740605", "08-465 004 05",           # 070-174 06 xx and
+    "+44 20 7946 0958", "+44 (0)20 7946 0958", "020 7946 0958", "07700 900123", "+44 7700 900123",       # 08-465 004 xx, France
+    "06 39 98 12 34",                                                                                       # 06 39 98 xx xx
 ])
 def test_phones(number):
     assert redact(f"call {number} today") == "call [redacted:phone] today"
@@ -147,7 +172,7 @@ def test_phones(number):
 
 
 def test_numbers_that_are_not_phones():
-    text = "on 2026-11-29 at 12:00, order 123456789, took 1732838400123 ms, id 4f2a-1234-5678"
+    text = "on 2026-11-29 at 12:00, order 123456789, took 1732838400123 ms, id 4f2a-1234-5678, 29-11-2026, rows 01 02 03"
     assert redact(text) == text
 
 
@@ -163,8 +188,8 @@ def test_names_that_are_not_hosts():
 
 
 @pytest.mark.parametrize("path", [
-    "/var/www/webshop/releases/42", "~/webshop/.env.example", "./run.sh", "../shared/log", "C:\\Users\\acme\\webshop",
-    "C:/Users/acme/webshop", "\\\\fileserver\\share\\webshop", "D:\\",
+    "/var/www/webshop/releases/42", "~/webshop/.env.example", "./run.sh", "../shared/log", "C:\\srv\\acme\\webshop",
+    "C:/srv/acme/webshop", "\\\\fileserver\\share\\webshop", "D:\\",
 ])
 def test_paths(path):
     assert redact(f"open {path} failed", hosts=False) == "open [redacted:path] failed"
@@ -187,6 +212,15 @@ def test_entropy():
     assert redact(text, entropy=False) == text
 
 
+@pytest.mark.parametrize("text, out", [
+    (f"APP_KEY={RANDOM}", "APP_KEY=[redacted:entropy]"),
+    (f"ENCRYPTION_KEY={RANDOM}==", "ENCRYPTION_KEY=[redacted:entropy]"),
+    (f"GET ?sig={RANDOM}&x=1", "GET ?sig=[redacted:entropy]&x=1"),
+])
+def test_entropy_right_after_an_equals_sign(text, out):
+    assert redact(text) == out
+
+
 def test_entropy_keeps_ordinary_strings():
     text = ("id 550e8400-e29b-41d4-a716-446655440000, Base64EncoderV2Factory, a_long_snake_case_identifier_here, "
             "ABCDEFGHIJKLMNOPQRSTUVWXYZ, 12345678901234567890123, aaaaaaaaaaaaaaaaaaaaaaaa, commit 4f2a9c1")
@@ -200,10 +234,24 @@ def test_extra():
     assert redact(text, extra=()) == text
 
 
-def test_extra_across_lines_keeps_the_line_count():
+def test_extra_reads_line_by_line():
     text = "begin\nsecret-a\nsecret-b\nend"
-    out = redact(text, extra=[r"secret-a\nsecret-b"])
-    assert out == "begin\n[redacted:custom]\n[redacted:custom]\nend"
+    assert redact(text, extra=[r"secret-a\nsecret-b"]) == text
+    assert redact(text, extra=[r"secret-\w\s*"]) == "begin\n[redacted:custom]\n[redacted:custom]\nend"
+
+
+def test_extra_redacts_a_long_line_whole():
+    text = "short ORD-1\n" + "x" * 3000 + " ORD-2\nend"
+    assert redact(text, extra=[r"ORD-\d+"], entropy=False) == "short [redacted:custom]\n[redacted:custom]\nend"
+
+
+@pytest.mark.parametrize("pattern", [r"\w+@\w+", r"\d+-\d+", r".*id=.*;"])
+def test_extra_quadratic_pattern_on_a_long_line_ends(pattern):
+    line = ("a1" * 1023 + "\n") * 10 + "x" * 100_000                # lines just under the cap, then one far over it
+    start = time.monotonic()
+    out = redact(line, extra=[pattern], entropy=False)
+    assert time.monotonic() - start < 30
+    assert lines(out) == lines(line)
 
 
 def test_bad_extra_names_its_position_never_the_pattern_or_text():
@@ -225,9 +273,16 @@ def test_extra_with_a_fine_shape_is_taken(pattern):
     redact("text", extra=[pattern])
 
 
-def test_extra_must_be_a_list():
+@pytest.mark.parametrize("extra", [r"ORD-\d+", None, 42])
+def test_extra_must_be_a_list(extra):
     with pytest.raises(RedactError, match="list"):
-        redact("text", extra=r"ORD-\d+")
+        redact("text", extra=extra)
+
+
+@pytest.mark.parametrize("pattern", [r"a{4294967296}", "(" * 10000 + ")" * 10000])
+def test_extra_that_breaks_the_compiler_is_refused(pattern):
+    with pytest.raises(RedactError, match="extra pattern 1"):
+        redact("text", extra=[pattern])
 
 
 # --- structure -----------------------------------------------------------------------------------------------------------------
@@ -296,7 +351,7 @@ def test_not_text_is_refused():
 
 def test_too_long_gives_no_output():
     with pytest.raises(RedactError, match="too long"):
-        redact("shopper@example.com", timeout=0)
+        redact("shopper@example.com", timeout=-1)
 
 
 class Broken:

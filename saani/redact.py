@@ -1,4 +1,4 @@
-"""Redaction: what a server prints goes through `redact()` before any model reads it.
+"""Redaction: the step the Sentinel will put between what a server prints and any model (nothing calls it yet).
 
 `redact(text)` returns the text with each sensitive value replaced by a placeholder that names its kind, `[redacted:<kind>]`. A
 placeholder never holds a character of the value, nor its length: one placeholder stands for the whole value (a value that spans
@@ -8,25 +8,30 @@ line count out).
 Always redacted, whatever the switches:
 - private key blocks, `-----BEGIN ... PRIVATE KEY-----` through `-----END ...-----` (to the end of the text when the END is missing,
   as in a truncated output) -> `private_key`;
-- the value of an `Authorization:`, `Proxy-Authorization:`, `Cookie:` or `Set-Cookie:` header, to the end of its line -> `header`;
-- the password of `scheme://user:password@host` -> `password`;
+- the value of an `Authorization:`, `Proxy-Authorization:`, `Cookie:` or `Set-Cookie:` header, also in its environment form
+  (`HTTP_AUTHORIZATION=`, `HTTP_COOKIE=`), to the end of its line -> `header`;
+- the password of `scheme://user:password@host` (up to the last `@` within 256 characters, so a `/` or an `@` in it is covered) ->
+  `password`;
 - the value after a key whose name holds password, passwd, passphrase, pwd, secret, token, api_key/apikey, access_key, auth_key,
-  credential or private_key (`KEY=value`, `key: value`, `"key": "value"`): a quoted value inside its quotes, any other to the end of
-  its line -> `secret`;
+  credential, private_key, authorization or cookie (`KEY=value`, `key: value`, `"key": "value"`): a quoted value inside its quotes,
+  any other to the end of its line -> `secret`;
 - known token shapes: GitHub (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), AWS key ids (`AKIA`, `ASIA`), Slack (`xox?-`),
-  JWTs (`eyJ...` in three parts), a few other well-known prefixes (`sk-`, `sk_live_`, `glpat-`, `npm_`, `pypi-`, `AIza`), and a long
-  run after a `Bearer ` word -> `token`.
+  JWTs (`eyJ...` in three parts), a few other well-known prefixes (`sk-`, `sk_live_`, `glpat-`, `npm_`, `pypi-`, `AIza`), and a run of
+  12 or more after a `Bearer ` word, unless it is a plain word (`Bearer authentication failed`) -> `token`.
+
+The project's own patterns, `extra` (customer and order ids, personal names...) -> `custom`. They run line by line, so a pattern never
+matches across a line break, and a line longer than 2048 characters is replaced whole (see Fail closed).
 
 On by default, each with its own switch:
-- `extra`: the project's own regular expressions (customer and order ids, personal names...) -> `custom`;
-- `emails` -> `email`; `ips` (IPv4 and IPv6, checked with the standard `ipaddress`) -> `ip`;
-- `paths`: absolute Unix paths (`/x`, `~/x`, `./x`, `../x`, `file:///x`) and Windows paths (`C:\\x`, `C:/x`, `\\\\server\\share`) ->
-  `path`. A path is cut at a space (`C:\\Program Files` loses only `C:\\Program`) and relative paths (`src/app.py`) are kept;
-- `hosts`: dotted host names whose last label is a known top-level domain (generic ones like com, net, org, io, dev, internal, local
-  and the two-letter country codes, less those that are also common file extensions: py, md, sh, pl, rs...) -> `host`. A one-label
-  name (`db01`) is not a host here: name it in `extra`;
-- `phones`: international numbers (`+46 70 123 45 67`, `+15555550123`), `(555) 555-0123`, `555-555-0123`, `555-0123`, and national
-  numbers with a leading 0 (`070-123 45 67`) -> `phone`;
+- `emails` -> `email`; `ips` (IPv4 and IPv6, checked with the standard `ipaddress`, also after a `word:` as in `[IPv6:...]` or
+  `remote:...`, and prefixes like `2001:db8::`) -> `ip`;
+- `paths`: Unix paths from the root or the home (`/x`, `~/x`, `file:///x`), paths that start `./` or `../`, and Windows paths (`C:\\x`,
+  `C:/x`, `\\\\server\\share`) -> `path`. A URL's path goes too once its host is redacted;
+- `hosts`: dotted host names whose last label is a known top-level domain (generic ones like com, net, org, io, dev, info, internal,
+  local and the two-letter country codes, less those that are also common file extensions: py, md, sh, pl, rs...) -> `host`;
+- `phones`: international numbers (`+44 20 7946 0958`, `+44 (0)20 7946 0958`, `+15555550123`), `(555) 555-0123`, `555-555-0123`,
+  `555-0123`, and national numbers with a leading 0 in groups (`020 7946 0958`, `06 39 98 12 34`, `08-465 004 05`, `07700 900123`)
+  or in one run of ten digits (`0701740605`); 7 to 15 digits in all -> `phone`;
 - `entropy`: long random-looking strings -> `entropy`. A run of 20 or more characters of `[A-Za-z0-9+/_-]` counts when it mixes at
   least two of lower case, upper case and digits, has a Shannon entropy of at least 3.5 bits per character, and switches between
   character classes at least once every 2.2 characters on average (a camelCase name switches far less often); a run of 32 or more hex
@@ -34,12 +39,19 @@ On by default, each with its own switch:
   content digests (sha1, sha256) are redacted, and so is now and then a long generated name; UUIDs and ordinary identifiers are
   kept. Turn it off with `entropy=False` when hashes matter more than the risk.
 
+Known limits: a path is cut at a space (`C:\\Program Files` loses only `C:\\Program`) and relative paths (`src/app.py`) are kept; a
+dotted name that ends like a domain is taken for a host (`logger.info`, `foo.de`); a one-label host name (`db01`) or a person's name is
+only found through `extra`.
+
 Fail closed: input that is not text (a NUL byte, or more than 1% of U+FFFD once bytes are decoded as UTF-8 with errors="replace"),
-an `extra` pattern that does not compile or has a shape that can backtrack without end (a repeated group that holds a repetition or an
-alternation, a backreference), a pattern that raises, or a run longer than `timeout` seconds: `RedactError`, never the raw text. Its
-message names the stage or the `extra` pattern's position, never a part of the text or of a pattern. The built-in patterns are linear
-(each run of characters is tried from its start only; the tests feed 1 MB lines). The time limit is checked between stages and at each
-match: a single non-matching scan of a badly written `extra` pattern cannot be stopped from inside, so `extra` patterns are screened.
+an `extra` that is not a list of text patterns, a pattern that does not compile or has a shape that can backtrack exponentially (a
+repeated group that holds a repetition or an alternation, a backreference), a pattern that raises, or a run longer than `timeout`
+seconds: `RedactError`, never the raw text. Its message names the stage or the `extra` pattern's number, never a part of the text or
+of a pattern. The built-in patterns are linear (each run of characters is tried from its start only; the tests feed 1 MB lines). The
+time limit is checked between stages, at each match, and before each line an `extra` pattern reads; a single regex scan cannot be
+stopped from inside. So an `extra` pattern reads at most 2048 characters at a time (a longer line is `[redacted:custom]` whole): a
+quadratic pattern (`\\w+@\\w+`) costs at most some 4 million steps (well under a second) before the next check, but one of higher degree (`.*a.*b.*c`) can
+still run long on one line; keep `extra` patterns simple.
 
 Idempotent: redacting a redacted text changes nothing more (the stages run until the text settles, and an existing placeholder is
 never matched again). Standard library only, no I/O.
@@ -55,6 +67,7 @@ __all__ = ["RedactError", "redact"]
 TIMEOUT = 60.0                   # seconds for one call, at most
 ROUNDS = 4                       # passes until the text settles; more means a bug, and the call fails closed
 MAX_BAD = 0.01                   # share of U+FFFD above which the input is not text
+EXTRA_LINE_MAX = 2048           # characters an `extra` pattern reads at a time; a longer line is redacted whole
 
 
 class RedactError(ValueError):
@@ -180,17 +193,23 @@ def risky(pattern):
 
 
 def compile_extra(extra):
-    if isinstance(extra, (str, bytes)):
-        raise RedactError("extra is a list of patterns, not one pattern")
+    error = None
+    try:
+        patterns = None if isinstance(extra, (str, bytes)) else list(extra)
+    except Exception:                                         # noqa: BLE001 - None, a number...
+        patterns = None
+    if patterns is None:
+        raise RedactError("extra is a list of patterns")
     out = []
-    for number, pattern in enumerate(extra, 1):
+    for number, pattern in enumerate(patterns, 1):
         if not isinstance(pattern, str):
             raise RedactError(f"extra pattern {number}: not text")
-        error = None
         try:
             compiled = re.compile(pattern)
         except re.error as e:
             error = f"extra pattern {number}: not a valid regular expression (at character {e.pos})"
+        except Exception as e:                                # noqa: BLE001 - OverflowError, RecursionError...
+            error = f"extra pattern {number}: not a valid regular expression ({type(e).__name__})"
         if error:
             raise RedactError(error)
         why = risky(pattern)
@@ -205,13 +224,15 @@ def compile_extra(extra):
 BEGIN_KEY = re.compile(r"-----BEGIN ([A-Z0-9 ]{0,40})-----")
 END_KEY = re.compile(r"-----END [A-Z0-9 ]{0,40}-----")
 
-HEADER = re.compile(rf"(?i)(?<![\w-])(?:proxy-authorization|authorization|set-cookie|cookie)[\"']?[ \t]*+[:=][ \t]*+([^{EOL}]+)")
+HEADER = re.compile(rf"(?i)(?<![A-Za-z0-9-])(?:proxy[-_]authorization|authorization|set[-_]cookie|cookie)[\"']?[ \t]*+[:=][ \t]*+"
+                    rf"([^{EOL}]+)")                          # `_` may come before: HTTP_AUTHORIZATION=, HTTP_COOKIE=
 
-URL_PASSWORD = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*+://[^\s/@:\[\]]*+:)([^\s/]*)@")
+# The password runs to the last `@` within 256 characters: a bound, so a line of `x://a:` repeated stays linear.
+URL_PASSWORD = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*+://[^\s/@:\[\]]*+:)(\S{0,256})@")
 
 KEY = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]++)[\"']?[ \t]*+(?:=>|:=|[:=])[ \t]*+")
 SECRET_WORD = re.compile(r"password|passwd|passphrase|pwd|secret|token|api[_.-]?key|access[_.-]?key|auth[_.-]?key|credential"
-                         r"|private[_.-]?key")
+                         r"|private[_.-]?key|authorization|cookie")
 VALUE = re.compile(rf"\"((?:[^\"\\{EOL}]|\\[^{EOL}])*+)\"|'([^'{EOL}]*+)'|([^{EOL}]+)")
 
 TOKENS = [
@@ -225,7 +246,9 @@ BEARER = re.compile(r"(?i)(?<![A-Za-z0-9_])(bearer[ \t]++)([A-Za-z0-9._~+/=-]{12
 
 EMAIL = re.compile(r"(?<![\w.+%-])[\w.+%-]++@[A-Za-z0-9-]++(?:\.[A-Za-z0-9-]++)++")
 
-IPV6 = re.compile(r"(?<![\w.])(?<![0-9A-Fa-f:.]:)[0-9A-Fa-f:.]{2,}+")    # a run is tried from its start only
+# A run of word characters, dots and colons with two colons or more, tried from its start only; the address is found in it.
+IPV6 = re.compile(r"(?<![\w:.])(?=[\w.]*+:[\w.]*+:)[\w:.]++")
+IPV6_MAX = 45                    # characters of the longest IPv6 address as text
 OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 IPV4 = re.compile(rf"(?<![\w.]){OCTET}(?:\.{OCTET}){{3}}(?!\w|\.\d)")
 
@@ -256,16 +279,21 @@ COUNTRY_TLDS = set("""
 FILE_LIKE_TLDS = set("py md sh pl pm rs cc so id to ps ml mk sc tf".split())     # file extensions and attribute names first
 TLDS = GENERIC_TLDS | (COUNTRY_TLDS - FILE_LIKE_TLDS)
 
+# Every group is bounded and every separator required (or the group's size fixed): a digit run splits one way only.
 PHONE = re.compile(r"""(?<![\w+.-])(?:
       \+\d{7,15}+
-    | \+\d{1,3}(?:[ .-]\(?\d{1,4}+\)?){2,6}+
+    | \+\d{1,3}(?:[ .-]?\(0\)[ .-]?\d{1,4}+|[ .-]\(?\d{1,6}+\)?){2,6}+
     | \(\d{2,4}+\)[ .-]?\d{3,4}+[ .-]?\d{3,4}+
+    | 0\d{9}
+    | 0\d{1,4}+[ -]\d{5,8}+
+    | 0\d{1,4}+[ -]\d{2,4}+(?:[ ]\d{2,4}+){1,3}+
     | \d{3}[ .-]\d{3}[ .-]\d{4}
-    | 0\d{1,3}+[ -]\d{3}(?:[ ]?\d{2}){2}
     | \d{3}-\d{4}
     )(?!\w|[.-]\d)""", re.X)
+PHONE_DIGITS = range(7, 16)
 
-RANDOM_RUN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{20,}+={0,2}(?![A-Za-z0-9+/=_-])")
+# Not after a letter, a digit or one of + / _ -, but after `=` (APP_KEY=..., ?sig=...); `=` after it is base64 padding.
+RANDOM_RUN = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{20,}+={0,2}(?![A-Za-z0-9+/=_-])")
 HEX = set("0123456789abcdefABCDEF")
 MIN_BITS = 3.5                   # bits per character for a mixed run
 MIN_SWITCHES = 1 / 2.2           # class switches per character for a mixed run
@@ -388,31 +416,66 @@ def key_values(text, clock):
 def bearer(text, clock):
     def one(m):
         clock.tick()
-        if m.group(2).isalpha():                              # "Bearer authentication failed": a word, not a token
+        word = m.group(2)
+        if word.isalpha() and (word.islower() or word.istitle()):     # "Bearer authentication failed": a word, not a token
             return m.group()
         return m.group(1) + placeholder("token")
     return on_segments(text, lambda s: BEARER.sub(one, s))
 
 
-def not_ipv6(m):
-    candidate = m.group().rstrip(":.")
-    if candidate.count(":") < 2:
-        return True
+def is_ipv6(candidate):
+    if candidate.count(":") < 2 or len(candidate) > IPV6_MAX:
+        return False
     try:
         ipaddress.IPv6Address(candidate)
     except ValueError:
-        return True
-    return False
+        return False
+    return True
+
+
+def find_ipv6(run):
+    """(start, end) of the first IPv6 address in a run of word characters, dots and colons: the whole run, or what follows one of
+    its colons (`IPv6:2001:db8::7`, `remote:fe80::1`); as written (`2001:db8::`), then without a trailing `.` or `:`. Only the last
+    characters of a long run are tried, so a run costs no more than its length."""
+    n = len(run)
+    starts = [0] if n <= IPV6_MAX + 2 else []
+    starts += [i + 1 for i in range(max(0, n - IPV6_MAX - 3), n) if run[i] == ":" and i + 1 < n]
+    for start in starts:
+        tail = run[start:]
+        for candidate in dict.fromkeys((tail, tail.rstrip("."), tail.rstrip(":."))):
+            if is_ipv6(candidate):
+                return start, start + len(candidate)
+    return None
 
 
 def ipv6(text, clock):
     def one(m):
         clock.tick()
-        if not_ipv6(m):
+        found = find_ipv6(m.group())
+        if not found:
             return m.group()
-        candidate = m.group().rstrip(":.")
-        return placeholder("ip") + m.group()[len(candidate):]
+        start, end = found
+        return m.group()[:start] + placeholder("ip") + m.group()[end:]
     return on_segments(text, lambda s: IPV6.sub(one, s))
+
+
+def custom(text, regex, clock):
+    """An `extra` pattern, line by line: a line longer than EXTRA_LINE_MAX is redacted whole, unread."""
+    def one(m):
+        clock.tick()
+        return cover(m.group(), "custom") if m.group() else ""
+
+    def lines(segment):
+        out = []
+        for line in segment.splitlines(keepends=True):
+            clock.tick()
+            out.append(cover(line, "custom") if len(line) > EXTRA_LINE_MAX else regex.sub(one, line))
+        return "".join(out)
+    return on_segments(text, lines)
+
+
+def not_a_phone(m):
+    return sum(c.isdigit() for c in m.group()) not in PHONE_DIGITS
 
 
 def one_round(text, clock, emails, ips, phones, hosts, paths, entropy, extra):
@@ -423,7 +486,7 @@ def one_round(text, clock, emails, ips, phones, hosts, paths, entropy, extra):
         lambda t: key_values(t, clock),
         *[lambda t, r=r: sub(t, r, "token", clock) for r in TOKENS],
         lambda t: bearer(t, clock),
-        *[lambda t, r=r: sub(t, r, "custom", clock) for r in extra],
+        *[lambda t, r=r: custom(t, r, clock) for r in extra],
     ]
     if emails:
         stages.append(lambda t: sub(t, EMAIL, "email", clock))
@@ -435,7 +498,7 @@ def one_round(text, clock, emails, ips, phones, hosts, paths, entropy, extra):
     if hosts:
         stages.append(lambda t: sub(t, HOST, "host", clock, keep=lambda m: m.group(1).lower() not in TLDS))
     if phones:
-        stages.append(lambda t: sub(t, PHONE, "phone", clock))
+        stages.append(lambda t: sub(t, PHONE, "phone", clock, keep=not_a_phone))
     if entropy:
         stages.append(lambda t: sub(t, RANDOM_RUN, "entropy", clock, keep=lambda m: not random_looking(m.group())))
     for stage in stages:
