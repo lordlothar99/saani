@@ -620,7 +620,12 @@ minutes after its last turn and exits (#52). Before it starts, `saani auto away`
 The session is run by a small detached watcher (`saani auto watch`, #67): it records the session's process id in `build/saani-auto-<id>.pid`,
 and `saani auto status` says when that process is gone while the run is still on (then read the log and `saani auto off --run <id>`). When
 the session ends, whatever the exit code, the watcher switches the run off by itself, so a finished run does not stay on and refuse the
-owner's next commands. A `here` run is ended by the skill itself after the report. A run started by hand has no watcher: the owner ends it with `/saani:auto off`. `saani auto away` refuses while a run
+owner's next commands. `saani auto off --run <id>` typed earlier by the owner stops that session first (#164): it reads the process id from
+the pid file, and only when the process is alive and its name is the `claude` command or its runtime (not an id reused by another program) it stops
+it and its process tree (Windows: `taskkill /T /F`; elsewhere: SIGTERM to the children and the session, SIGKILL after 15 seconds; the watcher is
+not in that tree), waits up to 15 seconds, and only then removes the guard's entries and the record, so the session is never alive without its
+guard. A session that will not stop is reported with how to stop it by hand, and the entries are removed anyway. Since the record is gone when the
+watcher wakes, `off` itself writes the report if missing and comments the cut-off issues as blocked. Worktrees and their uncommitted work, the journal and the report stay. With no pid file (a `here` run, or one started by hand) nothing is stopped and `off` says so. A `here` run is ended by the skill itself after the report. A run started by hand has no watcher: the owner ends it with `/saani:auto off`. `saani auto away` refuses while a run
 is on (younger than 12 hours). The watcher gives its session a random token in the environment (`SAANI_AUTO_WATCH`); the session's
 `saani auto on` copies it into the run's record, and the watcher ends only a record of its run id that carries its own token. So two starts
 that overlap before either `on` never end each other's run: the refused one finds a record with the other's token and leaves it on. The
