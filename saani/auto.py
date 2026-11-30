@@ -1083,32 +1083,74 @@ def guard_live(session):
         return True
 
 
-SESSION_NAMES = ("claude", "node", "bun")      # what the headless session's process may be called (the `claude` command, or its runtime)
-STOP_WAIT = 15.0                                # seconds `off` waits for the session to end, then once more after a forced stop
+STOP_WAIT = 15.0                                # seconds `off` waits for the session to end after the polite stop
+FORCE_WAIT = 5.0                                # then after the forced one (Unix; on Windows the first stop is forced already)
+START_SLACK = (120.0, 5.0)                      # the session started at most 120 s before and 5 s after the pid file was written
 
 
-def session_pid(run_id):
-    """The process id the watcher wrote in build/saani-auto-<id>.pid; None when there is no file (an interactive or by-hand run) or it is no id."""
+def watcher_path(run_id):
+    return build_dir() / f"saani-auto-{run_id}.watcher"
+
+
+def read_pid(path):
     try:
-        pid = int(pid_path(run_id).read_text(encoding="utf-8").strip())
+        pid = int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
     return pid if pid > 0 else None
 
 
-def process_name(pid):
-    """The lower-case name of a live process without its extension (`claude`), or None when it cannot be told. Windows: tasklist; else: ps."""
+def watcher_alive(run_id):
+    """True while the run's watcher (its process id is in build/saani-auto-<id>.watcher) is alive and is not this very process."""
+    pid = read_pid(watcher_path(run_id))
+    return pid is not None and pid != os.getpid() and queue.alive(pid)
+
+
+def session_pid(run_id):
+    """The process id the watcher wrote in build/saani-auto-<id>.pid; None when there is no file (an interactive or by-hand run) or it is no id."""
+    return read_pid(pid_path(run_id))
+
+
+def parse_etime(text):
+    """ps's elapsed time `[[dd-]hh:]mm:ss` in seconds; None when it is not that."""
+    m = re.fullmatch(r"\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*", text or "")
+    if not m:
+        return None
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + s
+
+
+def process_started(pid):
+    """When the process started (epoch seconds), or None when it cannot be told. Windows: GetProcessTimes; elsewhere: ps's elapsed time."""
     try:
         if os.name == "nt":
-            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=20)
-            first = r.stdout.strip().splitlines()[0].split('","')[0].strip('"') if r.stdout.strip().startswith('"') else ""
-        else:
-            r = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True, timeout=20)
-            first = r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
-    except (OSError, subprocess.SubprocessError, IndexError):
+            k = ctypes.windll.kernel32
+            k.OpenProcess.restype = ctypes.c_void_p
+            k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.c_void_p] * 4
+            handle = k.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            times = [ctypes.c_ulonglong() for _ in range(4)]    # creation, exit, kernel, user (FILETIME: 100 ns since 1601)
+            ok = k.GetProcessTimes(handle, *[ctypes.byref(t) for t in times])
+            k.CloseHandle.argtypes = [ctypes.c_void_p]
+            k.CloseHandle(handle)
+            return (times[0].value - 116444736000000000) / 1e7 if ok else None
+        r = subprocess.run(["ps", "-p", str(pid), "-o", "etime="], capture_output=True, text=True, timeout=20)
+        elapsed = parse_etime(r.stdout)
+        return None if elapsed is None else time.time() - elapsed
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return None
-    name = first.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return name.rsplit(".", 1)[0] if name.endswith((".exe", ".cmd", ".bat")) else (name or None)
+
+
+def is_the_session(run_id, pid):
+    """True when the process `pid` started when the watcher wrote the pid file (just after it started the session): a pid reused later by
+    another program started after it. False whenever the start time cannot be read or does not fit."""
+    started = process_started(pid)
+    try:
+        written = pid_path(run_id).stat().st_mtime
+    except OSError:
+        return False
+    return started is not None and written - START_SLACK[0] <= started <= written + START_SLACK[1]
 
 
 def descendants(pid):
@@ -1133,15 +1175,19 @@ def descendants(pid):
     return found
 
 
-def kill_tree(pid, force=False):
-    """Stop the process and everything below it. Windows: `taskkill /T /F` (always forced). Elsewhere: SIGTERM (SIGKILL when `force`) to
-    the children first, then the process; the watcher is not in it, so it can end the run's business itself."""
+def kill_tree(pid, force=False, below=()):
+    """Stop the process and everything below it. Windows: `taskkill /T /F` (always forced; a failure to run it is left to the caller's
+    check that the process is still there). Elsewhere: SIGTERM (SIGKILL when `force`) to `below` (the descendants captured before
+    anything was signalled), then the process; the watcher is not in it, so it can end the run's business itself."""
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=60)
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            pass
         return
     import signal
     sig = signal.SIGKILL if force else signal.SIGTERM
-    for p in descendants(pid)[::-1] + [pid]:
+    for p in list(below)[::-1] + [pid]:
         try:
             os.kill(p, sig)
         except OSError:
@@ -1150,29 +1196,48 @@ def kill_tree(pid, force=False):
 
 def stop_session(run_id):
     """Stop the away run's headless session and its tree, before the guard's entries go. (stopped, line to print). Nothing is touched when
-    there is no pid file, the process is gone, or it is not the run's session (its name is not one of SESSION_NAMES: the id was reused)."""
+    there is no pid file, the process is gone, or it did not start when the pid file was written (is_the_session: the id was reused, or
+    the start time cannot be read). The process may be `claude` itself or the shell wrapper that runs it: the start time does not care."""
     pid = session_pid(run_id)
     if pid is None:
         return False, "no session was stopped (no process id recorded: an interactive run, or one started by hand)"
     if not queue.alive(pid):
         return False, f"no session was stopped (process {pid} had already ended)"
-    name = process_name(pid)
-    if name not in SESSION_NAMES:
-        return False, (f"no session was stopped (process {pid} is '{name or 'unknown'}', not the run's session: its id was reused, "
-                       "so it was left alone)")
-    kids = len(descendants(pid))
-    for force in (False, True):
-        kill_tree(pid, force=force)
-        deadline = time.monotonic() + STOP_WAIT
+    if not is_the_session(run_id, pid):
+        return False, (f"no session was stopped (process {pid} did not start when the run's session did, or its start time cannot be read: "
+                       "it is probably another program's, so it was left alone)")
+    below = descendants(pid)                                  # before anything is signalled: the tree is gone once its root is
+    def wait_for(seconds):
+        deadline = time.monotonic() + seconds
         while queue.alive(pid) and time.monotonic() < deadline:
             time.sleep(0.2)
-        if not queue.alive(pid):
+    for force, seconds in ((False, STOP_WAIT), (True, FORCE_WAIT)):
+        kill_tree(pid, force=force, below=below)
+        wait_for(seconds)
+        if not queue.alive(pid) or os.name == "nt":           # taskkill /F is the forced stop already
             break
+    if os.name != "nt":
+        import signal
+        for p in below:                                       # children that outlived their parent
+            if queue.alive(p):
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except OSError:
+                    pass
     if queue.alive(pid):
         return False, (f"the session (process {pid}) would not stop; the guard's entries are removed anyway. Stop it by hand: "
                        + (f"taskkill /PID {pid} /T /F" if os.name == "nt" else f"kill -9 {pid}"))
+    kids = len(below)
     return True, (f"stopped the session (process {pid})" + (f" and {kids} process{'' if kids == 1 else 'es'} below it (coders, test runs)"
                   if kids else " and its process tree"))
+
+
+def wait_for_watcher(run_id):
+    """The watcher wakes when the session dies and does its end (report, blocked comments, switching the run off): `off` gives it a bounded
+    time to finish, so the two never run side by side."""
+    deadline = time.monotonic() + STOP_WAIT
+    while watcher_alive(run_id) and time.monotonic() < deadline:
+        time.sleep(0.2)
 
 
 def cmd_off(args):
@@ -1197,21 +1262,32 @@ def cmd_off(args):
     mine = rec and rec["id"] == run_id
     if mine:
         print(status_text(rec))
+    away = session_pid(run_id) is not None             # an away run: the watcher wrote the session's id
     stopped, session_line = stop_session(run_id)        # first: a session is never alive without its guard
     print(session_line)
+    if away:
+        wait_for_watcher(run_id)                        # it ends the run itself (report, blocked comments, its own `off`) when it is there
     gone = end_guard_entries(run_id)
     from . import guard
     unreadable = guard.remove_unreadable_over()
     if unreadable:
         print(f"removed {len(unreadable)} unreadable over mark{'' if len(unreadable) == 1 else 's'} of the guard (no run id to match): "
               + ", ".join(unreadable))
-    if mine and stopped:        # the watcher will find no record, so its end is done here: the report if missing, the cut-off issues commented
-        fallback_report(rec, "stopped by `saani auto off`")
-        park_cut_off(rec, "stopped by `saani auto off`")
+    if mine and away:
+        try:
+            left = read_record()
+        except SystemExit:
+            left = rec
+        if left and left.get("id") == run_id:     # the watcher did not do its end (it is gone, or too slow): the report if missing, the cut-off issues
+            what = "stopped by `saani auto off`" if stopped else "the session had ended or was left running; ended by `saani auto off`"
+            fallback_report(left, what)
+            park_cut_off(left, what)              # once per run and issue: a late watcher does not comment twice
     if mine:
         path = record_path()
         try:
             os.remove(path)
+        except FileNotFoundError:                 # the watcher's own `off` removed it first: done
+            pass
         except OSError as e:
             raise SystemExit(f"saani auto off: cannot remove {path}: {e}")
     print(f"auto run {run_id} is off ({gone} guard entr{'y' if gone == 1 else 'ies'} removed" + ("" if mine else "; no record of this run here")
@@ -1699,6 +1775,25 @@ def fallback_report(rec, what):
 
 
 def cmd_watch(args, which=None, popen=subprocess.Popen):
+    """`watch_run` with the watcher's own process id in build/saani-auto-<id>.watcher while it runs (`off` leaves the run's end to it)."""
+    path = watcher_path(args.id) if args.id and valid_id(args.id) else None
+    try:
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        return watch_run(args, which, popen)
+    finally:
+        if path:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def watch_run(args, which=None, popen=subprocess.Popen):
     """The away run's watcher (started by `saani auto away`, never typed): runs the headless session with the log as its output, writes the
     session's process id for `away_gone`, waits for it, and then switches the run off in-process (what the owner would do from a
     terminal). --keep-on only changes the session's prompt (the run stays on and takes new issues inside the session); the watcher's end is the same. A session that cannot start is logged and the run is switched off the same way. Exits 0 whatever the session did."""
@@ -1724,6 +1819,7 @@ def cmd_watch(args, which=None, popen=subprocess.Popen):
                 pass
             watch_note(f"session started (process {proc.pid})")
             code = proc.wait()
+            pid_path(run_id).unlink(missing_ok=True)      # the session is over: a stale id must never be taken for a live one
         what = f"session ended with code {code}"
     except (OSError, SystemExit) as e:
         what = f"session could not start ({e})"

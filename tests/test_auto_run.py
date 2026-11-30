@@ -1164,15 +1164,21 @@ def test_the_watcher_switches_the_run_off_when_the_session_ends_and_logs_it(worl
     assert "session works" in log                                              # the session's own output goes to the log
 
 
-def test_the_pid_file_holds_the_session_s_process_id(world, tmp_path):
+def test_the_pid_file_holds_the_session_s_process_id_while_it_runs_and_goes_when_it_ends(world, tmp_path):
     record(world)
     seen = []
     def popen(argv, **kw):
         proc = fake_popen(tmp_path)(argv, **kw)
-        seen.append(proc.pid)
+        real_wait = proc.wait
+        def wait():
+            seen.append((proc.pid, auto.pid_path("r1").read_text(encoding="utf-8"),
+                         auto.watcher_path("r1").read_text(encoding="utf-8")))
+            return real_wait()
+        proc.wait = wait
         return proc
     auto.cmd_watch(watch_args(), which=lambda n: "claude", popen=popen)
-    assert auto.pid_path("r1").read_text(encoding="utf-8") == str(seen[0])
+    assert seen[0][1] == str(seen[0][0]) and seen[0][2] == str(os.getpid())
+    assert not auto.pid_path("r1").exists() and not auto.watcher_path("r1").exists()
 
 
 def test_the_watcher_runs_the_same_session_command_and_env(world, tmp_path):
