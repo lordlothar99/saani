@@ -138,6 +138,7 @@ def test_plain_status_reads_no_github_and_status_doctor_says_the_count(monkeypat
     from saani import core
     seen = []
     monkeypatch.setattr(doctor, "collect", lambda: seen.append(1) or [{"number": 1}])
+    monkeypatch.setattr(core.activity, "processes", lambda: [])        # not a real PowerShell/ps listing of the machine: it is slow under load
     core.cmd_status(argparse.Namespace(action=None, stats=False))
     assert seen == [] and "incorrect profile" not in capsys.readouterr().out
     core.cmd_status(argparse.Namespace(action=None, stats=False, doctor=True))

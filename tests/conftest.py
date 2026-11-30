@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -72,8 +73,23 @@ def ctx(tmp_path, home):
 
 # ---------------------------------------------------------------- real, temporary git repositories (no network, no gh)
 
-def run_git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+def run_git(*args, cwd, tries=3):
+    """Runs git; a failure whose message looks transient (an index.lock, a file another process or a scanner still holds, #165) is tried
+    again after a short pause; any other failure stops at once. The error names the number of attempts and the FIRST attempt's message too
+    (a command that fails midway may leave a state that hides the real cause from the later attempts)."""
+    transient = ("index.lock", "being used by another process", "permission denied", "access is denied")
+    first = None
+    for attempt in range(1, tries + 1):
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace")
+        if done.returncode == 0:
+            return
+        message = done.stderr.strip()[-300:]
+        first = first if first is not None else message
+        if attempt == tries or not any(t in message.lower() for t in transient):
+            break
+        time.sleep(0.5 * attempt)
+    raise AssertionError(f"git {' '.join(args)} failed ({done.returncode}) in {cwd} after {attempt} attempt(s); "
+                         f"first attempt: {first}; last attempt: {message}")
 
 
 @pytest.fixture
