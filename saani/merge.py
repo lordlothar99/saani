@@ -139,9 +139,10 @@ def run_command(args):
         return 1
 
 
-def release_step(number, merge_sha):
+def release_step(number, merge_sha, run=None):
     """The GitHub release when the merged pull request changed the version (saani/notes.py): (0, None) when it was made or none was due.
-    A failure of any kind never undoes the merge: it prints `next:` with the command for the owner, and gives (1, that line)."""
+    A failure of any kind never undoes the merge: it prints `next:` with the command for the owner, and gives (1, that line).
+    When a release was made, `run` is given and the project has no deploy, `[release] close_on_release` closes the issues it carries."""
     if not cfg().version_file:
         return 0, None
     if not merge_sha:
@@ -151,7 +152,9 @@ def release_step(number, merge_sha):
         return 1, line
     version = None
     try:
-        notes.release_after_merge(number, merge_sha)
+        tag = notes.release_after_merge(number, merge_sha)
+        if tag and run is not None:
+            ci.close_released(run, number, tag)
     except BaseException as e:                                   # ReleaseFailed (a SystemExit), OSError, odd gh data...
         if isinstance(e, KeyboardInterrupt):
             raise
@@ -195,6 +198,8 @@ def merge_it(args):
             print(f"dry-run: could not read the issues of #{n} to show their status: {e}")
         if c.version_file:
             print(f"dry-run: then, when the pull request changes the version in {c.version_file}, the GitHub release v<version> with the notes of its issues")
+            if c.close_on_release and not c.deploy_command:
+                print("dry-run: and, with that release, the open issues it carries (named by the pull request or labelled in-main) are closed as completed")
         if args.deploy:
             print("dry-run: then the deploy" + ("" if deployer() else " (not available yet: saani/deploy.py is missing)")
                   + (" without its CI gate (--skip-ci)" if getattr(args, "skip_ci", None) is not None else ""))
@@ -207,7 +212,7 @@ def merge_it(args):
         return 1
     print(f"merged #{n} into {c.production}")
     code = ci.cmd_merged(gh, n, "merge")
-    release_code, next_line = release_step(n, (after.get("mergeCommit") or {}).get("oid"))
+    release_code, next_line = release_step(n, (after.get("mergeCommit") or {}).get("oid"), gh)
     code = release_code or code
     if not args.deploy:
         return code

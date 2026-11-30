@@ -932,7 +932,10 @@ release notes`). `CHANGELOG.md` is frozen. `saani merge` turns them into a GitHu
 no checkout needed). A pull request that does not change it creates nothing, and says so. When it does, `v<version>` is created on the merge
 commit (`gh release create v<version> --target <merge sha> --title v<version> --notes-file ...`) with the notes of the pull request's issues
 (`refs #n`, as `release notes --pr`). When the version it changes to already has a release (a revert, say), the merge does not touch that
-release: it prints "no release: v<x> already exists". A tag is never moved or deleted. If the release step fails for any reason, the merge
+release: it prints "no release: v<x> already exists". With `[release] close_on_release = true` and no `[deploy] command` (the release is the
+deploy), a release the merge just made also closes the issues it carries: the open ones the pull request names with `refs #n` and the open ones
+labelled `in-main` (left by an earlier merge), each as completed, without `in-dev` and `in-main`, with a comment naming the version. No release,
+no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
 stays done: `saani merge` prints a `next:` line with the `saani release create <version> --target <sha> --from-pr <N>` to run by hand, and
 exits 1; with `--deploy` the deploy still runs and the `next:` line is printed again as the last line. The version is read from the first
 line that starts with `version` or `__version__` (the key quoted or not, then `=` or `:` and a quoted value: `__version__ = "1.2.0"`,
