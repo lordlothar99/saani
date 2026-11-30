@@ -14,6 +14,7 @@ WINKEY = "D:\\My Keys\\deploy key"
 def bare_tools(monkeypatch):
     """The tests below fake run_tool and look at the tool's name: the lookup of the Windows client is tested on its own (see the end)."""
     monkeypatch.setattr(keyload, "tool", lambda name: name)
+    monkeypatch.setattr(keyload.sys, "platform", "linux")          # the Windows cases set their own
 
 
 @pytest.fixture
@@ -175,6 +176,30 @@ def test_a_cancelled_dialog_is_a_failure_of_the_step(monkeypatch):
     fake_tools(monkeypatch, lambda a: (1, "Bad passphrase"))
     with pytest.raises(keyload.NoKey, match="cancelled"):
         keyload.via_dialog(KEY, 60)
+
+
+def test_on_windows_the_key_is_loaded_without_a_lifetime(monkeypatch):
+    monkeypatch.setattr(keyload.sys, "platform", "win32")
+    assert keyload.add_command(KEY, 900) == ["ssh-add", KEY]
+    assert keyload.terminal_argv(KEY, 900)[-2:] == ["ssh-add", KEY]
+
+
+def test_an_agent_refusal_is_not_a_cancelled_dialog(monkeypatch):
+    monkeypatch.setattr(keyload, "desktop", lambda: True)
+    monkeypatch.setattr(keyload, "askpass_script", lambda folder: "/x/helper")
+    fake_tools(monkeypatch, lambda a: (1, 'Could not add identity "k": agent refused operation'))
+    with pytest.raises(keyload.Refused, match="refused the key"):
+        keyload.via_dialog(KEY, 60)
+
+
+def test_ensure_does_not_go_on_after_a_refusal(ladder, monkeypatch):
+    def refuse(key, seconds):
+        ladder.order.append("gui")
+        raise keyload.Refused("the SSH agent refused the key")
+    monkeypatch.setattr(keyload, "via_dialog", refuse)
+    with pytest.raises(keyload.Refused):
+        keyload.ensure(KEY, "auto", 60)
+    assert ladder.order == ["gui"]
 
 
 def test_no_desktop_is_no_dialog_and_no_window(monkeypatch):

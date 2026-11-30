@@ -846,7 +846,7 @@ loads it without leaving the session, on a ladder, each step used only when the 
    with a message.
 The passphrase goes from the dialog or the terminal to `ssh-add` and nowhere else: not Saani, not this session, not a log, not the journal. The
 key is loaded with `ssh-add -t <seconds>` (the run only: the commands' timeouts and a margin) and, when Saani loaded it, removed at the end
-(`ssh-add -d`), also after a failure. A key that was in the agent already stays. On Windows `ssh-add` and `ssh-keygen` are the Windows OpenSSH client's (`System32\OpenSSH`, else the first absolute PATH folder with `ssh-add.exe`, never Git's `usr/bin`: Git's copy cannot reach the Windows agent, so a Git Bash session would see "no agent"); a missing client stops with how to install it. No agent reachable stops with how to start it. A run that
+(`ssh-add -d`), also after a failure. On Windows the key is loaded without `-t`: the Windows OpenSSH agent refuses a key lifetime (`agent refused operation`), so its lifetime is the run, ended by Saani's `ssh-add -d`. A refusal by the agent is not a cancelled dialog: it stops the ladder at once with the agent's message, and no second prompt opens. A key that was in the agent already stays. On Windows `ssh-add` and `ssh-keygen` are the Windows OpenSSH client's (`System32\OpenSSH`, else the first absolute PATH folder with `ssh-add.exe`, never Git's `usr/bin`: Git's copy cannot reach the Windows agent, so a Git Bash session would see "no agent"); a missing client stops with how to install it. No agent reachable stops with how to start it. A run that
 must not prompt (the headless auto run's variable `SAANI_AUTO_WATCH`) fails at once when the key is not loaded; the guard also refuses
 `saani deploy`, `ssh-add` and every dialog tool in an auto run. Saani stores no passphrase and no copy of the key. Not handled here: a deploy
 the project's own script made outside Saani.
@@ -932,7 +932,10 @@ release notes`). `CHANGELOG.md` is frozen. `saani merge` turns them into a GitHu
 no checkout needed). A pull request that does not change it creates nothing, and says so. When it does, `v<version>` is created on the merge
 commit (`gh release create v<version> --target <merge sha> --title v<version> --notes-file ...`) with the notes of the pull request's issues
 (`refs #n`, as `release notes --pr`). When the version it changes to already has a release (a revert, say), the merge does not touch that
-release: it prints "no release: v<x> already exists". A tag is never moved or deleted. If the release step fails for any reason, the merge
+release: it prints "no release: v<x> already exists". With `[release] close_on_release = true` and no `[deploy] command` (the release is the
+deploy), a release the merge just made also closes the issues it carries: the open ones the pull request names with `refs #n` and the open ones
+labelled `in-main` (left by an earlier merge), each as completed, without `in-dev` and `in-main`, with a comment naming the version. No release,
+no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
 stays done: `saani merge` prints a `next:` line with the `saani release create <version> --target <sha> --from-pr <N>` to run by hand, and
 exits 1; with `--deploy` the deploy still runs and the `next:` line is printed again as the last line. The version is read from the first
 line that starts with `version` or `__version__` (the key quoted or not, then `=` or `:` and a quoted value: `__version__ = "1.2.0"`,

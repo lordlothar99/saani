@@ -24,6 +24,7 @@ full = ["{python}", "-m", "pytest", "-q"]
 
 [release]
 version_file = "saani/__init__.py"
+close_on_release = true
 
 [board]
 session_match = "saani"

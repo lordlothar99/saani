@@ -289,3 +289,80 @@ def test_a_failed_release_does_not_stop_the_deploy_and_its_next_line_comes_last(
     assert "deploying..." in lines
     assert lines[-1] == f"next: saani release create 1.2.0 --target {'m' * 40} --from-pr 7"
     assert lines.index("deploying...") < len(lines) - 1
+
+
+# ---------------------------------------------------------------- [release] close_on_release (#172): the release is the deploy
+
+class CloseGh(FakeGh):
+    """FakeGh that also answers what ci.close_released reads: the open in-main issues and each issue's labels and state."""
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.labels = {5: ["in-main", "infra"], 6: ["in-dev"], 8: ["infra"], 9: ["in-main"]}
+        self.states = {5: "OPEN", 6: "OPEN", 8: "OPEN", 9: "CLOSED"}
+        self.pr["body"] = "Notes\n\nrefs #6, #8\n"
+
+    def json(self, *cmd):
+        if cmd[:3] == ("gh", "issue", "list"):
+            return [{"number": 5}]
+        if cmd[:3] == ("gh", "issue", "view"):
+            n = int(cmd[3])
+            return {"labels": [{"name": x} for x in self.labels[n]], "state": self.states[n]}
+        return super().json(*cmd)
+
+
+@pytest.fixture
+def closing(world, monkeypatch, cfg):
+    world.gh = CloseGh()
+    cfg.version_file = "pkg/__init__.py"
+    cfg.close_on_release = True
+    monkeypatch.setattr(merge.notes, "release_after_merge", lambda n, sha: "v1.2.0")
+    return world
+
+
+def closed(world):
+    return sorted(int(c[3]) for c in world.gh.written if c[:3] == ("gh", "issue", "close"))
+
+
+def test_a_release_closes_the_open_issues_it_carries(closing, capsys):
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == [5, 6]                                  # in-main (#5) and named by refs with a stage label (#6); #8 has none, #9 is closed
+    written = closing.gh.written
+    assert ("gh", "issue", "close", "6", "--repo", "acme/webshop", "--reason", "completed") in written
+    assert ("gh", "issue", "edit", "5", "--repo", "acme/webshop", "--remove-label", "in-main") in written
+    assert any(c[:4] == ("gh", "issue", "comment", "5") and "v1.2.0" in c[-1] for c in written)
+    assert "#6: closed as completed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("setup", ["off", "deploy", "no release"])
+def test_nothing_is_closed_without_the_setting_a_release_or_with_a_deploy(closing, cfg, monkeypatch, setup):
+    if setup == "off":
+        cfg.close_on_release = False
+    elif setup == "deploy":
+        cfg.deploy_command = ["deploy-prod"]
+    else:
+        monkeypatch.setattr(merge.notes, "release_after_merge", lambda n, sha: None)
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == []
+
+
+def test_a_failing_release_closes_nothing(closing, monkeypatch):
+    def boom(n, sha):
+        raise merge.notes.ReleaseFailed("gh release create failed", "1.2.0")
+    monkeypatch.setattr(merge.notes, "release_after_merge", boom)
+    assert merge.run_command(args()) == 1
+    assert closed(closing) == []
+
+
+def test_a_dry_run_says_the_carried_issues_would_be_closed(world, cfg, capsys):
+    cfg.version_file = "pkg/__init__.py"
+    cfg.close_on_release = True
+    assert merge.run_command(args(dry=True)) == 0
+    assert "are closed as completed" in capsys.readouterr().out
+
+
+def test_close_on_release_is_read_and_must_be_true_or_false():
+    from saani import config
+    assert config.Config().close_on_release is False
+    assert config.from_toml({"release": {"close_on_release": True}}, ".").close_on_release is True
+    with pytest.raises(SystemExit, match="close_on_release must be true or false"):
+        config.from_toml({"release": {"close_on_release": "yes"}}, ".")

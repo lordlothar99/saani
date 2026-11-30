@@ -525,6 +525,35 @@ def relabel_issues(run, number, pr):
     return 1 if failed else 0
 
 
+def close_released(run, number, tag):
+    """`[release] close_on_release`, a project without a `[deploy] command`: the release `tag` that `saani merge` just made is its deploy, so the
+    open issues it carries are finished. Those are the open issues the pull request names (`refs #n`) and the open ones labelled in-main (left by
+    an earlier merge), each still carrying a stage label. Each is closed as completed, loses in-dev and in-main, and gets a comment with the
+    version. One that fails is printed and skipped: the merge and the release stand."""
+    c = cfg()
+    if not c.close_on_release or c.deploy_command:
+        return
+    dev, main = c.labels["in_dev"], c.labels["in_main"]
+    pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "title,body,commits") or {}
+    carried = set(issues_named(pr))
+    listed = run.json("gh", "issue", "list", "--repo", c.repo, "--state", "open", "--label", main, "--json", "number", "--limit", "200") or []
+    carried |= {i["number"] for i in listed}
+    carried.discard(number)
+    for n in sorted(carried):
+        info = run.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "labels,state") or {}
+        have = [x["name"] for x in info.get("labels", [])]
+        if info.get("state") != "OPEN" or not {dev, main} & set(have):
+            continue
+        gone = [label for label in (dev, main) if label in have]
+        print(f"#{n}: closed as completed, {', '.join(gone)} removed (released in {tag}, nothing to deploy)")
+        try:
+            run.write("gh", "issue", "comment", str(n), "--repo", c.repo, "--body", f"Released in {tag} (pull request #{number}). The release is this project's deploy, so the issue is closed.")
+            run.write("gh", "issue", "edit", str(n), "--repo", c.repo, *[x for label in gone for x in ("--remove-label", label)])
+            run.write("gh", "issue", "close", str(n), "--repo", c.repo, "--reason", "completed")
+        except SystemExit as e:
+            print(e)
+
+
 def preview_status(run, number):
     """A dry run of the merge: what GitHub closes and what stays open, the label change of each issue the pull request names, and the status
     each one that stays open would get (a closed issue is Done: GitHub sets it)."""
