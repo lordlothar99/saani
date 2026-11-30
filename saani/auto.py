@@ -1084,7 +1084,8 @@ def guard_live(session):
 
 
 STOP_WAIT = 15.0                                # seconds `off` waits for the session to end after the polite stop
-FORCE_WAIT = 5.0                                # then after the forced one (Unix; on Windows the first stop is forced already)
+WATCHER_WAIT = 120.0                            # seconds `off` waits for a live watcher to finish its end
+FORCE_WAIT = 5.0                               # then after the forced one (Unix; on Windows the first stop is forced already)
 START_SLACK = (120.0, 5.0)                      # the session started at most 120 s before and 5 s after the pid file was written
 
 
@@ -1203,27 +1204,24 @@ def stop_session(run_id):
         return False, "no session was stopped (no process id recorded: an interactive run, or one started by hand)"
     if not queue.alive(pid):
         return False, f"no session was stopped (process {pid} had already ended)"
-    if not is_the_session(run_id, pid):
+    # A live watcher is proof: it deletes the pid file when the session ends, so while both exist the id is the session's.
+    if not watcher_alive(run_id) and not is_the_session(run_id, pid):
         return False, (f"no session was stopped (process {pid} did not start when the run's session did, or its start time cannot be read: "
                        "it is probably another program's, so it was left alone)")
     below = descendants(pid)                                  # before anything is signalled: the tree is gone once its root is
+
+    def running():
+        return queue.alive(pid) or any(queue.alive(p) for p in below)
+
     def wait_for(seconds):
         deadline = time.monotonic() + seconds
-        while queue.alive(pid) and time.monotonic() < deadline:
+        while running() and time.monotonic() < deadline:
             time.sleep(0.2)
     for force, seconds in ((False, STOP_WAIT), (True, FORCE_WAIT)):
-        kill_tree(pid, force=force, below=below)
+        kill_tree(pid, force=force, below=below)              # Unix: SIGTERM first, the whole tree gets the grace time before SIGKILL
         wait_for(seconds)
-        if not queue.alive(pid) or os.name == "nt":           # taskkill /F is the forced stop already
+        if not running() or os.name == "nt":                  # taskkill /F is the forced stop already
             break
-    if os.name != "nt":
-        import signal
-        for p in below:                                       # children that outlived their parent
-            if queue.alive(p):
-                try:
-                    os.kill(p, signal.SIGKILL)
-                except OSError:
-                    pass
     if queue.alive(pid):
         return False, (f"the session (process {pid}) would not stop; the guard's entries are removed anyway. Stop it by hand: "
                        + (f"taskkill /PID {pid} /T /F" if os.name == "nt" else f"kill -9 {pid}"))
@@ -1233,9 +1231,9 @@ def stop_session(run_id):
 
 
 def wait_for_watcher(run_id):
-    """The watcher wakes when the session dies and does its end (report, blocked comments, switching the run off): `off` gives it a bounded
-    time to finish, so the two never run side by side."""
-    deadline = time.monotonic() + STOP_WAIT
+    """The watcher wakes when the session dies and does its end (report, blocked comments, switching the run off): `off` gives a live one
+    WATCHER_WAIT seconds to finish (its gh calls can be slow), so the two rarely run side by side."""
+    deadline = time.monotonic() + WATCHER_WAIT
     while watcher_alive(run_id) and time.monotonic() < deadline:
         time.sleep(0.2)
 
@@ -1279,7 +1277,7 @@ def cmd_off(args):
         except SystemExit:
             left = rec
         if left and left.get("id") == run_id:     # the watcher did not do its end (it is gone, or too slow): the report if missing, the cut-off issues
-            what = "stopped by `saani auto off`" if stopped else "the session had ended or was left running; ended by `saani auto off`"
+            what = "stopped by `saani auto off`" if stopped else "ended by `saani auto off` (it did not stop a session: see its output)"
             fallback_report(left, what)
             park_cut_off(left, what)              # once per run and issue: a late watcher does not comment twice
     if mine:
@@ -1819,7 +1817,10 @@ def watch_run(args, which=None, popen=subprocess.Popen):
                 pass
             watch_note(f"session started (process {proc.pid})")
             code = proc.wait()
-            pid_path(run_id).unlink(missing_ok=True)      # the session is over: a stale id must never be taken for a live one
+            try:
+                pid_path(run_id).unlink(missing_ok=True)  # the session is over: a stale id must never be taken for a live one
+            except OSError:
+                pass
         what = f"session ended with code {code}"
     except (OSError, SystemExit) as e:
         what = f"session could not start ({e})"

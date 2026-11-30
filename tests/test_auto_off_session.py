@@ -118,9 +118,23 @@ def test_a_live_watcher_is_given_time_and_then_off_does_the_end_itself(run_on, m
     proc, watcher = fake_session(), fake_process()           # a watcher that never finishes
     try:
         auto.watcher_path("r1").write_text(str(watcher.pid), encoding="utf-8")
-        monkeypatch.setattr(auto, "STOP_WAIT", 0.5)
+        monkeypatch.setattr(auto, "WATCHER_WAIT", 0.5)
         assert auto.cmd_off(args(run_id="r1")) == 0
         assert [k for k, _ in run_on.ends] == ["report", "park"] and auto.read_record() is None
+    finally:
+        proc.kill()
+        watcher.kill()
+
+
+def test_a_live_watcher_proves_the_pid_even_when_the_start_time_cannot_be_read(run_on, monkeypatch, capsys):
+    proc, watcher = fake_session(), fake_process()
+    try:
+        auto.watcher_path("r1").write_text(str(watcher.pid), encoding="utf-8")
+        monkeypatch.setattr(auto, "process_started", lambda pid: None)
+        monkeypatch.setattr(auto, "WATCHER_WAIT", 0.3)
+        assert auto.cmd_off(args(run_id="r1")) == 0
+        assert proc.wait(timeout=10) is not None
+        assert f"stopped the session (process {proc.pid})" in capsys.readouterr().out
     finally:
         proc.kill()
         watcher.kill()
