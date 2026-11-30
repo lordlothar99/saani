@@ -72,21 +72,21 @@ def test_a_decision_that_blocks_is_cut_off_with_a_deny_within_the_budget(tmp_pat
 
 def test_a_long_glued_message_ending_in_a_newline_is_decided_fast(ctx):
     word = "-" + "m" * 32_000 + "\n"
-    began = time.monotonic()
+    began = time.process_time()                                                          # CPU time, not wall clock: load does not add to it
     assert not guard.glued_message(word)
     sh(ctx, "git commit '" + word + "'")
-    assert time.monotonic() - began < 3                                                  # linear (quadratic: minutes); room for a busy machine
+    assert time.process_time() - began < 3                                               # linear: measured once at 0.03 s CPU, ~100x margin; quadratic: minutes
     for w, glued in (("-mx", True), ("-amx", True), ("-qam x", True), ("-m", False), ("-mx\ny", False), ("-1mx", False), ("x", False)):
         assert guard.glued_message(w) is glued, w
 
 
 def test_a_huge_revision_word_is_decided_fast(ctx):
-    began = time.monotonic()
+    began = time.process_time()                                                          # this process's CPU time: a busy machine does not add to it
     for word in ("HEAD" + "~" * 200_000 + "x", "HEAD" + "~" * 200_000, "a.." * 70_000, "-" + "f" * 200_000 + "1"):
         guard.allowed_rev(word, ctx)
         guard.flag_cluster(word, "f")
     assert sh(ctx, "git fetch -" + "f" * 50_000 + "1 origin")[0] == "deny"
-    assert time.monotonic() - began < 3                                                  # linear: no backtracking (quadratic: minutes)
+    assert time.process_time() - began < 3                                               # linear: measured once at 0.22 s CPU, so 3 s is ~14x margin; quadratic: minutes
 
 
 def test_an_oversize_input_is_refused_before_any_work(tmp_path, home, monkeypatch, capsys):

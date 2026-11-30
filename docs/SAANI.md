@@ -620,7 +620,17 @@ minutes after its last turn and exits (#52). Before it starts, `saani auto away`
 The session is run by a small detached watcher (`saani auto watch`, #67): it records the session's process id in `build/saani-auto-<id>.pid`,
 and `saani auto status` says when that process is gone while the run is still on (then read the log and `saani auto off --run <id>`). When
 the session ends, whatever the exit code, the watcher switches the run off by itself, so a finished run does not stay on and refuse the
-owner's next commands. A `here` run is ended by the skill itself after the report. A run started by hand has no watcher: the owner ends it with `/saani:auto off`. `saani auto away` refuses while a run
+owner's next commands. `saani auto off --run <id>` typed earlier by the owner stops that session first (#164): it reads the process id from
+the pid file, and only when the process is alive and started when the pid file was written (its start time against the file's time: an id
+reused later by another program started after it, and a start time that cannot be read means nothing is stopped, unless the watcher is alive: it
+deletes the pid file when the session ends, so file and watcher together prove the id; the pid may be `claude` or the `claude.cmd` wrapper, the
+check does not look at the name) it stops it and its process tree (Windows: `taskkill /T /F`; elsewhere: SIGTERM to the descendants listed
+beforehand and the session, the whole tree has 15 seconds, then SIGKILL, up to 5 seconds more; the watcher is not in that tree), and only then removes the guard's entries and the record, so the session is never alive without its guard. A
+session that will not stop is reported with how to stop it by hand, and the entries are removed anyway. The watcher (its process id in
+`build/saani-auto-<id>.watcher`; it deletes the pid file when the session ends) wakes when the session dies and does its end: the report if
+missing, the cut-off issues commented as blocked, its own `off`. `off` waits up to 120 seconds for a live watcher, and does that end itself when the record
+is still there afterwards (the watcher is gone, or still not finished; the comments are once per run and issue, but a watcher that is slower than
+that could still comment an issue a second time, a rare duplicate), also when the session had already ended or would not stop. A record already removed by the watcher is not an error. Worktrees and their uncommitted work, the journal and the report stay. With no pid file (a `here` run, or one started by hand) nothing is stopped and `off` says so. A `here` run is ended by the skill itself after the report. A run started by hand has no watcher: the owner ends it with `/saani:auto off`. `saani auto away` refuses while a run
 is on (younger than 12 hours). The watcher gives its session a random token in the environment (`SAANI_AUTO_WATCH`); the session's
 `saani auto on` copies it into the run's record, and the watcher ends only a record of its run id that carries its own token. So two starts
 that overlap before either `on` never end each other's run: the refused one finds a record with the other's token and leaves it on. The
@@ -836,7 +846,7 @@ loads it without leaving the session, on a ladder, each step used only when the 
    with a message.
 The passphrase goes from the dialog or the terminal to `ssh-add` and nowhere else: not Saani, not this session, not a log, not the journal. The
 key is loaded with `ssh-add -t <seconds>` (the run only: the commands' timeouts and a margin) and, when Saani loaded it, removed at the end
-(`ssh-add -d`), also after a failure. A key that was in the agent already stays. No agent reachable stops with how to start it. A run that
+(`ssh-add -d`), also after a failure. A key that was in the agent already stays. On Windows `ssh-add` and `ssh-keygen` are the Windows OpenSSH client's (`System32\OpenSSH`, else the first absolute PATH folder with `ssh-add.exe`, never Git's `usr/bin`: Git's copy cannot reach the Windows agent, so a Git Bash session would see "no agent"); a missing client stops with how to install it. No agent reachable stops with how to start it. A run that
 must not prompt (the headless auto run's variable `SAANI_AUTO_WATCH`) fails at once when the key is not loaded; the guard also refuses
 `saani deploy`, `ssh-add` and every dialog tool in an auto run. Saani stores no passphrase and no copy of the key. Not handled here: a deploy
 the project's own script made outside Saani.

@@ -103,7 +103,7 @@ production) next to the status (In review), and the others still mark what the o
 | `saani-ci.json` | `saani ci` |
 | `saani-auto-<id>.jsonl` | an auto run's journal (status comments and landings while the run is on) |
 | `saani-auto-<id>.md` | `saani auto report` |
-| `saani-auto-<id>.log`, `saani-auto-<id>.pid` | `saani auto away`: the headless session's output and its process id |
+| `saani-auto-<id>.log`, `saani-auto-<id>.pid`, `saani-auto-<id>.watcher` | `saani auto away`: the headless session's output, its process id (while it runs) and the watcher's process id (while it runs) |
 | `saani-deploy-<UTC>.log` | `saani deploy` |
 
 The guard's own files (an auto run's registry entries, its `<id>.pending` mark and `refusals.jsonl`) are in `~/.saani/auto/`; the map's project list is
