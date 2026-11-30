@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -72,8 +73,16 @@ def ctx(tmp_path, home):
 
 # ---------------------------------------------------------------- real, temporary git repositories (no network, no gh)
 
-def run_git(*args, cwd):
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+def run_git(*args, cwd, tries=3):
+    """Runs git; a failure is tried again after a short pause (a busy machine: an index.lock or a file a scanner still holds, #165), and the
+    last one stops the test with git's own message, not only an exit code."""
+    for attempt in range(tries):
+        done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace")
+        if done.returncode == 0:
+            return
+        if attempt + 1 < tries:
+            time.sleep(0.5 * (attempt + 1))
+    raise AssertionError(f"git {' '.join(args)} failed ({done.returncode}) in {cwd}: {done.stderr.strip()[-300:]}")
 
 
 @pytest.fixture
