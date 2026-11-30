@@ -33,6 +33,31 @@ class NoKey(Exception):
 
 # ---------------------------------------------------------------- the agent
 
+def tool(name):
+    """The command for `ssh-add` or `ssh-keygen`. Elsewhere the bare name (the PATH). On Windows the Windows OpenSSH client's `<name>.exe`:
+    the first absolute PATH folder that holds it, but never a folder of Git's `usr/bin` (or any MSYS/Cygwin copy), whose `ssh-add` cannot
+    reach the Windows OpenSSH Authentication Agent (`ssh-add -l` exits 2 there). System32/OpenSSH is tried first. Raises NoKey when missing."""
+    if os.name != "nt":
+        return name
+    exe = name + ".exe"
+    folders = [os.path.join(os.environ.get("SystemRoot") or os.environ.get("windir") or "C:/Windows", "System32", "OpenSSH")]
+    folders += [f.strip().strip('"') for f in os.environ.get("PATH", "").split(os.pathsep)]
+    for folder in folders:
+        if not folder or not os.path.isabs(folder) or is_msys_folder(folder):
+            continue
+        candidate = os.path.join(folder, exe)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    raise NoKey(f"the Windows OpenSSH client's {exe} was not found (Git's copy cannot reach the Windows agent): install the OpenSSH Client "
+                f"(Settings > Apps > Optional features) and start the agent (Start-Service ssh-agent), then run saani deploy again")
+
+
+def is_msys_folder(folder):
+    """True for a folder of Git for Windows' or another MSYS/Cygwin ssh-add, which cannot see the Windows agent."""
+    parts = [x for x in folder.replace("\\", "/").lower().split("/") if x]
+    return any(a == "usr" and b == "bin" for a, b in zip(parts, parts[1:]))
+
+
 def run_tool(args, env=None, timeout=60):
     """(exit code, output) of a tool with no input. Never a prompt on Saani's own terminal (stdin is closed)."""
     try:
@@ -45,7 +70,7 @@ def run_tool(args, env=None, timeout=60):
 
 def fingerprint(key):
     """The SHA256 fingerprint of the key (from its public part: the private part is not read, nothing is decrypted), or None."""
-    code, out = run_tool(["ssh-keygen", "-l", "-E", "sha256", "-f", key])
+    code, out = run_tool([tool("ssh-keygen"), "-l", "-E", "sha256", "-f", key])
     parts = out.split()
     return parts[1] if code == 0 and len(parts) > 1 and parts[1].startswith("SHA256:") else None
 
@@ -53,7 +78,7 @@ def fingerprint(key):
 def agent_state(key):
     """'loaded' (the agent has the key), 'missing' (a reachable agent without it), 'unreadable' (the key's fingerprint cannot be read, so
     nobody can tell) or 'no agent'."""
-    code, out = run_tool(["ssh-add", "-l", "-E", "sha256"])
+    code, out = run_tool([tool("ssh-add"), "-l", "-E", "sha256"])
     if code == 2 or code == 127:
         return "no agent"
     want = fingerprint(key)
@@ -65,14 +90,17 @@ def agent_state(key):
 
 
 def add_command(key, seconds):
-    return ["ssh-add", "-t", str(int(seconds)), key]
+    return [tool("ssh-add"), "-t", str(int(seconds)), key]
 
 
 def remove(key):
     """Takes the key out of the agent. True when ssh-add says it did. Never asks for anything."""
     env = {**os.environ, "SSH_ASKPASS_REQUIRE": "never"}
     env.pop("SSH_ASKPASS", None)
-    code, _ = run_tool(["ssh-add", "-d", key], env=env)
+    try:
+        code, _ = run_tool([tool("ssh-add"), "-d", key], env=env)
+    except NoKey:
+        return False
     return code == 0
 
 

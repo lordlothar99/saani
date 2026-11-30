@@ -836,7 +836,7 @@ loads it without leaving the session, on a ladder, each step used only when the 
    with a message.
 The passphrase goes from the dialog or the terminal to `ssh-add` and nowhere else: not Saani, not this session, not a log, not the journal. The
 key is loaded with `ssh-add -t <seconds>` (the run only: the commands' timeouts and a margin) and, when Saani loaded it, removed at the end
-(`ssh-add -d`), also after a failure. A key that was in the agent already stays. No agent reachable stops with how to start it. A run that
+(`ssh-add -d`), also after a failure. A key that was in the agent already stays. On Windows `ssh-add` and `ssh-keygen` are the Windows OpenSSH client's (`System32\OpenSSH`, else the first absolute PATH folder with `ssh-add.exe`, never Git's `usr/bin`: Git's copy cannot reach the Windows agent, so a Git Bash session would see "no agent"); a missing client stops with how to install it. No agent reachable stops with how to start it. A run that
 must not prompt (the headless auto run's variable `SAANI_AUTO_WATCH`) fails at once when the key is not loaded; the guard also refuses
 `saani deploy`, `ssh-add` and every dialog tool in an auto run. Saani stores no passphrase and no copy of the key. Not handled here: a deploy
 the project's own script made outside Saani.

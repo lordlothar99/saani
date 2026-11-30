@@ -10,6 +10,12 @@ KEY = "/keys/deploy_ed25519"
 WINKEY = "D:\\My Keys\\deploy key"
 
 
+@pytest.fixture(autouse=True)
+def bare_tools(monkeypatch):
+    """The tests below fake run_tool and look at the tool's name: the lookup of the Windows client is tested on its own (see the end)."""
+    monkeypatch.setattr(keyload, "tool", lambda name: name)
+
+
 @pytest.fixture
 def ladder(monkeypatch):
     """Every step recorded and scripted: `agent` is the agent's state, `works` the steps that succeed, `order` what was tried."""
@@ -323,3 +329,56 @@ def test_the_failure_message_names_the_tools_output_not_an_answer(monkeypatch):
     with pytest.raises(keyload.NoKey) as e:
         keyload.via_dialog(KEY, 60)
     assert "Bad passphrase" in str(e.value) and "hunter2" not in str(e.value)
+
+
+# ---------------------------------------------------------------- the Windows OpenSSH client, not Git's copy
+
+def windows_path(monkeypatch, tmp_path, git=True, system=True):
+    """A fake Windows: a Git-style usr/bin ssh-add ahead of System32/OpenSSH on the PATH. Returns (git folder, system folder)."""
+    git_bin, root = tmp_path / "Git" / "usr" / "bin", tmp_path / "Windows"
+    system_dir = root / "System32" / "OpenSSH"
+    for folder, wanted in ((git_bin, git), (system_dir, system)):
+        folder.mkdir(parents=True)
+        if wanted:
+            for name in ("ssh-add.exe", "ssh-keygen.exe"):
+                (folder / name).write_text("x")
+                (folder / name).chmod(0o755)
+    monkeypatch.setattr(keyload.os, "name", "nt")
+    monkeypatch.setenv("SystemRoot", str(root))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(git_bin), str(system_dir)]))
+    return git_bin, system_dir
+
+
+@pytest.mark.parametrize("name", ["ssh-add", "ssh-keygen"])
+def test_on_windows_the_tools_are_the_windows_clients_not_gits(monkeypatch, tmp_path, name):
+    monkeypatch.undo()          # drop the autouse bare-name fake
+    git_bin, system_dir = windows_path(monkeypatch, tmp_path)
+    assert keyload.tool(name) == str(system_dir / (name + ".exe"))
+    assert str(git_bin) not in keyload.tool(name)
+
+
+def test_on_windows_a_path_folder_with_the_client_is_used_when_system32_has_none(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    git_bin, system_dir = windows_path(monkeypatch, tmp_path, system=False)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "ssh-add.exe").write_text("x")
+    (other / "ssh-add.exe").chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(git_bin), str(other)]))
+    assert keyload.tool("ssh-add") == str(other / "ssh-add.exe")
+
+
+def test_on_windows_only_gits_copy_is_a_missing_client_with_the_fix_named(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    windows_path(monkeypatch, tmp_path, system=False)
+    with pytest.raises(keyload.NoKey, match=r"OpenSSH Client.*ssh-agent"):
+        keyload.tool("ssh-add")
+    with pytest.raises(keyload.NoKey, match="ssh-add"):
+        keyload.ensure(KEY, "auto", 60)
+    assert keyload.remove(KEY) is False
+
+
+def test_elsewhere_the_tools_are_found_through_the_path(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(keyload.os, "name", "posix")
+    assert keyload.tool("ssh-add") == "ssh-add" and keyload.tool("ssh-keygen") == "ssh-keygen"
