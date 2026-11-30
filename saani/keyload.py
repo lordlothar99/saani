@@ -8,8 +8,8 @@ and when the key is not there it gets the owner to load it, on a ladder (`[deplo
   2. terminal: a new terminal window that runs `ssh-add` itself, the owner types in it (Windows a new console, macOS Terminal.app, Linux the
                first terminal found); Saani then polls the agent.
   3. agent:    no desktop: print the one command to run and poll the agent for a bounded time.
-`gui`, `terminal` and `agent` use only that step. The key is loaded with `ssh-add -t <seconds>` (the run only) and removed at the end when
-Saani loaded it. A run that must not prompt (an auto run: its environment has the watch variable) fails at once when the key is not loaded.
+`gui`, `terminal` and `agent` use only that step. The key is loaded with `ssh-add -t <seconds>` (the run only; on Windows without `-t`, the agent refuses a
+lifetime) and removed at the end when Saani loaded it. An agent's refusal stops the ladder with its message. A run that must not prompt (an auto run: its environment has the watch variable) fails at once when the key is not loaded.
 Nothing here reads a key file, a passphrase or an ssh-add prompt; the commands' output (no secret in it) is kept only to say why one failed.
 """
 import os
@@ -29,6 +29,10 @@ PROMPT_TITLE = "Saani: deploy key"
 
 class NoKey(Exception):
     """The key could not be loaded: the message says why and what the owner can do."""
+
+
+class Refused(NoKey):
+    """The agent itself refused the key (not a cancelled dialog): another prompt would fail the same way, so the ladder stops."""
 
 
 # ---------------------------------------------------------------- the agent
@@ -90,6 +94,10 @@ def agent_state(key):
 
 
 def add_command(key, seconds):
+    """`ssh-add [-t seconds] key`. The Windows OpenSSH agent refuses a key lifetime ("agent refused operation"), so there the key is loaded
+    without `-t` and Saani removes it at the end (`remove`)."""
+    if platform() == "windows":
+        return [tool("ssh-add"), key]
     return [tool("ssh-add"), "-t", str(int(seconds)), key]
 
 
@@ -220,6 +228,8 @@ def via_dialog(key, seconds):
             raise NoKey(f"no dialog tool found for {platform()}")
         env = {**os.environ, "SSH_ASKPASS": script, "SSH_ASKPASS_REQUIRE": "force", "SAANI_ASKPASS_TITLE": PROMPT_TITLE}
         code, out = run_tool(add_command(key, seconds), env=env, timeout=WAIT_SECONDS)
+        if code != 0 and "agent refused operation" in out:
+            raise Refused(f"the SSH agent refused the key ({out.strip()[-200:]}): another prompt would fail the same way")
         if code != 0:
             raise NoKey("the dialog was cancelled or ssh-add refused the key" + (f" ({out.strip()[-200:]})" if out.strip() else ""))
         return True
@@ -335,6 +345,8 @@ def ensure(key, mode, seconds):
         try:
             {"gui": via_dialog, "terminal": via_terminal, "agent": via_agent}[step](key, seconds)
             return step
+        except Refused:
+            raise
         except NoKey as e:
             last = str(e)
             if step != steps[-1]:
