@@ -1,12 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <title>Saani</title>
-  <clipPath id="c"><rect width="64" height="64" rx="14"/></clipPath>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a2414"/>
+      <stop offset=".55" stop-color="#7a4a26"/>
+      <stop offset="1" stop-color="#d08a3c"/>
+    </linearGradient>
+    <clipPath id="c"><rect width="64" height="64" rx="14"/></clipPath>
+  </defs>
   <g clip-path="url(#c)">
-    <rect width="64" height="64" fill="#140d08"/>
-    <path d="M0 44 C14 36 26 38 36 42 C46 46 56 42 64 36 V64 H0 Z" fill="#d6ad78"/>
-    <path d="M0 54 C16 50 30 54 44 56 C52 57 58 55 64 52 V64 H0 Z" fill="#b88a58"/>
-    <path d="M12 56 C12 44 30 46 32 34 C34 22 50 26 52 13" fill="none" stroke="#e8b54a" stroke-width="7" stroke-linecap="round"/>
-    <circle cx="52" cy="12" r="6" fill="#e0662a"/>
-    <circle cx="52" cy="12" r="2.5" fill="#efe3cc"/>
+    <rect width="64" height="64" fill="url(#sky)"/>
+    <circle cx="44" cy="25" r="9" fill="#e0662a"/>
+    <circle cx="44" cy="25" r="4" fill="#efe3cc"/>
+    <path d="M0 40 C12 32 24 34 34 40 C44 46 54 42 64 34 V64 H0 Z" fill="#b47c45"/>
+    <path d="M0 40 C12 32 24 34 34 40 C44 46 54 42 64 34" fill="none" stroke="#f3dcb0" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M0 50 C14 44 28 48 40 52 C50 55 58 52 64 49 V64 H0 Z" fill="#d6ad78"/>
+    <path d="M0 50 C14 44 28 48 40 52 C50 55 58 52 64 49" fill="none" stroke="#ecd2a2" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M0 59 C16 56 32 60 46 61 C54 61.5 60 60 64 58.5 V64 H0 Z" fill="#b88a58"/>
   </g>
 </svg>
