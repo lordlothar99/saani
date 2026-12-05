@@ -374,3 +374,180 @@ def test_a_pull_request_that_is_not_merged_relabels_nothing(jobs, capsys):
     gh = FakeMergeGh({("pr", "view"): {"state": "OPEN"}, ("workflow", "list"): []})
     assert fci.cmd_merged(gh, 30) == 1 and gh.written == []
     assert "not merged" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- #176: the status left pending after the run ended
+
+HEAD = "abc123"
+PENDING_GH = {"statuses": [{"context": "saani/ci", "state": "pending", "description": "running on GitHub Actions"}]}
+PENDING_PC = {"statuses": [{"context": "saani/ci", "state": "pending", "description": "running on the owner's PC"}]}
+SUCCESS = {"statuses": [{"context": "saani/ci", "state": "success", "description": "passed on GitHub Actions in 25 min"}]}
+
+
+def gh_run(status="completed", conclusion="success", sha=HEAD, event="workflow_dispatch"):
+    return {"databaseId": 47, "headSha": sha, "event": event, "createdAt": "2026-12-05T00:45:29Z", "url": "https://run/47",
+            "status": status, "conclusion": conclusion}
+
+
+class StatusGh(FakeGh):
+    """FakeGh that also answers the commit's combined status, the CI workflow's runs and a run's view."""
+
+    def __init__(self, combined, runs, view=None):
+        super().__init__(True)
+        self.combined, self.runs = combined, runs
+        self.view = view or {"conclusion": "success", "jobs": [{"steps": [1]}],
+                             "createdAt": "2026-12-05T00:45:29Z", "updatedAt": "2026-12-05T01:13:02Z"}
+
+    def json(self, *cmd):
+        self.calls.append(cmd)
+        if cmd[:3] == ("gh", "pr", "list"):
+            return [{"number": 7, "headRefOid": HEAD}]
+        if cmd[:2] == ("gh", "api") and cmd[2].endswith(f"commits/{HEAD}/status"):
+            return self.combined
+        if cmd[:3] == ("gh", "run", "list"):
+            return self.runs
+        if cmd[:3] == ("gh", "run", "view"):
+            return self.view
+        return None
+
+
+def resume_world(monkeypatch, run, where="cloud"):
+    fci.cfg().ci_where = where
+    statuses, logged, watched = [], [], []
+    monkeypatch.setattr(fci, "is_public", lambda r: True)
+    monkeypatch.setattr(fci, "refused_this_month", lambda r: False)
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", lambda *a: statuses.append(("dispatched",)) or ("passed", "https://run/new", 25))
+    monkeypatch.setattr(fci.subprocess, "run", lambda cmd, **k: watched.append(cmd))
+    monkeypatch.setattr(fci, "set_status", lambda r, sha, state, text, url=None: statuses.append((state, text, url)))
+    monkeypatch.setattr(fci, "log", logged.append)
+    monkeypatch.setattr(fci, "comment_in_pr", lambda *a: None)
+    return statuses, logged, watched
+
+
+def test_a_head_left_pending_with_a_finished_github_run_gets_that_runs_result_and_no_new_run(monkeypatch):
+    """Pull request head 406f107: the run succeeded, saani/ci stayed pending for 90 minutes, and only a new 25-minute run on the same
+    commit moved it on. Now `ci pr` posts the finished run's result."""
+    statuses, logged, watched = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]))
+    assert fci.cmd_pr(run) == 0
+    assert ("dispatched",) not in statuses and not watched                    # no new run, nothing to watch: the run is over
+    assert statuses == [("success", statuses[0][1], "https://run/47")] and "28 min" in statuses[0][1] and "resumed" in statuses[0][1]
+    assert logged[-1]["result"] == "passed" and logged[-1]["place"] == "github"
+
+
+def test_a_head_left_pending_with_a_failed_github_run_gets_its_failure(monkeypatch):
+    run = StatusGh(PENDING_GH, [gh_run(conclusion="failure")], view={"conclusion": "failure", "jobs": [{"steps": [1]}]})
+    statuses, _, _ = resume_world(monkeypatch, run)
+    assert fci.cmd_pr(run) == 1 and statuses[-1][0] == "failure" and ("dispatched",) not in statuses
+
+
+def test_a_github_run_still_going_on_the_head_is_watched_not_started_again(monkeypatch):
+    statuses, _, watched = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run(status="in_progress", conclusion=None)]))
+    assert fci.cmd_pr(run) == 0
+    assert ("dispatched",) not in statuses and watched and watched[0][:4] == ["gh", "run", "watch", "47"]
+
+
+def test_a_finished_run_is_taken_even_when_a_new_run_would_go_to_the_pc(monkeypatch):
+    run = StatusGh(PENDING_GH, [gh_run()])
+    statuses, logged, _ = resume_world(monkeypatch, run)
+    monkeypatch.setattr(fci, "is_public", lambda r: False)
+    monkeypatch.setattr(fci, "current_budget", lambda r: fci.budget(1990, DAY))     # 10 minutes left: a new run would go to the PC
+    assert fci.cmd_pr(run) == 0 and logged[-1]["place"] == "github" and statuses[-1][0] == "success"
+
+
+@pytest.mark.parametrize("combined, runs", [
+    (SUCCESS, [gh_run()]),                                       # already posted: the owner asks for a new run
+    (PENDING_PC, [gh_run()]),                                    # the PC's run was stopped: an old GitHub run is not its result
+    ({"statuses": []}, [gh_run()]),                              # no status at all
+    (PENDING_GH, [gh_run(sha="other")]),                         # the run is on another commit
+    (PENDING_GH, [gh_run(event="push")]),                        # not the CI's own dispatch
+    (None, [gh_run()]),                                          # the status cannot be read: a fresh run is the safe side
+])
+def test_anything_else_starts_a_new_run(monkeypatch, combined, runs):
+    statuses, _, _ = resume_world(monkeypatch, run := StatusGh(combined, runs))
+    assert fci.cmd_pr(run) == 0 and ("dispatched",) in statuses
+
+
+def test_local_and_pc_never_read_the_status_nor_the_runs(monkeypatch):
+    for where, forced in (("local", False), ("cloud", True)):
+        statuses, logged, _ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]), where)
+        assert fci.cmd_pr(run, force_pc=forced) == 0 and logged[-1]["place"] == "pc"
+        assert not [c for c in run.calls if c[:3] == ("gh", "run", "list") or "/status" in " ".join(c)]
+
+
+def test_a_status_github_refuses_is_logged_shown_and_stops_with_what_to_do(monkeypatch, capsys):
+    logged = []
+    monkeypatch.setattr(fci, "log", logged.append)
+
+    class Refuses(FakeGh):
+        def write(self, *cmd):
+            raise SystemExit("HTTP 403: Resource not accessible")
+    assert fci.set_status(Refuses(True), HEAD, "success", "passed") == "HTTP 403: Resource not accessible"
+    assert logged[-1]["error"].startswith("HTTP 403") and "could not post saani/ci=success" in capsys.readouterr().err
+
+    statuses, logged, _ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]))
+    monkeypatch.setattr(fci, "set_status", lambda *a, **k: "HTTP 403")
+    with pytest.raises(SystemExit) as e:
+        fci.cmd_pr(run)
+    assert "could not be posted: HTTP 403" in str(e.value) and "without a new run" in str(e.value)
+    assert logged[-1]["status_error"] == "HTTP 403"
+
+
+def finish_world(monkeypatch, combined, view=None, runs=None):
+    run = StatusGh(combined, [gh_run(status="in_progress", conclusion=None)] if runs is None else runs, view)
+    statuses, logged, watched = resume_world(monkeypatch, run)
+    monkeypatch.setattr(fci.time, "sleep", lambda s: None)
+    return fci.cmd_finish(run, HEAD, "2026-12-05T00:45:27Z", 7, "dev", "public repository", grace=0), statuses, logged, watched
+
+
+def test_the_finisher_posts_the_result_when_ci_pr_ended_before_the_run(monkeypatch):
+    code, statuses, logged, watched = finish_world(monkeypatch, PENDING_GH)
+    assert code == 0 and watched and statuses == [("success", statuses[0][1], "https://run/47")]
+    assert logged[-1]["by"] == "ci finish"
+
+
+def test_the_finisher_does_nothing_when_ci_pr_posted_the_result(monkeypatch):
+    for combined in (SUCCESS, PENDING_PC):                     # posted, or `ci pr` went on to the PC after a refusal
+        code, statuses, logged, _ = finish_world(monkeypatch, combined)
+        assert code == 0 and statuses == [] and logged == []
+
+
+def test_the_finisher_marks_a_refused_run_so_the_next_ci_pr_takes_it(monkeypatch):
+    code, statuses, logged, _ = finish_world(monkeypatch, PENDING_GH, runs=[])
+    assert code == 1 and statuses[-1][0] == "failure" and "saani ci pr" in statuses[-1][1] and logged[-1]["result"] == "refused"
+
+
+def test_ci_pr_starts_the_finisher_detached_right_after_its_dispatch(monkeypatch, tmp_path):
+    started = []
+    monkeypatch.setattr(fci, "find_run", lambda *a, **k: None)
+    monkeypatch.setattr(fci, "start_finisher", lambda *a: started.append(a))
+    run = FakeGh(True)
+    assert fci.on_github(run, HEAD, "dev", 7, "public repository")[0] == "refused"
+    assert started and started[0][0] == HEAD and started[0][2:] == (7, "dev", "public repository")
+    dispatch = next(i for i, c in enumerate(run.calls) if c[:3] == ("gh", "workflow", "run"))
+    assert dispatch == len(run.calls) - 1                      # nothing asked of GitHub between the dispatch and the finisher
+
+    from saani import auto
+    seen = []
+    monkeypatch.undo()                                         # the real start_finisher again
+    monkeypatch.setattr(auto, "start_detached", lambda argv, cwd, log, popen: seen.append((argv, log)) or 4242)
+    assert fci.start_finisher(HEAD, "2026-12-05T00:45:27Z", 7, "dev", "why") == 4242
+    argv, log = seen[0]
+    assert argv[3:6] == ["ci", "finish", HEAD] and argv[argv.index("--pr") + 1] == "7" and log.name == "saani-ci-finish.log"
+
+    def broken(*a):
+        raise OSError("no")
+    monkeypatch.setattr(auto, "start_detached", broken)
+    assert fci.start_finisher(HEAD, "t", 7, "dev", "why") is None
+
+
+def test_the_minutes_come_from_the_runs_own_times():
+    assert fci.run_minutes("2026-12-05T00:45:29Z", "2026-12-05T01:13:02Z") == 28
+    assert fci.run_minutes(None, "2026-12-05T01:13:02Z") is None and fci.run_minutes("x", "y") is None
+
+
+def test_finish_is_refused_without_its_arguments():
+    import argparse
+    args = argparse.Namespace(what="finish", job="not-a-sha", since=None, pr=None, head=None, why=None, dry_run=False)
+    with pytest.raises(SystemExit, match="finish needs"):
+        fci.run_command(args)

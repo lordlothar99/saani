@@ -5,7 +5,10 @@ rest, decided job by job. Standard library only; pure functions first (tests/tes
   saani ci sync            switch the small automatic workflows (`[ci] jobs` with a `workflow`) on or off by budget
   saani ci pr [--head B]   the CI of the open integration -> production pull request: on GitHub (workflow_dispatch of `[ci] workflow`)
                            or on the PC (`[tests] check` then `[tests] full` in a temporary worktree at the pull request's head, the full
-                           run through the test queue); either way the result is the commit status `[ci] status_context`
+                           run through the test queue); either way the result is the commit status `[ci] status_context`. A head
+                           whose status a GitHub run left pending (the command was stopped before the run ended) gets that run's
+                           result, or the run is watched if still going: no new run
+  saani ci finish <sha>    started detached by `ci pr` after its dispatch: posts the run's result if `ci pr` ended before the run did
   saani ci merged <PR>     after a merge into production: the relabel ran on GitHub, or `[ci] relabel`, or gh here; the finished auto runs are removed
   saani ci place <job>     print github or pc for one job, and why
   --dry-run                print every write (dispatch, status, enable/disable) instead of doing it
@@ -27,14 +30,19 @@ import datetime
 import json
 import math
 import os
+import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from . import comments, config, core, profile, stagelog, status
 
 LOG_NAME = "saani-ci.json"
+FINISH_LOG = "saani-ci-finish.log"
+GITHUB_PENDING = "running on GitHub Actions"     # the pending status of a GitHub run: the one a resume and the finisher look for
+FINISH_GRACE = 90                                # seconds the finisher leaves `ci pr` to post the result itself
 
 
 def cfg():
@@ -111,6 +119,35 @@ def pick_run(runs, sha, since):
         if r.get("headSha") == sha and r.get("event") == "workflow_dispatch" and r.get("createdAt", "") >= since:
             return r
     return None
+
+
+def resumable_run(runs, sha):
+    """The newest workflow_dispatch run on commit `sha`, whatever its time: the run a `ci pr` that ended early started (the commit pins the
+    code, so its result is the result for that head). None when there is none."""
+    return pick_run(runs, sha, "")
+
+
+def run_minutes(created, updated):
+    """The minutes a run took, from its ISO times; None when either is missing or unreadable."""
+    try:
+        parse = lambda t: datetime.datetime.fromisoformat(t.replace("Z", "+00:00"))
+        return max(0, math.ceil((parse(updated) - parse(created)).total_seconds() / 60))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def status_of(combined):
+    """(state, description) of `[ci] status_context` in a commit's combined status (`gh api repos/<repo>/commits/<sha>/status`), or
+    (None, "") when it has none."""
+    mine = [s for s in (combined or {}).get("statuses", []) if s.get("context") == cfg().ci_status_context]
+    return (mine[0].get("state"), mine[0].get("description") or "") if mine else (None, "")
+
+
+def left_pending(combined):
+    """True when `[ci] status_context` is still the pending status of a GitHub run: the process that was to post the result is gone, or has
+    not posted it yet."""
+    state, text = status_of(combined)
+    return state == "pending" and text.startswith(GITHUB_PENDING)
 
 
 def ci_folder(main, sha):
@@ -199,38 +236,90 @@ def log(entry):
 
 
 def set_status(run, sha, state, description, url=None):
+    """Post `[ci] status_context` on `sha`. None when posted; the error when GitHub refused it, logged in build/saani-ci.json and printed:
+    never silent (#176)."""
     c = cfg()
     args = ["gh", "api", "-X", "POST", f"repos/{c.repo}/statuses/{sha}", "-f", f"state={state}", "-f", f"context={c.ci_status_context}",
             "-f", f"description={description[:139]}"]
     if url:
         args += ["-f", f"target_url={url}"]
-    run.write(*args)
+    try:
+        run.write(*args)
+        return None
+    except SystemExit as e:
+        error = str(e) or "gh failed"
+        log({"job": "status", "sha": sha, "state": state, "error": error})
+        print(f"could not post {c.ci_status_context}={state} on {sha[:7]}: {error}", file=sys.stderr, flush=True)
+        return error
 
 
-def on_github(run, sha, ref):
-    """Start the CI workflow on `ref` and wait for it. Returns ('passed'|'failed'|'refused', url, minutes)."""
+def combined_status(run, sha):
+    """The commit's combined status; None when it cannot be read (then nothing is resumed: a fresh run is the safe side)."""
+    try:
+        return run.json("gh", "api", f"repos/{cfg().repo}/commits/{sha}/status")
+    except (SystemExit, ValueError):
+        return None
+
+
+def list_runs(run, limit=20):
+    c = cfg()
+    return run.json("gh", "run", "list", "--repo", c.repo, "--workflow", c.ci_workflow, "--limit", str(limit),
+                    "--json", "databaseId,headSha,event,createdAt,url,status,conclusion") or []
+
+
+def find_run(run, sha, since, tries=60, pause=5):
+    """The workflow_dispatch run on `sha` created at or after `since`: it appears within seconds; waits at most `tries` x `pause` seconds."""
+    for _ in range(tries):
+        time.sleep(pause)
+        found = pick_run(list_runs(run, 10), sha, since)
+        if found:
+            return found
+    return None
+
+
+def watch(run, found):
+    """Wait for the run `found` to end. Returns ('passed'|'failed'|'refused', url, minutes)."""
+    c = cfg()
+    start = time.monotonic()
+    if found.get("status") != "completed":
+        subprocess.run(["gh", "run", "watch", str(found["databaseId"]), "--repo", c.repo, "--interval", "30"], cwd=c.root,
+                       stdin=subprocess.DEVNULL)
+    view = run.json("gh", "run", "view", str(found["databaseId"]), "--repo", c.repo, "--json", "conclusion,jobs,createdAt,updatedAt") or {}
+    minutes = run_minutes(view.get("createdAt"), view.get("updatedAt"))
+    if minutes is None:
+        minutes = math.ceil((time.monotonic() - start) / 60)
+    if refused_run(view.get("jobs")):
+        return "refused", found.get("url"), minutes
+    return ("passed" if view.get("conclusion") == "success" else "failed"), found.get("url"), minutes
+
+
+def start_finisher(sha, since, number, head, why, popen=subprocess.Popen):
+    """Start `saani ci finish` detached: it outlives the session that ran `ci pr` (an away run's session, a Bash call stopped at its time
+    limit) and posts the run's result if `ci pr` did not (#176). A failure to start it is said, not fatal: `ci pr` still posts the result."""
+    from . import auto
+    c = cfg()
+    saani_py = pathlib.Path(__file__).resolve().parent.parent / "saani.py"
+    argv = [sys.executable, "-I", str(saani_py), "ci", "finish", sha, "--since", since, "--pr", str(number), "--head", head, "--why", why]
+    try:
+        return auto.start_detached(argv, c.root, c.root / "build" / FINISH_LOG, popen)
+    except OSError as e:
+        print(f"could not start the finisher ({e}): if this command is stopped before the run ends, run saani ci pr again", flush=True)
+        return None
+
+
+def on_github(run, sha, ref, number=None, why=""):
+    """Start the CI workflow on `ref`, start the finisher, and wait for the run. Returns ('passed'|'failed'|'refused', url, minutes)."""
     c = cfg()
     since = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     run.write("gh", "workflow", "run", c.ci_workflow, "--repo", c.repo, "--ref", ref)
     if run.dry:
         return "passed", None, 0
-    found = None
-    for _ in range(60):                                    # the run appears within seconds; wait at most 5 minutes
-        time.sleep(5)
-        found = pick_run(run.json("gh", "run", "list", "--repo", c.repo, "--workflow", c.ci_workflow, "--limit", "10",
-                                  "--json", "databaseId,headSha,event,createdAt,url"), sha, since)
-        if found:
-            break
+    if number is not None:
+        start_finisher(sha, since, number, ref, why)
+    found = find_run(run, sha, since)
     if not found:
         return "refused", None, 0
-    start = time.monotonic()
-    subprocess.run(["gh", "run", "watch", str(found["databaseId"]), "--repo", c.repo, "--interval", "30"], cwd=c.root,
-                   stdin=subprocess.DEVNULL)
-    view = run.json("gh", "run", "view", str(found["databaseId"]), "--repo", c.repo, "--json", "conclusion,jobs") or {}
-    minutes = math.ceil((time.monotonic() - start) / 60)
-    if refused_run(view.get("jobs")):
-        return "refused", found.get("url"), minutes
-    return ("passed" if view.get("conclusion") == "success" else "failed"), found.get("url"), minutes
+    return watch(run, found)
 
 
 def on_pc(sha):
@@ -312,24 +401,88 @@ def cmd_pr(run, head=None, force_pc=False):
         where, why = "pc", "forced with --pc"
     elif missing:
         where, why = "pc", f"the workflow {c.ci_workflow} is not on {c.repo}'s default branch: GitHub cannot run it"
+    if not (pc_only or missing or run.dry):               # a run already on this head costs nothing more, wherever a new one would go
+        resumed = resume(run, sha)
+        if resumed:
+            print(f"pull request #{number} at {sha[:7]}: {c.ci_status_context} was left pending; the GitHub run on this head "
+                  f"({resumed.get('url')}) is {'finished' if resumed.get('status') == 'completed' else 'still running'}: "
+                  "its result is posted, no new run", flush=True)
+            result, url, minutes = watch(run, resumed)
+            if result != "refused":
+                return finish_pr(run, prs[0], job, "github", f"{why}; resumed", result, url, minutes, b)
+            print("GitHub refused that run: a new one is started", flush=True)
     print(f"pull request #{number} at {sha[:7]}: {where} ({why})", flush=True)
     url, minutes = None, 0
     if where == "github":
-        set_status(run, sha, "pending", "running on GitHub Actions")
-        result, url, minutes = on_github(run, sha, head)
+        set_status(run, sha, "pending", GITHUB_PENDING)
+        result, url, minutes = on_github(run, sha, head, number, why)
         if result == "refused":
             print("GitHub refused the run: the PC runs it", flush=True)
             where, why = "pc", "GitHub refused the run (fallback)"
     if where == "pc":
         set_status(run, sha, "pending", "running on the owner's PC")
         result, minutes = ("passed", 0) if run.dry else on_pc(sha)
+    return finish_pr(run, prs[0], job, where, why, result, url, minutes, b)
+
+
+def resume(run, sha):
+    """The GitHub run to take over on `sha` instead of starting one: `[ci] status_context` is still the pending status of a GitHub run and
+    a workflow_dispatch run of the CI workflow exists on that exact head (finished, or still running). None otherwise (#176)."""
+    if not left_pending(combined_status(run, sha)):
+        return None
+    try:
+        return resumable_run(list_runs(run), sha)
+    except (SystemExit, ValueError):
+        return None
+
+
+def finish_pr(run, pr, job, where, why, result, url, minutes, b=None, by="ci pr"):
+    """Post the result as `[ci] status_context` on the pull request's head, log it, comment `In PR`. A status GitHub refused stops the
+    command with what to do: nothing else would post it."""
+    c = cfg()
+    number, sha = pr["number"], pr["headRefOid"]
     state = "success" if result == "passed" else "failure"
-    set_status(run, sha, state, f"{result} on {'GitHub Actions' if where == 'github' else 'the PC'} in {minutes} min ({why})", url)
+    place_text = "GitHub Actions" if where == "github" else "the PC"
+    error = set_status(run, sha, state, f"{result} on {place_text} in {minutes} min ({why})", url)
     log({"job": job, "pr": number, "sha": sha, "place": where, "why": why, "result": result, "minutes": minutes,
-         "minutes_left_before": b["left"] if b else None})
+         "minutes_left_before": b["left"] if b else None, "by": by, **({"status_error": error} if error else {})})
+    if error:
+        again = ("run saani ci pr again: it posts this finished run's result without a new run" if where == "github"
+                 else "run saani ci pr again (the PC runs it again)")
+        raise SystemExit(f"the CI {result} on {place_text} for {sha[:7]}, but {c.ci_status_context} could not be posted: {error}\n{again}")
     print(f"{c.ci_status_context} on {sha[:7]}: {state}")
-    comment_in_pr(run, number, prs[0].get("url"))
+    comment_in_pr(run, number, pr.get("url"))
     return 0 if state == "success" else 1
+
+
+def cmd_finish(run, sha, since, number, head, why, grace=FINISH_GRACE):
+    """`saani ci finish`, started detached by `ci pr` right after its dispatch: finds the run on `sha`, waits for it to end, leaves `ci pr`
+    `grace` seconds, then posts the result only if `[ci] status_context` is still the pending status of a GitHub run (`ci pr` ended early).
+    A run GitHub refused: the status says so and the next `saani ci pr` takes it (the PC). Everything it does is in build/saani-ci.json."""
+    c = cfg()
+    print(f"{datetime.datetime.now().isoformat(timespec='seconds')} finish: #{number} at {sha[:7]}, run since {since}", flush=True)
+    found = find_run(run, sha, since)
+    if found:
+        result, url, minutes = watch(run, found)
+    else:
+        result, url, minutes = "refused", None, 0
+    time.sleep(grace)
+    if not left_pending(combined_status(run, sha)):
+        print(f"finish: {c.ci_status_context} on {sha[:7]} is already posted: nothing to do", flush=True)
+        return 0
+    pr = {"number": number, "headRefOid": sha, "url": None}
+    if result == "refused":
+        error = set_status(run, sha, "failure", "GitHub refused the run and ci pr ended before the PC took it: run saani ci pr", url)
+        log({"job": "pr-ci", "pr": number, "sha": sha, "place": "github", "why": why, "result": "refused", "by": "ci finish",
+             **({"status_error": error} if error else {})})
+        return 1
+    print(f"finish: ci pr ended before the run did; posting the result ({result})", flush=True)
+    job = "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
+    try:
+        return finish_pr(run, pr, job, "github", why, result, url, minutes, by="ci finish")
+    except SystemExit as e:
+        print(f"finish: {e}", flush=True)
+        return 2
 
 
 def cmd_merged(run, number, cmd="ci merged"):
@@ -597,14 +750,21 @@ def run_command(args):
         return 0
     if args.what == "pr":
         return cmd_pr(run, args.head, args.pc)
+    if args.what == "finish":
+        if not re.fullmatch(r"[0-9a-f]{7,40}", args.job or "") or not args.since or not (args.pr or "").isdigit() or not args.head:
+            raise SystemExit("finish needs the commit, --since, --pr and --head (ci pr starts it)")
+        return cmd_finish(run, args.job, args.since, int(args.pr), args.head, args.why or "")
     return {"status": cmd_status, "sync": cmd_sync}[args.what](run)
 
 
 def add_parsers(sub):
     p = sub.add_parser("ci", help="CI where [ci] where says: cloud (GitHub Actions, the PC as fallback; a private repo within its free minutes) or local (always the PC)")
-    p.add_argument("what", choices=["status", "sync", "pr", "place", "merged"])
-    p.add_argument("job", nargs="?", help="the job for place, the pull request number for merged")
+    p.add_argument("what", choices=["status", "sync", "pr", "place", "merged", "finish"])
+    p.add_argument("job", nargs="?", help="the job for place, the pull request number for merged, the commit for finish")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--head", help="pr: the pull request's branch (default: the integration branch; a hotfix branch)")
     p.add_argument("--pc", action="store_true", help="pr: run the CI on the PC whatever the budget says")
+    p.add_argument("--since", help="finish: the dispatch time (ci pr starts finish detached, after its dispatch)")
+    p.add_argument("--pr", help="finish: the pull request number")
+    p.add_argument("--why", help="finish: why the run went to GitHub, for the status")
     p.set_defaults(run=run_command)

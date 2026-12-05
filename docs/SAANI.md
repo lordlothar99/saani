@@ -212,6 +212,12 @@ account: the free minutes are one pool).
   and says so in the status. `saani ci pr --pc` forces the PC whatever the budget says.
 - On the PC, `saani ci pr` tests the pull request's head in a temporary worktree (`[tests] check`, then `[tests] full` through the test
   queue), removed after. Either way the result is the commit status `[ci] status_context` on the pull request's head.
+- On GitHub, `saani ci pr` waits for the run it started (about as long as the run), so the session or the Bash call that ran it can end
+  first. Right after the dispatch, it starts `saani ci finish` detached (its output in build/saani-ci-finish.log). The finisher waits for
+  the same run and, 90 seconds after the run ends, posts the result if the status is still `pending` from that run. A run GitHub refused
+  becomes a `failure` that says to run `saani ci pr` again, and the next run goes to the PC. A head left `pending` by a GitHub run gets
+  that run's result from the next `saani ci pr`, or that run is watched if it is still going: a commit's run is not run twice. A status
+  GitHub refuses to post is logged in build/saani-ci.json, printed, and stops `saani ci pr` with the next step: never silent.
 - After a merge into production, `saani ci merged <PR>` checks that the relabel workflow ran; if not, it runs `[ci] relabel` here, or, with
   no such command, swaps `in-dev` for `in-main` itself with `gh` on the issues the pull request names (the `#n` after `refs`, `Closes`, `Fixes` or `Resolves` in its title, body and commits, as in `refs #12, #13`; a `#n` in free text, such as the release notes, names nothing;
   a pull request that is not merged is refused). The issues the pull request lists with `Closes #n` (what `saani release pr` writes for an
