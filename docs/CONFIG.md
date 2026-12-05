@@ -39,6 +39,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `timeout_minutes` | `30` | the deploy is stopped after this long |
 | | `paths` | `[]` | path prefixes a served project deploys; an issue on production whose commits touch none of them, still open, is flagged by the map's hygiene strip ("On main, still open"; empty: nothing is flagged) |
 | | `environment` | `"production"` | the environment of the GitHub Deployment `saani deploy` records (a `success` status on the deployed commit) |
+| | `ci_deploy_jobs` | `"deploy"` | a regex (case ignored): the check runs of the project's own CI that deploy. When the production head is green through a parent with the same tree while its own push run still goes on, `saani deploy` waits for the runs whose name matches, so two deploys never run at once (docs/SAANI.md, Deploy); the other runs are not waited for. Empty: every pending run is waited for |
 | `[sentinel]` | `host` | `""` | the server `saani sentinel <name>` runs a named diagnostic on (docs/SAANI.md, "Sentinel"), e.g. `shop.example.com`; one word: no space, no leading `-`. Empty: the command refuses |
 | | `user` | `""` | the ssh user, one word like `host`. Empty: the command refuses |
 | | `port` | `22` | the ssh port, 1 to 65535 |

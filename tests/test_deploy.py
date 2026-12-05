@@ -39,6 +39,8 @@ class FakeGh:
         self.deployment_body = None               # the JSON the deployment was created with
         self.annotations = {}                     # check run id -> its annotations
         self.jobs = {}                            # Actions job id (= check run id) -> the job
+        self.actions = {}                         # other Actions API paths (after repos/<repo>/) -> the answer
+        self.later_checks = []                    # the head's check runs at the reads after the first (a run that goes on), the last kept
 
     def read(self, *cmd, check=True):
         self.calls.append(cmd)
@@ -66,6 +68,12 @@ class FakeGh:
             return self.annotations.get(int(cmd[2].split("/check-runs/")[1].split("/")[0]), [])
         if cmd[:2] == ("gh", "api") and "/actions/jobs/" in cmd[2]:
             return self.jobs[int(cmd[2].rsplit("/", 1)[1])]
+        if cmd[:2] == ("gh", "api") and "/actions/" in cmd[2]:
+            return self.actions["actions/" + cmd[2].split("/actions/", 1)[1]]
+        if cmd[:2] == ("gh", "api") and f"/commits/{SHA}/check-runs" in cmd[2] and self.later_checks:
+            if [c[2] for c in self.calls].count(cmd[2]) > 1:       # the first read gives self.checks, each later one the next answer
+                self.checks = self.later_checks.pop(0) if len(self.later_checks) > 1 else self.later_checks[0]
+            return self.checks
         if cmd[:2] == ("gh", "api"):
             sha = cmd[2].split("/commits/")[1].split("/")[0]
             status, checks = self.by_sha.get(sha, (self.status, self.checks) if sha == SHA else ({"statuses": []}, CHECKS))
@@ -329,6 +337,11 @@ def test_the_deploy_keys_are_read_from_saani_toml():
     assert (cfg.deploy_command, cfg.deploy_dry_run, cfg.deploy_checks, cfg.deploy_log_ok, cfg.deploy_key, cfg.deploy_timeout_minutes,
             cfg.deploy_paths) == (["ssh", "{key}"], ["ssh", "{key}", "--dry-run"], [["df"]], "ok", "/k", 5, ("app/",))
     assert config.Config().deploy_timeout_minutes == 30
+    assert config.Config().deploy_ci_jobs == "deploy"
+    assert config.from_toml({"project": {"repo": "acme/webshop"}, "deploy": {"ci_deploy_jobs": "^publish"}}, ".").deploy_ci_jobs == "^publish"
+    for bad in ("(", 3):
+        with pytest.raises(SystemExit, match="ci_deploy_jobs must be a regex"):
+            config.from_toml({"project": {"repo": "acme/webshop"}, "deploy": {"ci_deploy_jobs": bad}}, ".")
 
 
 def merge_commit_head(world, parent_status=GREEN, parent_checks=CHECKS, same_tree=True):
@@ -359,6 +372,145 @@ def test_a_merge_commit_is_refused_unless_its_parent_is_green_and_has_the_same_c
     out = capsys.readouterr().out
     assert words in out and "saani merge" in out
     assert not world.gh.wrote("git", "tag")
+
+
+def push_run(*jobs):
+    """The head's check runs from a push to production: (id, name, status, conclusion) each, all GitHub Actions jobs."""
+    return {"check_runs": [{"id": i, "name": n, "status": st, "conclusion": co, "app": {"slug": "github-actions"}} for i, n, st, co in jobs]}
+
+
+def timed_push_run(world):
+    """The Actions answers that name the push run and time its past runs (5, 6 and 9 minutes: usually about 6)."""
+    world.gh.jobs = {201: {"run_id": 900}, 202: {"run_id": 900}}
+    world.gh.actions = {"actions/runs/900": {"name": "Push checks", "workflow_id": 31},
+                        "actions/workflows/31/runs?status=success&per_page=10": {"workflow_runs": [
+                            {"run_started_at": f"2026-12-0{d}T10:00:00Z", "updated_at": f"2026-12-0{d}T10:{m:02d}:00Z"}
+                            for d, m in ((1, 5), (2, 6), (3, 9))]}}
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    naps = []
+    monkeypatch.setattr(deploy, "sleep", naps.append)
+    return naps
+
+
+def test_a_merge_commit_whose_push_run_still_checks_goes_on_at_once_on_its_green_twin(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None), (202, "Images build", "queued", None))
+    assert deploy.run(args()) == 0
+    out = capsys.readouterr().out
+    assert "merge commit with the tree of 2222222" in out and "the same content, already proven" in out
+    assert "still running on ccccccc: Repo checks, Images build (not waited for" in out
+    assert no_sleep == [] and world.gh.wrote("git", "tag")
+
+
+def test_a_green_head_status_with_its_push_run_going_on_counts_through_its_twin(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.status = GREEN
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None))
+    assert deploy.run(args()) == 0
+    assert "the tree of 2222222" in capsys.readouterr().out and no_sleep == []
+
+
+def test_a_different_tree_with_a_run_going_on_says_why_it_waits_and_for_what(world, capsys, no_sleep):
+    merge_commit_head(world, same_tree=False)
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None))
+    timed_push_run(world)
+    assert deploy.run(args()) == 1
+    out = capsys.readouterr().out
+    assert "CI still running on ccccccc" in out and "Repo checks" in out
+    assert "its tree equals no parent's (main had moved: a hotfix, a direct commit)" in out
+    assert "the run Push checks (usually about 6 min)" in out and "then saani deploy again" in out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_a_same_tree_parent_that_is_not_green_is_named_with_its_state(world, capsys, no_sleep):
+    merge_commit_head(world, parent_status={"statuses": [{"context": "saani/ci", "state": "failure"}]})
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None))
+    assert deploy.run(args()) == 1
+    out = capsys.readouterr().out
+    assert "its tree equals that of 2222222, but 2222222 is not green (saani/ci is failure)" in out
+    assert "a run of the project's CI" in out                    # no Actions answer to time it: the message says less, nothing breaks
+    merge_commit_head(world, parent_status={"statuses": []})
+    assert deploy.run(args()) == 1
+    assert "2222222 is not green (it has no saani/ci status)" in capsys.readouterr().out
+
+
+def test_a_red_head_is_refused_even_with_a_green_twin(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.status = {"statuses": [{"context": "saani/ci", "state": "failure"}]}
+    assert deploy.run(args()) == 1
+    assert "saani/ci is failure on ccccccc" in capsys.readouterr().out
+    merge_commit_head(world)
+    world.gh.checks = push_run((201, "Repo checks", "completed", "failure"))
+    assert deploy.run(args()) == 1
+    assert "a check run did not pass on ccccccc (Repo checks)" in capsys.readouterr().out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_the_deploy_waits_for_the_deploy_job_of_the_push_run(world, cfg, capsys, no_sleep):
+    merge_commit_head(world)
+    timed_push_run(world)
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None), (202, "Deploy interface", "queued", None))
+    world.gh.later_checks = [push_run((201, "Repo checks", "in_progress", None), (202, "Deploy interface", "queued", None)),
+                             push_run((201, "Repo checks", "in_progress", None), (202, "Deploy interface", "in_progress", None)),
+                             push_run((201, "Repo checks", "in_progress", None), (202, "Deploy interface", "completed", "success"))]
+    assert deploy.run(args()) == 0
+    out = capsys.readouterr().out
+    assert ("waiting for Deploy interface on ccccccc, a deploy job of the project's own CI (the run Push checks (usually about 6 min)): "
+            "no two deploys at once") in out
+    assert "the project's own deploy job finished on ccccccc" in out
+    assert out.index("deploy job finished") < out.index("4. deploying")
+    assert len(no_sleep) == 2 and world.gh.wrote("git", "tag")
+
+
+def test_a_failed_deploy_job_of_the_push_run_refuses(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
+    world.gh.later_checks = [push_run((202, "Deploy interface", "in_progress", None)),
+                             push_run((202, "Deploy interface", "completed", "failure"))]
+    assert deploy.run(args()) == 1
+    assert "the deploy job Deploy interface of the project's own CI did not pass on ccccccc" in capsys.readouterr().out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_a_deploy_job_that_never_ends_stops_at_the_timeout(world, cfg, capsys, monkeypatch):
+    merge_commit_head(world)
+    world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
+    clock = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(deploy.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(deploy, "sleep", lambda s: None)
+    assert deploy.run(args()) == 1
+    assert "Deploy interface still running on ccccccc after 1 minutes" in capsys.readouterr().out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_a_dry_run_says_it_would_wait_for_the_deploy_job(world, cfg, capsys, no_sleep, tmp_path):
+    merge_commit_head(world)
+    world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
+    assert deploy.run(args(dry=True)) == 0
+    out = capsys.readouterr().out
+    assert "waiting for Deploy interface" in out and "dry-run: the deploy would wait for it to finish" in out
+    assert no_sleep == []
+
+
+def test_ci_deploy_jobs_names_the_jobs_waited_for(world, cfg, capsys, no_sleep):
+    merge_commit_head(world)
+    cfg.deploy_ci_jobs = "^publish"
+    world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
+    assert deploy.run(args()) == 0 and no_sleep == []
+    cfg.deploy_ci_jobs = "("
+    assert deploy.run(args()) == 1
+    assert "[deploy] ci_deploy_jobs is not a valid regex" in capsys.readouterr().out
+
+
+def test_usual_minutes_is_the_median_rounded_up():
+    run = lambda a, b: {"run_started_at": f"2026-12-01T10:{a}Z", "updated_at": f"2026-12-01T10:{b}Z"}
+    assert deploy.usual_minutes([run("00:00", "05:00"), run("00:00", "06:10"), run("00:00", "09:00")]) == 7
+    assert deploy.usual_minutes([run("00:00", "04:00"), run("00:00", "06:00")]) == 5
+    assert deploy.usual_minutes([run("00:00", "00:10")]) == 1
+    assert deploy.usual_minutes([]) is None and deploy.usual_minutes([{"run_started_at": "x"}]) is None
 
 
 def test_a_plain_commit_without_a_status_is_refused(world, capsys):
