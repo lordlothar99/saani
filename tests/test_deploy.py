@@ -547,6 +547,48 @@ def test_a_fresh_head_is_given_a_grace_for_its_push_run_to_appear(world, cfg, ca
     assert "has not started yet" not in capsys.readouterr().out and naps == []
 
 
+def test_a_deploy_job_always_skipped_on_production_pushes_is_no_reason_to_wait(world, cfg, capsys, monkeypatch):
+    merge_commit_head(world)
+    world.gh.actions = {**HABIT, "actions/runs/800/jobs?per_page=100": {"jobs": [
+        {"name": "Repo checks", "status": "completed", "conclusion": "success"},
+        {"name": "Deploy interface", "status": "completed", "conclusion": "skipped"}]}}
+    world.gh.commit_time = str(int(deploy.datetime.datetime.now(deploy.datetime.timezone.utc).timestamp()))
+    naps = []
+    monkeypatch.setattr(deploy, "sleep", naps.append)
+    assert deploy.run(args()) == 0
+    assert "waiting" not in capsys.readouterr().out and naps == []
+
+
+def test_a_deploy_job_seen_only_in_the_jobs_of_an_unfinished_run_is_waited_for_and_a_failure_refuses(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.actions = {f"actions/runs?head_sha={SHA}&per_page=100": {"workflow_runs": [
+                            {"id": 902, "workflow_id": 32, "name": "Release", "status": "in_progress"}]},
+                        "actions/runs/902/jobs?per_page=100": {"jobs": [{"name": "deploy-site", "status": "completed",
+                                                                         "conclusion": "failure"}]}}
+    assert deploy.run(args()) == 1
+    out = capsys.readouterr().out
+    assert "the deploy job deploy-site of the project's own CI did not pass on ccccccc" in out and "re-run it on GitHub" in out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_actions_that_cannot_be_read_are_said_and_the_check_runs_still_count(world, capsys, no_sleep):
+    merge_commit_head(world)
+    real = world.gh.json
+
+    def json(*cmd):
+        if cmd[:2] == ("gh", "api") and "/actions/runs" in cmd[2]:
+            raise SystemExit("HTTP 403: Resource not accessible by integration")
+        return real(*cmd)
+    world.gh.json = json
+    assert deploy.run(args()) == 0
+    assert "the Actions runs could not be read: only the commit's check runs are looked at" in capsys.readouterr().out
+
+
+def test_the_key_lives_through_the_wait_for_the_projects_own_deploy(cfg):
+    cfg.deploy_timeout_minutes, cfg.deploy_checks, cfg.deploy_dry_run = 30, [], []
+    assert deploy.key_seconds() == 30 * 60 * 2 + 600
+
+
 def test_skip_ci_does_not_skip_the_wait_for_the_projects_own_deploy(world, capsys, no_sleep):
     merge_commit_head(world, same_tree=False)
     world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
@@ -858,7 +900,7 @@ def test_the_deploy_command_line_takes_skip_ci():
 
 def test_a_key_already_in_the_agent_is_not_loaded_nor_removed(world, capsys):
     assert deploy.run(args()) == 0
-    assert world.key.ensured == [("/keys/deploy_ed25519", "auto", 1 * 60 * 1 + 600)]
+    assert world.key.ensured == [("/keys/deploy_ed25519", "auto", 1 * 60 * 2 + 600)]   # the deploy and the wait for the CI deploy
     assert world.key.removed == []
     assert "no prompt" in capsys.readouterr().out
 

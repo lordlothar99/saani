@@ -56,7 +56,7 @@ class Config:
     deploy_key_prompt: str = "auto"              # how `saani deploy` gets the key into the SSH agent: auto (dialog, terminal window, own command), gui, terminal, agent
     deploy_timeout_minutes: float = 30
     deploy_environment: str = "production"       # the GitHub Deployment's environment, recorded by `saani deploy`
-    deploy_ci_jobs: str = "deploy"               # a regex: the check runs of the project's own CI that deploy; `saani deploy` waits for them
+    deploy_ci_jobs: str = "deploy"               # a regex: the jobs (check runs, Actions jobs) of the project's own CI that deploy; `saani deploy` waits for them
     version_file: str = ""                       # the file whose version a merged pull request may change: then `saani merge` creates the GitHub release; empty: never
     close_on_release: bool = False               # no [deploy] command: the release `saani merge` creates is the deploy, so it closes the issues the release carries
     board_port: int = 8771

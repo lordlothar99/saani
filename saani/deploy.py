@@ -16,7 +16,7 @@ Steps, each printed, the first failure stops with what to do next:
      pull request closed them (`Closes #n`, docs/SAANI.md).
 `--skip-ci "<why>"` (the owner's, typed by hand; never an auto run's) skips step 1 only, when GitHub will not run the CI: it prints what the
 gate said and the reason, writes both into the deploy log, and every other step runs as usual.
-`--dry-run` stops after step 3 and prints the deploy command. The key's path is only passed through: it is printed as `<key>`, the key's
+`--dry-run` stops after step 3 (and says what step 4 would wait for) and prints the deploy command. The key's path is only passed through: it is printed as `<key>`, the key's
 content is never read. `saani merge --deploy` calls `run(args)` after the merge.
 """
 import datetime
@@ -254,15 +254,20 @@ def actions_list(gh, path, key):
 
 def deploying_workflows(gh, sha):
     """{workflow id: name} of the workflows whose last completed push run on production (on another commit than `sha`) had a job named
-    like a deploy job (`[deploy] ci_deploy_jobs`): the project's own CI deploys on a push. {} when none, or when Actions cannot be read."""
+    like a deploy job (`[deploy] ci_deploy_jobs`) that was not skipped: the project's own CI deploys on a push. {} when none, or when
+    Actions cannot be read (said in one line: only the check runs are then looked at)."""
     c = cfg()
     found, seen = {}, set()
-    for r in actions_list(gh, f"actions/runs?branch={c.production}&event=push&status=completed&per_page=20", "workflow_runs") or []:
+    past = actions_list(gh, f"actions/runs?branch={c.production}&event=push&status=completed&per_page=20", "workflow_runs")
+    if past is None:
+        print("4. the Actions runs could not be read: only the commit's check runs are looked at for a deploy of the project's own CI")
+    for r in past or []:
         wid = r.get("workflow_id")
         if wid in seen or r.get("head_sha") == sha or r.get("id") is None:
             continue
         seen.add(wid)
-        if deploy_jobs(actions_list(gh, f"actions/runs/{r['id']}/jobs?per_page=100", "jobs") or [], c.deploy_ci_jobs):
+        jobs = deploy_jobs(actions_list(gh, f"actions/runs/{r['id']}/jobs?per_page=100", "jobs") or [], c.deploy_ci_jobs)
+        if any(j.get("conclusion") != "skipped" for j in jobs):          # a deploy job always skipped on production pushes deploys nothing
             found[wid] = r.get("name") or str(wid)
     return found
 
@@ -291,8 +296,8 @@ def deploys_on(gh, sha, habits):
         if not jobs and r.get("workflow_id") in habits:
             words.append(f"{r.get('name') or habits[r['workflow_id']]} (its deploy job is not created yet)")
     if failed:
-        raise Stop(f"the deploy job {', '.join(failed)} of the project's own CI did not pass on {sha[:7]}: read its log, fix, then saani "
-                   f"deploy again")
+        raise Stop(f"the deploy job {', '.join(failed)} of the project's own CI did not pass on {sha[:7]}: read its log, fix or re-run "
+                   f"it on GitHub, then saani deploy again")
     present = {r.get("workflow_id") for r in head_runs or []}
     missing = [] if head_runs is None else [w for w in habits if w not in present]
     return words, timed or [r for r in pending_runs(runs)], missing
@@ -452,9 +457,10 @@ def uses_key(dry=False):
 
 
 def key_seconds():
-    """How long the key may stay in the agent: the run only (every command that may use it, each up to the timeout, and a margin)."""
+    """How long the key may stay in the agent: the run only (every command that may use it and the wait for the project's own CI deploy,
+    each up to the timeout, and a margin)."""
     c = cfg()
-    commands = len(c.deploy_checks) + (1 if c.deploy_dry_run else 0) + 1
+    commands = len(c.deploy_checks) + (1 if c.deploy_dry_run else 0) + 1 + 1
     return int(c.deploy_timeout_minutes * 60 * commands) + 600
 
 
@@ -673,7 +679,7 @@ def run(args):
 
 def add_parsers(sub):
     p = sub.add_parser("deploy", help="deploy production: CI green, no issue says do not deploy, checks, dry run, deploy, log, prod tag, comment the issues, record a GitHub Deployment")
-    p.add_argument("--dry-run", action="store_true", help="steps 1 to 3 only, then print the deploy command (the key shown as <key>)")
+    p.add_argument("--dry-run", action="store_true", help="steps 1 to 3 only (and what step 4 would wait for), then print the deploy command (the key shown as <key>)")
     p.add_argument("--skip-ci", metavar="WHY", help="skip step 1, the CI gate, for this reason (printed and written into the deploy log); "
                    "the owner's, never an auto run's")
     p.set_defaults(run=run)
