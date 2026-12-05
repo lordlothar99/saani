@@ -43,6 +43,8 @@ LOG_NAME = "saani-ci.json"
 FINISH_LOG = "saani-ci-finish.log"
 GITHUB_PENDING = "running on GitHub Actions"     # the pending status of a GitHub run: the one a resume and the finisher look for
 FINISH_GRACE = 90                                # seconds the finisher leaves `ci pr` to post the result itself
+WATCH_HOURS = 6                                  # the longest a run is waited for (GitHub stops a job after 6 hours)
+RESUMABLE = ("success", "failure")               # the conclusions of a finished run whose result a resume posts
 
 
 def cfg():
@@ -122,9 +124,13 @@ def pick_run(runs, sha, since):
 
 
 def resumable_run(runs, sha):
-    """The newest workflow_dispatch run on commit `sha`, whatever its time: the run a `ci pr` that ended early started (the commit pins the
-    code, so its result is the result for that head). None when there is none."""
-    return pick_run(runs, sha, "")
+    """The newest workflow_dispatch run on commit `sha`, whatever its time, when it is still going or ended in success or failure: the run a
+    `ci pr` that ended early started (the commit pins the code, so its result is the result for that head). None when there is none, or
+    when the newest was cancelled or ended any other way: then a fresh run."""
+    found = pick_run(runs, sha, "")
+    if found and (found.get("status") != "completed" or found.get("conclusion") in RESUMABLE):
+        return found
+    return None
 
 
 def run_minutes(created, updated):
@@ -271,40 +277,87 @@ def find_run(run, sha, since, tries=60, pause=5):
     """The workflow_dispatch run on `sha` created at or after `since`: it appears within seconds; waits at most `tries` x `pause` seconds."""
     for _ in range(tries):
         time.sleep(pause)
-        found = pick_run(list_runs(run, 10), sha, since)
+        try:
+            found = pick_run(list_runs(run, 10), sha, since)
+        except (SystemExit, ValueError) as e:                # one failed read is not the end: the next poll asks again
+            print(f"reading the runs failed ({e}): asking again", flush=True)
+            continue
         if found:
             return found
     return None
 
 
-def watch(run, found):
-    """Wait for the run `found` to end. Returns ('passed'|'failed'|'refused', url, minutes)."""
+def watch(run, found, pause=30, hours=WATCH_HOURS, clock=time.monotonic):
+    """Wait for the run `found` to end. Returns ('passed'|'failed'|'refused'|'unfinished', url, minutes). A result only for a run GitHub
+    says is completed: `gh run watch` can stop early (a network drop, an expired token) and a read can fail, so both are asked again after
+    `pause` seconds; 'unfinished' when the run has not ended after `hours` (then nothing is posted: the status stays pending)."""
     c = cfg()
-    start = time.monotonic()
-    if found.get("status") != "completed":
-        subprocess.run(["gh", "run", "watch", str(found["databaseId"]), "--repo", c.repo, "--interval", "30"], cwd=c.root,
-                       stdin=subprocess.DEVNULL)
-    view = run.json("gh", "run", "view", str(found["databaseId"]), "--repo", c.repo, "--json", "conclusion,jobs,createdAt,updatedAt") or {}
+    start = clock()
+    view, done = {}, found.get("status") == "completed"
+    while True:
+        if not done:
+            subprocess.run(["gh", "run", "watch", str(found["databaseId"]), "--repo", c.repo, "--interval", "30"], cwd=c.root,
+                           stdin=subprocess.DEVNULL)
+        try:
+            view = run.json("gh", "run", "view", str(found["databaseId"]), "--repo", c.repo,
+                            "--json", "status,conclusion,jobs,createdAt,updatedAt") or {}
+        except (SystemExit, ValueError) as e:
+            print(f"reading run {found['databaseId']} failed ({e}): asking again", flush=True)
+            view = {}
+        if view.get("status") == "completed":
+            break
+        done = False
+        if clock() - start > hours * 3600:
+            log({"job": "watch", "run": found.get("databaseId"), "error": f"the run has not ended after {hours} hours"})
+            return "unfinished", found.get("url"), math.ceil((clock() - start) / 60)
+        time.sleep(pause)
     minutes = run_minutes(view.get("createdAt"), view.get("updatedAt"))
     if minutes is None:
-        minutes = math.ceil((time.monotonic() - start) / 60)
+        minutes = math.ceil((clock() - start) / 60)
     if refused_run(view.get("jobs")):
         return "refused", found.get("url"), minutes
     return ("passed" if view.get("conclusion") == "success" else "failed"), found.get("url"), minutes
 
 
-def start_finisher(sha, since, number, head, why, popen=subprocess.Popen):
-    """Start `saani ci finish` detached: it outlives the session that ran `ci pr` (an away run's session, a Bash call stopped at its time
-    limit) and posts the run's result if `ci pr` did not (#176). A failure to start it is said, not fatal: `ci pr` still posts the result."""
-    from . import auto
-    c = cfg()
+def finisher_argv(sha, since, number, head, why, launch=True):
+    """The finisher's command; with `launch`, the launcher's: it starts the finisher and exits at once."""
     saani_py = pathlib.Path(__file__).resolve().parent.parent / "saani.py"
-    argv = [sys.executable, "-I", str(saani_py), "ci", "finish", sha, "--since", since, "--pr", str(number), "--head", head, "--why", why]
+    return ([sys.executable, "-I", str(saani_py), "ci", "finish", sha, "--since", since, "--pr", str(number), "--head", head, "--why", why]
+            + (["--launch"] if launch else []))
+
+
+def detach(argv, log_path, popen=subprocess.Popen, windows=None):
+    """Start `argv` out of the starting process's group, session and (when the job allows it) job, with no window, its output appended
+    to `log_path`. The process id."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as out:
+        common = {"cwd": str(cfg().root), "stdout": out, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL}
+        if not (os.name == "nt" if windows is None else windows):
+            return popen(argv, start_new_session=True, **common).pid
+        flags = 0x08000000 | 0x00000200                      # CREATE_NO_WINDOW (gh's consoles stay hidden too), CREATE_NEW_PROCESS_GROUP
+        try:
+            return popen(argv, creationflags=flags | 0x01000000, **common).pid   # CREATE_BREAKAWAY_FROM_JOB
+        except OSError:                                      # the job allows no breakaway: start it inside
+            return popen(argv, creationflags=flags, **common).pid
+
+
+def start_finisher(sha, since, number, head, why, popen=subprocess.Popen):
+    """Start `saani ci finish` so it outlives `ci pr` and the session that ran it (an away run's session, a Bash call stopped at its time
+    limit), and posts the run's result if `ci pr` did not (#176). It goes through a launcher that exits at once: the finisher's parent is
+    then gone, so a kill of `ci pr`'s process tree does not reach it. A failure to start it is said, not fatal: `ci pr` still posts the
+    result."""
     try:
-        return auto.start_detached(argv, c.root, c.root / "build" / FINISH_LOG, popen)
+        return detach(finisher_argv(sha, since, number, head, why), cfg().root / "build" / FINISH_LOG, popen)
     except OSError as e:
         print(f"could not start the finisher ({e}): if this command is stopped before the run ends, run saani ci pr again", flush=True)
         return None
+
+
+def launch_finisher(sha, since, number, head, why, popen=subprocess.Popen):
+    """The launcher: start the finisher detached, then exit."""
+    pid = detach(finisher_argv(sha, since, number, head, why, launch=False), cfg().root / "build" / FINISH_LOG, popen)
+    print(f"{datetime.datetime.now().isoformat(timespec='seconds')} launch: finisher {pid} for {sha[:7]}", flush=True)
+    return 0
 
 
 def on_github(run, sha, ref, number=None, why=""):
@@ -395,7 +448,7 @@ def cmd_pr(run, head=None, force_pc=False):
     b = None if pc_only else budget_or_none(run)
     missing = not pc_only and not workflow_exists(run)
     refused = False if pc_only or missing else refused_this_month(run)
-    job = "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
+    job = pr_job()
     where, why = place(job, b, refused)                  # `local` answers the PC here
     if force_pc:
         where, why = "pc", "forced with --pc"
@@ -407,6 +460,8 @@ def cmd_pr(run, head=None, force_pc=False):
             print(f"pull request #{number} at {sha[:7]}: {c.ci_status_context} was left pending; the GitHub run on this head "
                   f"({resumed.get('url')}) is {'finished' if resumed.get('status') == 'completed' else 'still running'}: "
                   "its result is posted, no new run", flush=True)
+            if resumed.get("status") != "completed":        # this command may be stopped too: the finisher posts the result then
+                start_finisher(sha, resumed.get("createdAt", ""), number, head, why)
             result, url, minutes = watch(run, resumed)
             if result != "refused":
                 return finish_pr(run, prs[0], job, "github", f"{why}; resumed", result, url, minutes, b)
@@ -414,15 +469,30 @@ def cmd_pr(run, head=None, force_pc=False):
     print(f"pull request #{number} at {sha[:7]}: {where} ({why})", flush=True)
     url, minutes = None, 0
     if where == "github":
-        set_status(run, sha, "pending", GITHUB_PENDING)
+        pending(run, sha, GITHUB_PENDING)
         result, url, minutes = on_github(run, sha, head, number, why)
         if result == "refused":
             print("GitHub refused the run: the PC runs it", flush=True)
             where, why = "pc", "GitHub refused the run (fallback)"
     if where == "pc":
-        set_status(run, sha, "pending", "running on the owner's PC")
+        pending(run, sha, "running on the owner's PC")
         result, minutes = ("passed", 0) if run.dry else on_pc(sha)
     return finish_pr(run, prs[0], job, where, why, result, url, minutes, b)
+
+
+def pr_job():
+    """The `[ci] jobs` entry of the pull request CI."""
+    c = cfg()
+    return "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
+
+
+def pending(run, sha, text):
+    """Post the pending status before a run, or stop: a run whose result could not be posted would be spent for nothing, and the finisher
+    reads this status to know whether `ci pr` is still at work."""
+    error = set_status(run, sha, "pending", text)
+    if error:
+        raise SystemExit(f"{cfg().ci_status_context} could not be set pending on {sha[:7]}: {error}\nno run was started: check that gh "
+                         "may write commit statuses on the repository, then run saani ci pr again")
 
 
 def resume(run, sha):
@@ -441,6 +511,10 @@ def finish_pr(run, pr, job, where, why, result, url, minutes, b=None, by="ci pr"
     command with what to do: nothing else would post it."""
     c = cfg()
     number, sha = pr["number"], pr["headRefOid"]
+    if result == "unfinished":
+        log({"job": job, "pr": number, "sha": sha, "place": where, "why": why, "result": result, "minutes": minutes, "by": by})
+        raise SystemExit(f"the GitHub run on {sha[:7]} has not ended after {WATCH_HOURS} hours ({url}): {c.ci_status_context} stays "
+                         "pending; once it ends, saani ci pr posts its result")
     state = "success" if result == "passed" else "failure"
     place_text = "GitHub Actions" if where == "github" else "the PC"
     error = set_status(run, sha, state, f"{result} on {place_text} in {minutes} min ({why})", url)
@@ -455,32 +529,44 @@ def finish_pr(run, pr, job, where, why, result, url, minutes, b=None, by="ci pr"
     return 0 if state == "success" else 1
 
 
-def cmd_finish(run, sha, since, number, head, why, grace=FINISH_GRACE):
-    """`saani ci finish`, started detached by `ci pr` right after its dispatch: finds the run on `sha`, waits for it to end, leaves `ci pr`
-    `grace` seconds, then posts the result only if `[ci] status_context` is still the pending status of a GitHub run (`ci pr` ended early).
-    A run GitHub refused: the status says so and the next `saani ci pr` takes it (the PC). Everything it does is in build/saani-ci.json."""
+def cmd_finish(run, sha, since, number, head, why, grace=FINISH_GRACE, tries=10, pause=30):
+    """`saani ci finish`, started detached by `ci pr` right after its dispatch (or its resume): finds the run on `sha`, waits for it to end,
+    leaves `ci pr` `grace` seconds, then posts the result only if `[ci] status_context` is still the pending status of a GitHub run (`ci pr`
+    ended early). A run GitHub refused: the status says so and the next `saani ci pr` starts a new run. A failed read is asked again;
+    whatever it does or gives up on is in build/saani-ci.json."""
     c = cfg()
+    job = pr_job()
+    entry = {"job": job, "pr": number, "sha": sha, "place": "github", "why": why, "by": "ci finish"}
     print(f"{datetime.datetime.now().isoformat(timespec='seconds')} finish: #{number} at {sha[:7]}, run since {since}", flush=True)
-    found = find_run(run, sha, since)
-    if found:
-        result, url, minutes = watch(run, found)
-    else:
-        result, url, minutes = "refused", None, 0
-    time.sleep(grace)
-    if not left_pending(combined_status(run, sha)):
-        print(f"finish: {c.ci_status_context} on {sha[:7]} is already posted: nothing to do", flush=True)
-        return 0
-    pr = {"number": number, "headRefOid": sha, "url": None}
-    if result == "refused":
-        error = set_status(run, sha, "failure", "GitHub refused the run and ci pr ended before the PC took it: run saani ci pr", url)
-        log({"job": "pr-ci", "pr": number, "sha": sha, "place": "github", "why": why, "result": "refused", "by": "ci finish",
-             **({"status_error": error} if error else {})})
-        return 1
-    print(f"finish: ci pr ended before the run did; posting the result ({result})", flush=True)
-    job = "pr-ci" if "pr-ci" in c.ci_jobs else next(iter(c.ci_jobs))
     try:
-        return finish_pr(run, pr, job, "github", why, result, url, minutes, by="ci finish")
+        found = find_run(run, sha, since)
+        result, url, minutes = watch(run, found) if found else ("refused", None, 0)
+        if result == "unfinished":
+            log({**entry, "result": result, "error": f"the run has not ended after {WATCH_HOURS} hours: the status stays pending"})
+            return 2
+        time.sleep(grace)
+        combined = None
+        for i in range(tries):
+            combined = combined_status(run, sha)
+            if combined is not None:
+                break
+            time.sleep(pause if i < tries - 1 else 0)
+        if combined is None:
+            log({**entry, "result": result, "error": f"the status of {sha[:7]} could not be read: nothing posted"})
+            print(f"finish: the status of {sha[:7]} could not be read: nothing posted; saani ci pr posts the run's result", flush=True)
+            return 2
+        if not left_pending(combined):
+            print(f"finish: {c.ci_status_context} on {sha[:7]} is already posted: nothing to do", flush=True)
+            return 0
+        if result == "refused":
+            error = set_status(run, sha, "failure", "GitHub refused the run and ci pr ended before the PC took it: run saani ci pr", url)
+            log({**entry, "result": "refused", **({"status_error": error} if error else {})})
+            return 1
+        print(f"finish: ci pr ended before the run did; posting the result ({result})", flush=True)
+        return finish_pr(run, {"number": number, "headRefOid": sha, "url": None}, job, "github", why, result, url, minutes,
+                         by="ci finish")
     except SystemExit as e:
+        log({**entry, "error": str(e) or "stopped"})
         print(f"finish: {e}", flush=True)
         return 2
 
@@ -753,6 +839,8 @@ def run_command(args):
     if args.what == "finish":
         if not re.fullmatch(r"[0-9a-f]{7,40}", args.job or "") or not args.since or not (args.pr or "").isdigit() or not args.head:
             raise SystemExit("finish needs the commit, --since, --pr and --head (ci pr starts it)")
+        if args.launch:
+            return launch_finisher(args.job, args.since, int(args.pr), args.head, args.why or "")
         return cmd_finish(run, args.job, args.since, int(args.pr), args.head, args.why or "")
     return {"status": cmd_status, "sync": cmd_sync}[args.what](run)
 
@@ -767,4 +855,5 @@ def add_parsers(sub):
     p.add_argument("--since", help="finish: the dispatch time (ci pr starts finish detached, after its dispatch)")
     p.add_argument("--pr", help="finish: the pull request number")
     p.add_argument("--why", help="finish: why the run went to GitHub, for the status")
+    p.add_argument("--launch", action="store_true", help="finish: start the finisher detached and exit (ci pr starts it so)")
     p.set_defaults(run=run_command)
