@@ -2,12 +2,12 @@
 
 Steps, each printed, the first failure stops with what to do next:
   1. the production branch's head has the `[ci] status_context` status `success` and no failed or pending check run; a head not green
-     on itself yet (no status, or a run still pending: what `saani merge` leaves) counts when its tree equals a green parent's, after
-     waiting for its check runs named like a deploy job (`[deploy] ci_deploy_jobs`: no two deploys at once); a red status or a failed check
-     run on the head always refuses; a check run GitHub never started (merge.never_started) is not run: named, neither passed nor failed;
+     on itself yet (no status, or a run still pending: what `saani merge` leaves) counts when its tree equals a green parent's; a red
+     status or a failed check run on the head always refuses; a check run GitHub never started (merge.never_started) is not run: named, neither passed nor failed;
   2. no issue in production since the prod tag has an At a glance "Deploy" row that says not to deploy;
   3. the key in the SSH agent when a command uses {key} (saani/keyload.py), the `[deploy] checks`, then the `[deploy] dry_run` command;
-  4. production fetched again (it must still be the commit checked), then the `[deploy] command` with a timeout, its output shown as it
+  4. no two deploys at once: a deploy job of the project's own CI (`[deploy] ci_deploy_jobs`) running or about to run on the commit is
+     waited for (wait_for_deploys; never skipped by --skip-ci); then production fetched again (it must still be the commit checked), then the `[deploy] command` with a timeout, its output shown as it
      comes and kept in build/saani-deploy-<UTC>.log of the main checkout; a success is exit 0 and, when `log_ok` is set, a match of that
      regex in the output;
   5. the prod tag moved to the deployed commit and pushed (the one force push Saani does: the moving tag, nothing else), `### ✔ Deployed`
@@ -189,6 +189,15 @@ def run_words(run):
     return f"the run {run[0]}" + (f" (usually about {run[1]} min)" if run[1] else " (no past run to time it)")
 
 
+def usual_of_workflow(gh, workflow_id):
+    """The usual length in minutes of a workflow's last successful runs, or None. Best effort."""
+    try:
+        past = gh.json("gh", "api", f"repos/{cfg().repo}/actions/workflows/{workflow_id}/runs?status=success&per_page=10") or {}
+        return usual_minutes(past.get("workflow_runs"))
+    except (SystemExit, ValueError, AttributeError):
+        return None
+
+
 def usual_run(gh, runs):
     """(workflow run name, usual minutes or None) of the GitHub Actions run behind the first of `runs` that is an Actions job, or None.
     Best effort: a read that fails gives None (the message then says less)."""
@@ -199,10 +208,9 @@ def usual_run(gh, runs):
         try:
             job = gh.json("gh", "api", f"repos/{repo}/actions/jobs/{r['id']}") or {}
             run = gh.json("gh", "api", f"repos/{repo}/actions/runs/{job['run_id']}") or {}
-            past = gh.json("gh", "api", f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?status=success&per_page=10") or {}
         except (SystemExit, ValueError, KeyError, TypeError):
             return None
-        return run.get("name") or job.get("workflow_name"), usual_minutes(past.get("workflow_runs"))
+        return run.get("name") or job.get("workflow_name"), (usual_of_workflow(gh, run["workflow_id"]) if run.get("workflow_id") else None)
     return None
 
 
@@ -227,38 +235,112 @@ def twin_words(sha, twins, merged):
 
 
 POLL_SECONDS = 20
+GRACE_SECONDS = 90          # how long a fresh head is given for the push run its production branch usually gets to appear
+FRESH_MINUTES = 10          # a head committed this recently may still get its push run
 
 
 def sleep(seconds):
     time.sleep(seconds)
 
 
-def wait_for_deploy_jobs(gh, sha, dry=False):
-    """No two deploys at once: while a check run of `sha` named like a deploy job ([deploy] ci_deploy_jobs) has not finished,
-    wait for it (up to the deploy timeout); a deploy job that failed refuses. A dry run only says it would wait."""
+def actions_list(gh, path, key):
+    """The list under `key` of an Actions API answer (`repos/<repo>/<path>`), or None when it cannot be read."""
+    try:
+        answer = gh.json("gh", "api", f"repos/{cfg().repo}/{path}")
+        return (answer or {}).get(key) or []
+    except (SystemExit, ValueError, AttributeError):
+        return None
+
+
+def deploying_workflows(gh, sha):
+    """{workflow id: name} of the workflows whose last completed push run on production (on another commit than `sha`) had a job named
+    like a deploy job (`[deploy] ci_deploy_jobs`): the project's own CI deploys on a push. {} when none, or when Actions cannot be read."""
     c = cfg()
-    jobs = deploy_jobs(pending_runs(counted_runs(*ci_of(gh, sha)[1:])), c.deploy_ci_jobs)
-    if not jobs:
-        return
-    print(f"1. waiting for {names(jobs)} on {sha[:7]}, a deploy job of the project's own CI ({run_words(usual_run(gh, jobs))}): "
-          f"no two deploys at once", flush=True)
-    if dry:
-        print("dry-run: the deploy would wait for it to finish")
-        return
-    deadline = time.monotonic() + c.deploy_timeout_minutes * 60
-    while jobs:
-        if time.monotonic() > deadline:
-            raise CiRefused(f"{names(jobs)} still running on {sha[:7]} after {c.deploy_timeout_minutes:g} minutes: a deploy of the project's "
-                            f"own CI is under way; wait for it, then saani deploy again")
+    found, seen = {}, set()
+    for r in actions_list(gh, f"actions/runs?branch={c.production}&event=push&status=completed&per_page=20", "workflow_runs") or []:
+        wid = r.get("workflow_id")
+        if wid in seen or r.get("head_sha") == sha or r.get("id") is None:
+            continue
+        seen.add(wid)
+        if deploy_jobs(actions_list(gh, f"actions/runs/{r['id']}/jobs?per_page=100", "jobs") or [], c.deploy_ci_jobs):
+            found[wid] = r.get("name") or str(wid)
+    return found
+
+
+def deploys_on(gh, sha, habits):
+    """What of the project's own CI deploys `sha` now or is about to: (words, what to time, missing) where `words` names the deploy
+    jobs not finished (check runs, Actions jobs, or a run whose deploy job is not created yet) and `missing` the workflows of `habits`
+    (deploying_workflows) with no run on `sha` yet; what to time is a workflow id, else the deploy check runs not finished. Raises Stop
+    when a deploy job of it failed: no deploy over a failed one."""
+    c = cfg()
+    _, checks, skipped = ci_of(gh, sha)
+    runs = deploy_jobs(counted_runs(checks, skipped), c.deploy_ci_jobs)
+    failed = [str(r.get("name")) for r in failed_runs(runs)]
+    words = [str(r.get("name")) for r in pending_runs(runs)]
+    timed = None
+    head_runs = actions_list(gh, f"actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
+    for r in head_runs or []:
+        if r.get("status") == "completed" or r.get("id") is None:
+            continue
+        jobs = deploy_jobs(actions_list(gh, f"actions/runs/{r['id']}/jobs?per_page=100", "jobs") or [], c.deploy_ci_jobs)
+        failed += [str(j.get("name")) for j in failed_runs(jobs) if str(j.get("name")) not in failed]
+        open_jobs = [str(j.get("name")) for j in pending_runs(jobs)]
+        if open_jobs or (not jobs and r.get("workflow_id") in habits):
+            timed = timed or r.get("workflow_id")
+        words += [n for n in open_jobs if n not in words]
+        if not jobs and r.get("workflow_id") in habits:
+            words.append(f"{r.get('name') or habits[r['workflow_id']]} (its deploy job is not created yet)")
+    if failed:
+        raise Stop(f"the deploy job {', '.join(failed)} of the project's own CI did not pass on {sha[:7]}: read its log, fix, then saani "
+                   f"deploy again")
+    present = {r.get("workflow_id") for r in head_runs or []}
+    missing = [] if head_runs is None else [w for w in habits if w not in present]
+    return words, timed or [r for r in pending_runs(runs)], missing
+
+
+def fresh(gh, sha):
+    """True when `sha` was committed less than FRESH_MINUTES ago (its push run may not have appeared yet)."""
+    try:
+        when = int(gh.read("git", "log", "-1", "--format=%ct", sha, check=False) or "")
+    except (ValueError, SystemExit):
+        return False
+    return datetime.datetime.now(datetime.timezone.utc).timestamp() - when < FRESH_MINUTES * 60
+
+
+def wait_for_deploys(gh, sha, dry=False):
+    """No two deploys at once: while the project's own CI deploys `sha` or is about to (deploys_on), wait for it, up to the deploy timeout.
+    A fresh head is given GRACE_SECONDS for the push run its production branch usually gets. Raises Stop (never skipped by --skip-ci) on a
+    failed deploy job or the timeout. A dry run says what it would wait for and waits for nothing."""
+    c = cfg()
+    habits = deploying_workflows(gh, sha)
+    young = bool(habits) and fresh(gh, sha)
+    start = time.monotonic()
+    said = gave_up = False
+    while True:
+        words, timed, missing = deploys_on(gh, sha, habits)
+        if missing and (gave_up or not young or time.monotonic() - start > GRACE_SECONDS):
+            if young and not gave_up:
+                print(f"4. no run of {', '.join(habits[w] for w in missing)} appeared on {sha[:7]} within {GRACE_SECONDS} s: going on")
+            gave_up, missing = young, []
+        todo = words + [f"{habits[w]} (its run has not started yet)" for w in missing]
+        if not todo:
+            if said:
+                print(f"4. the project's own CI no longer deploys {sha[:7]}: going on")
+            return
+        if not said:
+            if isinstance(timed, list):
+                usual = (usual_run(gh, timed) or (None, None))[1] if timed else (usual_of_workflow(gh, missing[0]) if missing else None)
+            else:
+                usual = usual_of_workflow(gh, timed)
+            print(f"4. {'the deploy would wait' if dry else 'waiting'} for {', '.join(todo)} on {sha[:7]}: the project's own CI deploying it"
+                  + (f" (usually about {usual} min)" if usual else "") + "; no two deploys at once", flush=True)
+            said = True
+            if dry:
+                return
+        if time.monotonic() - start > c.deploy_timeout_minutes * 60:
+            raise Stop(f"{', '.join(todo)} still running on {sha[:7]} after {c.deploy_timeout_minutes:g} minutes: the project's own CI is "
+                       f"deploying; wait for it, then saani deploy again")
         sleep(POLL_SECONDS)
-        _, checks, skipped = ci_of(gh, sha)
-        runs = deploy_jobs(counted_runs(checks, skipped), c.deploy_ci_jobs)
-        bad = failed_runs(runs)
-        if bad:
-            raise CiRefused(f"the deploy job {names(bad)} of the project's own CI did not pass on {sha[:7]}: read its log, fix, then saani "
-                            f"deploy again")
-        jobs = pending_runs(runs)
-    print(f"1. the project's own deploy job finished on {sha[:7]}: going on")
 
 
 def production_head(gh):
@@ -269,7 +351,7 @@ def production_head(gh):
     return gh.read("git", "rev-parse", f"origin/{c.production}")
 
 
-def step_ci(gh, sha, dry=False):
+def step_ci(gh, sha):
     """Step 1: the CI of the production head `sha`. Raises CiRefused when it is not green, on itself or through a parent with its tree."""
     c = cfg()
     state, checks, skipped = ci_of(gh, sha)
@@ -295,14 +377,14 @@ def step_ci(gh, sha, dry=False):
             print("1. " + pnote)
         print(f"1. CI: {sha[:7]} is a {'merge ' if merged else ''}commit with the tree of {parent[:7]}, where {c.ci_status_context} is "
               f"success and no check run failed or is pending: the same content, already proven"
-              + (f"; still running on {sha[:7]}: {names(pending)} (not waited for, unless a deploy job)" if pending else ""))
-        wait_for_deploy_jobs(gh, sha, dry)
+              + (f"; still running on {sha[:7]}: {names(pending)} (not waited for; a deploy job of it is, before the deploy)" if pending else ""))
         return sha
     why = twin_words(sha, twins, merged)
     if pending or state == "pending":
-        running = names(pending) if pending else f"{c.ci_status_context} is pending"
-        raise CiRefused(f"CI still running on {sha[:7]}, the head of {c.production} ({running}; a check run has not finished; "
-                        f"{run_words(usual_run(gh, pending))}), and {why}: wait for it, then saani deploy again")
+        running = (f"{names(pending)}: a check run has not finished; {run_words(usual_run(gh, pending))}" if pending
+                   else f"{c.ci_status_context} is pending")
+        raise CiRefused(f"CI still running on {sha[:7]}, the head of {c.production} ({running}), and {why}: wait for it, then saani deploy "
+                        f"again")
     raise CiRefused(f"no {c.ci_status_context} status on {sha[:7]}, the head of {c.production}, and it is not a merge of a green commit with the "
                     f"same content ({why}): production holds something CI has not seen. Open a new {c.integration} -> {c.production} pull "
                     f"request (saani ci pr), merge it (saani merge), then saani deploy again")
@@ -555,7 +637,7 @@ def run(args):
         sha = production_head(gh)
         skipped = None
         try:
-            step_ci(gh, sha, getattr(args, "dry_run", False))
+            step_ci(gh, sha)
             if why is not None:
                 print("1. --skip-ci not needed: the CI gate passed, nothing was skipped")
         except CiRefused as e:
@@ -566,6 +648,7 @@ def run(args):
         found = step_issues(gh, sha)
         loaded = step_key(getattr(args, "dry_run", False))
         step_checks(sha)
+        wait_for_deploys(gh, sha, getattr(args, "dry_run", False))
         if getattr(args, "dry_run", False):
             print("dry-run: would deploy with: " + " ".join(expand(c.deploy_command, True, sha))
                   + (" (CI gate skipped: --skip-ci)" if skipped else ""))

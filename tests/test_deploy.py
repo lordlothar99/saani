@@ -40,6 +40,7 @@ class FakeGh:
         self.annotations = {}                     # check run id -> its annotations
         self.jobs = {}                            # Actions job id (= check run id) -> the job
         self.actions = {}                         # other Actions API paths (after repos/<repo>/) -> the answer
+        self.commit_time = ""                     # the head's commit time (%ct): "" reads as not fresh
         self.later_checks = []                    # the head's check runs at the reads after the first (a run that goes on), the last kept
 
     def read(self, *cmd, check=True):
@@ -51,6 +52,8 @@ class FakeGh:
             return self.trees.get(rev, "tree-" + rev)
         if cmd[:3] == ("git", "rev-list", "--parents"):
             return " ".join([SHA, *self.parents])
+        if cmd[:3] == ("git", "log", "-1"):
+            return self.commit_time
         if cmd[:2] == ("git", "log"):
             assert cmd[-1] == f"prod..{SHA}"
             return self.log
@@ -69,7 +72,7 @@ class FakeGh:
         if cmd[:2] == ("gh", "api") and "/actions/jobs/" in cmd[2]:
             return self.jobs[int(cmd[2].rsplit("/", 1)[1])]
         if cmd[:2] == ("gh", "api") and "/actions/" in cmd[2]:
-            return self.actions["actions/" + cmd[2].split("/actions/", 1)[1]]
+            return self.actions.get("actions/" + cmd[2].split("/actions/", 1)[1], {})
         if cmd[:2] == ("gh", "api") and f"/commits/{SHA}/check-runs" in cmd[2] and self.later_checks:
             if [c[2] for c in self.calls].count(cmd[2]) > 1:       # the first read gives self.checks, each later one the next answer
                 self.checks = self.later_checks.pop(0) if len(self.later_checks) > 1 else self.later_checks[0]
@@ -458,10 +461,10 @@ def test_the_deploy_waits_for_the_deploy_job_of_the_push_run(world, cfg, capsys,
                              push_run((201, "Repo checks", "in_progress", None), (202, "Deploy interface", "completed", "success"))]
     assert deploy.run(args()) == 0
     out = capsys.readouterr().out
-    assert ("waiting for Deploy interface on ccccccc, a deploy job of the project's own CI (the run Push checks (usually about 6 min)): "
-            "no two deploys at once") in out
-    assert "the project's own deploy job finished on ccccccc" in out
-    assert out.index("deploy job finished") < out.index("4. deploying")
+    assert ("4. waiting for Deploy interface on ccccccc: the project's own CI deploying it (usually about 6 min); no two deploys at once"
+            in out)
+    assert "4. the project's own CI no longer deploys ccccccc: going on" in out
+    assert out.index("3. no [deploy] dry_run") < out.index("4. waiting") < out.index("no longer deploys") < out.index("4. deploying")
     assert len(no_sleep) == 2 and world.gh.wrote("git", "tag")
 
 
@@ -491,8 +494,76 @@ def test_a_dry_run_says_it_would_wait_for_the_deploy_job(world, cfg, capsys, no_
     world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
     assert deploy.run(args(dry=True)) == 0
     out = capsys.readouterr().out
-    assert "waiting for Deploy interface" in out and "dry-run: the deploy would wait for it to finish" in out
+    assert "4. the deploy would wait for Deploy interface on ccccccc" in out and "4. waiting" not in out
     assert no_sleep == []
+
+
+HABIT = {"actions/runs?branch=main&event=push&status=completed&per_page=20": {"workflow_runs": [
+             {"id": 800, "workflow_id": 31, "name": "Push checks", "head_sha": "9" * 40}]},
+         "actions/runs/800/jobs?per_page=100": {"jobs": [{"name": "Repo checks", "status": "completed", "conclusion": "success"},
+                                                         {"name": "Deploy interface", "status": "completed", "conclusion": "success"}]}}
+
+
+def test_a_push_run_whose_deploy_job_is_not_created_yet_is_waited_for(world, capsys, no_sleep):
+    merge_commit_head(world)
+    world.gh.checks = push_run((201, "Repo checks", "in_progress", None))       # the deploy job `needs` it: no check run for it yet
+    running = {"workflow_runs": [{"id": 901, "workflow_id": 31, "name": "Push checks", "status": "in_progress"}]}
+    done = {"workflow_runs": [{"id": 901, "workflow_id": 31, "name": "Push checks", "status": "completed"}]}
+    answers = [running, running, done]
+    world.gh.actions = dict(HABIT)
+    world.gh.actions["actions/runs/901/jobs?per_page=100"] = {"jobs": [{"name": "Repo checks", "status": "in_progress"}]}
+    real = world.gh.json
+
+    def json(*cmd):
+        if cmd[:2] == ("gh", "api") and cmd[2].endswith(f"actions/runs?head_sha={SHA}&per_page=100"):
+            world.gh.calls.append(cmd)
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+        return real(*cmd)
+    world.gh.json = json
+    assert deploy.run(args()) == 0
+    out = capsys.readouterr().out
+    assert "waiting for Push checks (its deploy job is not created yet) on ccccccc" in out
+    assert len(no_sleep) == 2 and out.index("no longer deploys") < out.index("4. deploying")
+
+
+def test_a_fresh_head_is_given_a_grace_for_its_push_run_to_appear(world, cfg, capsys, monkeypatch):
+    merge_commit_head(world)
+    cfg.deploy_timeout_minutes = 5                       # longer than the grace, as the default 30 is
+    world.gh.actions = dict(HABIT)                       # the last push to main deployed; nothing runs on the head yet
+    world.gh.commit_time = str(int(deploy.datetime.datetime.now(deploy.datetime.timezone.utc).timestamp()))
+    clock = iter(range(0, 10_000, 30))
+    monkeypatch.setattr(deploy.time, "monotonic", lambda: next(clock))
+    naps = []
+    monkeypatch.setattr(deploy, "sleep", naps.append)
+    assert deploy.run(args()) == 0
+    out = capsys.readouterr().out
+    assert "waiting for Push checks (its run has not started yet) on ccccccc" in out
+    assert out.count("no run of Push checks appeared on ccccccc within 90 s: going on") == 1 and naps
+    assert deploy.run(args(dry=True)) == 0
+    assert "4. the deploy would wait for Push checks (its run has not started yet)" in capsys.readouterr().out
+    world.gh.commit_time = "1"                           # an old head: no grace, no wait
+    naps.clear()
+    assert deploy.run(args()) == 0
+    assert "has not started yet" not in capsys.readouterr().out and naps == []
+
+
+def test_skip_ci_does_not_skip_the_wait_for_the_projects_own_deploy(world, capsys, no_sleep):
+    merge_commit_head(world, same_tree=False)
+    world.gh.checks = push_run((202, "Deploy interface", "in_progress", None))
+    world.gh.later_checks = [push_run((202, "Deploy interface", "in_progress", None)),
+                             push_run((202, "Deploy interface", "completed", "failure"))]
+    assert deploy.run(args(skip_ci="GitHub is down")) == 1
+    out = capsys.readouterr().out
+    assert "CI gate SKIPPED" in out and "4. waiting for Deploy interface" in out
+    assert "the deploy job Deploy interface of the project's own CI did not pass" in out
+    assert not world.gh.wrote("git", "tag")
+
+
+def test_a_pending_status_alone_does_not_claim_a_check_run_is_running(world, capsys, no_sleep):
+    world.gh.status = {"statuses": [{"context": "saani/ci", "state": "pending"}]}
+    assert deploy.run(args()) == 1
+    out = capsys.readouterr().out
+    assert "(saani/ci is pending)" in out and "a check run has not finished" not in out
 
 
 def test_ci_deploy_jobs_names_the_jobs_waited_for(world, cfg, capsys, no_sleep):
