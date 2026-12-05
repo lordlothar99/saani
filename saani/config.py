@@ -56,6 +56,7 @@ class Config:
     deploy_key_prompt: str = "auto"              # how `saani deploy` gets the key into the SSH agent: auto (dialog, terminal window, own command), gui, terminal, agent
     deploy_timeout_minutes: float = 30
     deploy_environment: str = "production"       # the GitHub Deployment's environment, recorded by `saani deploy`
+    deploy_ci_jobs: str = "deploy"               # a regex: the jobs (check runs, Actions jobs) of the project's own CI that deploy; `saani deploy` waits for them
     version_file: str = ""                       # the file whose version a merged pull request may change: then `saani merge` creates the GitHub release; empty: never
     close_on_release: bool = False               # no [deploy] command: the release `saani merge` creates is the deploy, so it closes the issues the release carries
     board_port: int = 8771
@@ -182,7 +183,7 @@ def from_toml(data, root, base=None):
             ("land", "lock_stale_hours"): "lock_stale_hours", ("land", "push_attempts"): "push_attempts",
             ("deploy", "paths"): "deploy_paths", ("deploy", "command"): "deploy_command", ("deploy", "dry_run"): "deploy_dry_run",
             ("deploy", "checks"): "deploy_checks", ("deploy", "log_ok"): "deploy_log_ok", ("deploy", "key"): "deploy_key", ("deploy", "key_prompt"): "deploy_key_prompt",
-            ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
+            ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "ci_deploy_jobs"): "deploy_ci_jobs", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
             ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
@@ -259,6 +260,11 @@ def from_toml(data, root, base=None):
     flat["reference_clones"] = tuple(clones)
     if not isinstance(flat.get("deploy_folder", ""), str):
         raise SystemExit(f"{FILE}: [deploy] folder must be a path (a string)")
+    jobs = flat.get("deploy_ci_jobs", "deploy")
+    try:
+        re.compile(jobs if isinstance(jobs, str) else "(")
+    except re.error:
+        raise SystemExit(f'{FILE}: [deploy] ci_deploy_jobs must be a regex (a string), e.g. "deploy"') from None
     cfg = Config(**flat, root=pathlib.Path(root), base=pathlib.Path(base or root))
     cfg.folders = {k: resolve_folder(v, cfg.base) for k, v in cfg.folders.items()}
     if "/" not in cfg.repo:

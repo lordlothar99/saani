@@ -65,7 +65,8 @@ def refusal(pr, status, checks, skipped=()):
     if state is None:
         return f"no {c.ci_status_context} status on {sha}, the head of #{n}: run saani ci pr"
     if state == "pending":
-        return f"CI still running on {sha} ({c.ci_status_context} is pending): wait for it, then run saani merge again"
+        return (f"CI still running on {sha} ({c.ci_status_context} is pending): wait for it, then run saani merge again; if the run "
+                f"has already ended, saani ci pr posts its result (no new run)")
     if state != "success":
         return f"CI is red on {sha} ({c.ci_status_context}: {state}): fix it, land, then run saani ci pr"
     return check_runs_problem(checks, sha, skipped)

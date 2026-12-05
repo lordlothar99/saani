@@ -374,3 +374,355 @@ def test_a_pull_request_that_is_not_merged_relabels_nothing(jobs, capsys):
     gh = FakeMergeGh({("pr", "view"): {"state": "OPEN"}, ("workflow", "list"): []})
     assert fci.cmd_merged(gh, 30) == 1 and gh.written == []
     assert "not merged" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- #176: the status left pending after the run ended
+
+HEAD = "abc123"
+CREATED, ENDED = "2026-03-02T10:00:00Z", "2026-03-02T10:24:30Z"        # invented: a 25-minute run
+PENDING_GH = {"statuses": [{"context": "saani/ci", "state": "pending", "description": "running on GitHub Actions"}]}
+PENDING_PC = {"statuses": [{"context": "saani/ci", "state": "pending", "description": "running on the owner's PC"}]}
+SUCCESS = {"statuses": [{"context": "saani/ci", "state": "success", "description": "passed on GitHub Actions in 25 min"}]}
+STEPS = [{"steps": [1]}]
+
+
+def gh_run(status="completed", conclusion="success", sha=HEAD, event="workflow_dispatch"):
+    return {"databaseId": 47, "headSha": sha, "event": event, "createdAt": CREATED, "url": "https://run/47",
+            "status": status, "conclusion": conclusion}
+
+
+def view(status="completed", conclusion="success", jobs=STEPS):
+    return {"status": status, "conclusion": conclusion, "jobs": jobs, "createdAt": CREATED, "updatedAt": ENDED}
+
+
+class StatusGh(FakeGh):
+    """FakeGh that also answers the commit's combined status, the CI workflow's runs and a run's views (one per read, the last repeats;
+    an exception in the list is raised, as a failed gh read)."""
+
+    def __init__(self, combined, runs, views=None):
+        super().__init__(True)
+        self.combined, self.runs, self.views = combined, runs, list(views or [view()])
+
+    def answer(self, what):
+        return what() if callable(what) else what
+
+    def json(self, *cmd):
+        self.calls.append(cmd)
+        if cmd[:3] == ("gh", "pr", "list"):
+            return [{"number": 7, "headRefOid": HEAD}]
+        if cmd[:2] == ("gh", "api") and cmd[2].endswith(f"commits/{HEAD}/status"):
+            return self.answer(self.combined)
+        if cmd[:3] == ("gh", "run", "list"):
+            return self.answer(self.runs)
+        if cmd[:3] == ("gh", "run", "view"):
+            v = self.views.pop(0) if len(self.views) > 1 else self.views[0]
+            if isinstance(v, BaseException):
+                raise v
+            return v
+        return None
+
+
+def resume_world(monkeypatch, run, where="cloud"):
+    fci.cfg().ci_where = where
+    statuses, logged, watched, finishers = [], [], [], []
+    monkeypatch.setattr(fci, "is_public", lambda r: True)
+    monkeypatch.setattr(fci, "refused_this_month", lambda r: False)
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", lambda *a: statuses.append(("dispatched",)) or ("passed", "https://run/new", 25))
+    monkeypatch.setattr(fci.subprocess, "run", lambda cmd, **k: watched.append(cmd))
+    monkeypatch.setattr(fci.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fci, "set_status", lambda r, sha, state, text, url=None: statuses.append((state, text, url)))
+    monkeypatch.setattr(fci, "start_finisher", lambda *a: finishers.append(a))
+    monkeypatch.setattr(fci, "log", logged.append)
+    monkeypatch.setattr(fci, "comment_in_pr", lambda *a: None)
+    return statuses, logged, watched, finishers
+
+
+def test_a_head_left_pending_with_a_finished_github_run_gets_that_runs_result_and_no_new_run(monkeypatch):
+    """The run succeeded, saani/ci stayed pending, and only a new full run on the same commit moved it on. Now `ci pr` posts the finished
+    run's result."""
+    statuses, logged, watched, finishers = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]))
+    assert fci.cmd_pr(run) == 0
+    assert ("dispatched",) not in statuses and not watched and not finishers   # no new run, nothing to watch: the run is over
+    assert statuses == [("success", statuses[0][1], "https://run/47")] and "25 min" in statuses[0][1] and "resumed" in statuses[0][1]
+    assert logged[-1]["result"] == "passed" and logged[-1]["place"] == "github"
+
+
+def test_a_head_left_pending_with_a_failed_github_run_gets_its_failure(monkeypatch):
+    run = StatusGh(PENDING_GH, [gh_run(conclusion="failure")], [view(conclusion="failure")])
+    statuses, *_ = resume_world(monkeypatch, run)
+    assert fci.cmd_pr(run) == 1 and statuses[-1][0] == "failure" and ("dispatched",) not in statuses
+
+
+def test_a_github_run_still_going_on_the_head_is_watched_with_a_finisher_and_not_started_again(monkeypatch):
+    run = StatusGh(PENDING_GH, [gh_run(status="in_progress", conclusion=None)])
+    statuses, _, watched, finishers = resume_world(monkeypatch, run)
+    assert fci.cmd_pr(run) == 0
+    assert ("dispatched",) not in statuses and watched and watched[0][:4] == ["gh", "run", "watch", "47"]
+    assert finishers == [(HEAD, CREATED, 7, "dev", finishers[0][4])]           # this command may be stopped too
+
+
+def test_a_finished_run_is_taken_even_when_a_new_run_would_go_to_the_pc(monkeypatch):
+    run = StatusGh(PENDING_GH, [gh_run()])
+    statuses, logged, *_ = resume_world(monkeypatch, run)
+    monkeypatch.setattr(fci, "is_public", lambda r: False)
+    monkeypatch.setattr(fci, "current_budget", lambda r: fci.budget(1990, DAY))     # 10 minutes left: a new run would go to the PC
+    assert fci.cmd_pr(run) == 0 and logged[-1]["place"] == "github" and statuses[-1][0] == "success"
+
+
+@pytest.mark.parametrize("combined, runs", [
+    (SUCCESS, [gh_run()]),                                       # already posted: the owner asks for a new run
+    (PENDING_PC, [gh_run()]),                                    # the PC's run was stopped: an old GitHub run is not its result
+    ({"statuses": []}, [gh_run()]),                              # no status at all
+    (PENDING_GH, [gh_run(sha="other")]),                         # the run is on another commit
+    (PENDING_GH, [gh_run(event="push")]),                        # not the CI's own dispatch
+    (PENDING_GH, [gh_run(conclusion="cancelled")]),              # cancelled by hand: its "failure" is not the commit's result
+    (PENDING_GH, [gh_run(conclusion="timed_out")]),
+    (None, [gh_run()]),                                          # the status cannot be read: a fresh run is the safe side
+])
+def test_anything_else_starts_a_new_run(monkeypatch, combined, runs):
+    statuses, *_ = resume_world(monkeypatch, run := StatusGh(combined, runs))
+    assert fci.cmd_pr(run) == 0 and ("dispatched",) in statuses
+
+
+def test_local_and_pc_never_read_the_status_nor_the_runs(monkeypatch):
+    for where, forced in (("local", False), ("cloud", True)):
+        statuses, logged, *_ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]), where)
+        assert fci.cmd_pr(run, force_pc=forced) == 0 and logged[-1]["place"] == "pc"
+        assert not [c for c in run.calls if c[:3] == ("gh", "run", "list") or "/status" in " ".join(c)]
+
+
+# ---- watch: a result only for a run GitHub says is completed
+
+def test_a_watch_that_stops_early_is_not_a_failure_the_run_is_watched_again(monkeypatch):
+    """`gh run watch` ended 20 minutes into a run that then passed (a network drop): the run was read as failed and a red status posted
+    on a green commit."""
+    resume_world(monkeypatch, None)
+    run = StatusGh(PENDING_GH, [], [view("in_progress", None), SystemExit("HTTP 502"), view()])
+    watched = []
+    monkeypatch.setattr(fci.subprocess, "run", lambda cmd, **k: watched.append(cmd))
+    assert fci.watch(run, gh_run(status="in_progress", conclusion=None)) == ("passed", "https://run/47", 25)
+    assert len(watched) == 3                                     # watched again after the early stop and after the failed read
+
+
+def test_a_run_that_never_ends_is_unfinished_and_nothing_is_posted(monkeypatch):
+    _, logged, *_ = resume_world(monkeypatch, None)
+    ticks = iter(range(0, 10**9, 3600))
+    run = StatusGh(PENDING_GH, [], [view("in_progress", None)])
+    assert fci.watch(run, gh_run(status="in_progress", conclusion=None), hours=2, clock=lambda: next(ticks))[0] == "unfinished"
+    assert "has not ended" in logged[-1]["error"]
+    with pytest.raises(SystemExit, match="stays pending"):
+        fci.finish_pr(run, {"number": 7, "headRefOid": HEAD}, "pr-ci", "github", "why", "unfinished", "https://run/47", 120)
+
+
+def test_a_failed_read_of_the_runs_is_asked_again(monkeypatch):
+    resume_world(monkeypatch, None)
+    answers = iter([SystemExit("HTTP 502"), [gh_run(status="queued", conclusion=None)]])
+
+    def runs():
+        a = next(answers)
+        if isinstance(a, BaseException):
+            raise a
+        return a
+    assert fci.find_run(StatusGh(PENDING_GH, runs), HEAD, CREATED)["databaseId"] == 47
+
+
+# ---- the pending status: posted before a run, or no run
+
+def test_a_status_github_refuses_is_logged_shown_and_stops_with_what_to_do(monkeypatch, capsys):
+    logged = []
+    monkeypatch.setattr(fci, "log", logged.append)
+
+    class Refuses(FakeGh):
+        def write(self, *cmd):
+            raise SystemExit("HTTP 403: Resource not accessible")
+    assert fci.set_status(Refuses(True), HEAD, "success", "passed") == "HTTP 403: Resource not accessible"
+    assert logged[-1]["error"].startswith("HTTP 403") and "could not post saani/ci=success" in capsys.readouterr().err
+
+    statuses, logged, *_ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run()]))
+    monkeypatch.setattr(fci, "set_status", lambda *a, **k: "HTTP 403")
+    with pytest.raises(SystemExit) as e:
+        fci.cmd_pr(run)
+    assert "could not be posted: HTTP 403" in str(e.value) and "without a new run" in str(e.value)
+    assert logged[-1]["status_error"] == "HTTP 403"
+
+
+@pytest.mark.parametrize("where", ["github", "pc"])
+def test_a_pending_status_github_refuses_stops_ci_pr_before_any_run(monkeypatch, where):
+    statuses, *_ = resume_world(monkeypatch, run := StatusGh({"statuses": []}, []), "cloud" if where == "github" else "local")
+    ran = []
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ran.append("pc") or ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", lambda *a: ran.append("github") or ("passed", None, 25))
+    monkeypatch.setattr(fci, "set_status", lambda *a, **k: "HTTP 403" if a[2] == "pending" else None)
+    with pytest.raises(SystemExit, match="no run was started"):
+        fci.cmd_pr(run)
+    assert ran == []
+
+
+# ---- the finisher
+
+def finish_world(monkeypatch, combined, views=None, runs=None, **kw):
+    run = StatusGh(combined, [gh_run(status="in_progress", conclusion=None)] if runs is None else runs, views)
+    statuses, logged, watched, _ = resume_world(monkeypatch, run)
+    return fci.cmd_finish(run, HEAD, CREATED, 7, "dev", "public repository", grace=0, **kw), statuses, logged, watched
+
+
+def test_the_finisher_posts_the_result_when_ci_pr_ended_before_the_run(monkeypatch):
+    code, statuses, logged, watched = finish_world(monkeypatch, PENDING_GH)
+    assert code == 0 and watched and statuses == [("success", statuses[0][1], "https://run/47")]
+    assert logged[-1]["by"] == "ci finish"
+
+
+def test_the_finisher_does_nothing_when_ci_pr_posted_the_result(monkeypatch):
+    for combined in (SUCCESS, PENDING_PC):                     # posted, or `ci pr` went on to the PC after a refusal
+        code, statuses, logged, _ = finish_world(monkeypatch, combined)
+        assert code == 0 and statuses == [] and logged == []
+
+
+def test_the_finisher_marks_a_refused_run_so_the_next_ci_pr_takes_it(monkeypatch):
+    fci.cfg().ci_jobs = {"ci": {"minutes": 20, "heavy": True, "what": "the pull request CI"}}       # no `pr-ci` job
+    code, statuses, logged, _ = finish_world(monkeypatch, PENDING_GH, runs=[])
+    assert code == 1 and statuses[-1][0] == "failure" and "saani ci pr" in statuses[-1][1]
+    assert logged[-1]["result"] == "refused" and logged[-1]["job"] == "ci"
+
+
+def test_the_finisher_asks_an_unreadable_status_again_and_logs_when_it_gives_up(monkeypatch):
+    answers = iter([None, PENDING_GH])
+    code, statuses, *_ = finish_world(monkeypatch, lambda: next(answers))
+    assert code == 0 and statuses[-1][0] == "success"
+    code, statuses, logged, _ = finish_world(monkeypatch, None, tries=3)
+    assert code == 2 and statuses == [] and "could not be read" in logged[-1]["error"]
+
+
+def test_a_gh_error_the_finisher_cannot_get_past_is_logged_not_lost(monkeypatch):
+    monkeypatch.setattr(fci, "find_run", lambda *a, **k: (_ for _ in ()).throw(SystemExit("gh: not logged in")))
+    code, statuses, logged, _ = finish_world(monkeypatch, PENDING_GH)
+    assert code == 2 and statuses == [] and logged[-1]["error"] == "gh: not logged in" and logged[-1]["by"] == "ci finish"
+
+
+def test_ci_pr_starts_the_finisher_right_after_its_dispatch(monkeypatch):
+    started = []
+    monkeypatch.setattr(fci, "find_run", lambda *a, **k: None)
+    monkeypatch.setattr(fci, "start_finisher", lambda *a: started.append(a))
+    run = FakeGh(True)
+    assert fci.on_github(run, HEAD, "dev", 7, "public repository")[0] == "refused"
+    assert started and started[0][0] == HEAD and started[0][2:] == (7, "dev", "public repository")
+    dispatch = next(i for i, c in enumerate(run.calls) if c[:3] == ("gh", "workflow", "run"))
+    assert dispatch == len(run.calls) - 1                      # nothing asked of GitHub between the dispatch and the finisher
+
+
+class Popen:
+    def __init__(self, refuse_breakaway=False):
+        self.calls, self.refuse = [], refuse_breakaway
+
+    def __call__(self, argv, **kw):
+        if self.refuse and kw.get("creationflags", 0) & 0x01000000:
+            raise OSError("access denied")
+        self.calls.append((argv, kw))
+        return type("P", (), {"pid": 4242})()
+
+
+def test_the_finisher_goes_through_a_launcher_that_exits_so_a_kill_of_ci_pr_does_not_reach_it(monkeypatch):
+    popen = Popen()
+    assert fci.start_finisher(HEAD, CREATED, 7, "dev", "why", popen) == 4242
+    argv, _ = popen.calls[0]
+    assert argv[3:6] == ["ci", "finish", HEAD] and argv[-1] == "--launch" and argv[argv.index("--pr") + 1] == "7"
+    assert fci.launch_finisher(HEAD, CREATED, 7, "dev", "why", popen) == 0     # the launcher starts the finisher itself and returns
+    assert "--launch" not in popen.calls[1][0] and popen.calls[1][0][3:6] == ["ci", "finish", HEAD]
+    assert popen.calls[1][1]["stdout"].name.endswith("saani-ci-finish.log")
+
+
+def test_detached_has_no_window_its_own_group_and_leaves_the_job_when_it_may(tmp_path):
+    popen = Popen()
+    fci.detach(["x"], tmp_path / "f.log", popen, windows=True)
+    flags = popen.calls[0][1]["creationflags"]
+    assert flags & 0x08000000 and flags & 0x00000200 and flags & 0x01000000           # no window, new group, breakaway
+    popen = Popen(refuse_breakaway=True)
+    fci.detach(["x"], tmp_path / "f.log", popen, windows=True)
+    assert popen.calls and not popen.calls[0][1]["creationflags"] & 0x01000000         # the job allows no breakaway: inside it
+    popen = Popen()
+    fci.detach(["x"], tmp_path / "f.log", popen, windows=False)
+    assert popen.calls[0][1]["start_new_session"] is True
+
+
+def test_a_finisher_that_cannot_start_is_said_not_fatal(monkeypatch, capsys):
+    def broken(*a, **k):
+        raise OSError("no")
+    assert fci.start_finisher(HEAD, CREATED, 7, "dev", "why", broken) is None
+    assert "could not start the finisher" in capsys.readouterr().out
+
+
+def test_the_minutes_come_from_the_runs_own_times():
+    assert fci.run_minutes(CREATED, ENDED) == 25
+    assert fci.run_minutes(None, ENDED) is None and fci.run_minutes("x", "y") is None
+
+
+def test_finish_is_refused_without_its_arguments():
+    import argparse
+    args = argparse.Namespace(what="finish", job="not-a-sha", since=None, pr=None, head=None, why=None, launch=False, dry_run=False)
+    with pytest.raises(SystemExit, match="finish needs"):
+        fci.run_command(args)
+
+
+# ---- the second review: errors that do not clear, cancelled runs, the launcher
+
+ORIGINAL_ON_GITHUB = fci.on_github
+
+def test_reads_that_keep_failing_stop_the_watch_with_ghs_error_not_after_six_hours(monkeypatch):
+    _, logged, *_ = resume_world(monkeypatch, None)
+    run = StatusGh(PENDING_GH, [], [SystemExit("HTTP 404: Not Found")])
+    with pytest.raises(SystemExit, match="could not be read 10 times in a row: HTTP 404") as e:
+        fci.watch(run, gh_run(status="in_progress", conclusion=None))
+    assert "stays pending" in str(e.value) and "HTTP 404" in logged[-1]["error"]
+
+
+def test_runs_that_cannot_be_listed_are_not_a_refusal(monkeypatch):
+    resume_world(monkeypatch, None)
+
+    def runs():
+        raise SystemExit("HTTP 502")
+    with pytest.raises(SystemExit, match="could not be read: HTTP 502"):
+        fci.find_run(StatusGh(PENDING_GH, runs), HEAD, CREATED, tries=3)
+    assert fci.find_run(StatusGh(PENDING_GH, []), HEAD, CREATED, tries=3) is None          # listed, and not there: refused
+
+
+def test_ci_pr_stops_instead_of_moving_to_the_pc_when_the_runs_cannot_be_listed(monkeypatch):
+    statuses, *_ = resume_world(monkeypatch, run := StatusGh({"statuses": []}, []))
+    ran = []
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ran.append("pc") or ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", ORIGINAL_ON_GITHUB)  # the real one: dispatch, finisher, find_run
+    monkeypatch.setattr(fci, "find_run", lambda *a, **k: (_ for _ in ()).throw(SystemExit("the runs of ci.yml could not be read")))
+    with pytest.raises(SystemExit, match="could not be read"):
+        fci.cmd_pr(run)
+    assert ran == [] and statuses[-1][0] == "pending"           # left for the finisher, or the next ci pr
+
+
+def test_a_run_cancelled_while_watched_is_a_failure_that_says_so(monkeypatch):
+    statuses, *_ = resume_world(monkeypatch, None)
+    run = StatusGh(PENDING_GH, [], [view(conclusion="cancelled")])
+    assert fci.watch(run, gh_run(status="in_progress", conclusion=None))[0] == "cancelled"
+    assert fci.finish_pr(run, {"number": 7, "headRefOid": HEAD}, "pr-ci", "github", "why", "cancelled", "https://run/47", 9) == 1
+    assert statuses[-1][0] == "failure" and "cancelled or timed out" in statuses[-1][1] and "saani ci pr" in statuses[-1][1]
+
+
+def test_a_launcher_that_cannot_start_the_finisher_logs_it(monkeypatch):
+    _, logged, *_ = resume_world(monkeypatch, None)
+
+    def broken(*a, **k):
+        raise OSError("access denied")
+    assert fci.launch_finisher(HEAD, CREATED, 7, "dev", "why", broken) == 1
+    assert "could not start the finisher" in logged[-1]["error"] and logged[-1]["by"] == "ci finish"
+
+
+def test_the_finisher_logs_a_run_that_never_ends_and_posts_nothing(monkeypatch):
+    monkeypatch.setattr(fci, "watch", lambda *a, **k: ("unfinished", "https://run/47", 360))
+    code, statuses, logged, _ = finish_world(monkeypatch, PENDING_GH)
+    assert code == 2 and statuses == [] and logged[-1]["result"] == "unfinished"
+
+
+def test_a_resumed_run_that_never_ends_leaves_the_status_pending(monkeypatch):
+    statuses, logged, *_ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run(status="in_progress", conclusion=None)]))
+    monkeypatch.setattr(fci, "watch", lambda *a, **k: ("unfinished", "https://run/47", 360))
+    with pytest.raises(SystemExit, match="stays pending"):
+        fci.cmd_pr(run)
+    assert statuses == [] and logged[-1]["result"] == "unfinished"

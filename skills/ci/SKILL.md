@@ -18,7 +18,9 @@ argument-hint: "[status|sync|pr|place <job>|merged <pr>] [--dry-run]"
 
 `--dry-run` prints every write (dispatch, status, workflow switch) instead of doing it.
 
-1. Run `saani ci $ARGUMENTS` (or `saani ci status`). `pr` can take a while: start it in the background.
+1. Run `saani ci $ARGUMENTS` (or `saani ci status`). `pr` can take a while: start it in the background. If it is stopped before the
+   GitHub run ends, its detached finisher posts the result. A status left `pending` after the run ended: run `saani ci pr` again, and it
+   posts that run's result without starting a new run.
 2. Report the outcome. Red: say which job failed and why; never weaken a test to turn it green.
 
 ## Running saani
