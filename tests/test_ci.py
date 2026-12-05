@@ -662,3 +662,67 @@ def test_finish_is_refused_without_its_arguments():
     args = argparse.Namespace(what="finish", job="not-a-sha", since=None, pr=None, head=None, why=None, launch=False, dry_run=False)
     with pytest.raises(SystemExit, match="finish needs"):
         fci.run_command(args)
+
+
+# ---- the second review: errors that do not clear, cancelled runs, the launcher
+
+ORIGINAL_ON_GITHUB = fci.on_github
+
+def test_reads_that_keep_failing_stop_the_watch_with_ghs_error_not_after_six_hours(monkeypatch):
+    _, logged, *_ = resume_world(monkeypatch, None)
+    run = StatusGh(PENDING_GH, [], [SystemExit("HTTP 404: Not Found")])
+    with pytest.raises(SystemExit, match="could not be read 10 times in a row: HTTP 404") as e:
+        fci.watch(run, gh_run(status="in_progress", conclusion=None))
+    assert "stays pending" in str(e.value) and "HTTP 404" in logged[-1]["error"]
+
+
+def test_runs_that_cannot_be_listed_are_not_a_refusal(monkeypatch):
+    resume_world(monkeypatch, None)
+
+    def runs():
+        raise SystemExit("HTTP 502")
+    with pytest.raises(SystemExit, match="could not be read: HTTP 502"):
+        fci.find_run(StatusGh(PENDING_GH, runs), HEAD, CREATED, tries=3)
+    assert fci.find_run(StatusGh(PENDING_GH, []), HEAD, CREATED, tries=3) is None          # listed, and not there: refused
+
+
+def test_ci_pr_stops_instead_of_moving_to_the_pc_when_the_runs_cannot_be_listed(monkeypatch):
+    statuses, *_ = resume_world(monkeypatch, run := StatusGh({"statuses": []}, []))
+    ran = []
+    monkeypatch.setattr(fci, "on_pc", lambda sha: ran.append("pc") or ("passed", 4))
+    monkeypatch.setattr(fci, "on_github", ORIGINAL_ON_GITHUB)  # the real one: dispatch, finisher, find_run
+    monkeypatch.setattr(fci, "find_run", lambda *a, **k: (_ for _ in ()).throw(SystemExit("the runs of ci.yml could not be read")))
+    with pytest.raises(SystemExit, match="could not be read"):
+        fci.cmd_pr(run)
+    assert ran == [] and statuses[-1][0] == "pending"           # left for the finisher, or the next ci pr
+
+
+def test_a_run_cancelled_while_watched_is_a_failure_that_says_so(monkeypatch):
+    statuses, *_ = resume_world(monkeypatch, None)
+    run = StatusGh(PENDING_GH, [], [view(conclusion="cancelled")])
+    assert fci.watch(run, gh_run(status="in_progress", conclusion=None))[0] == "cancelled"
+    assert fci.finish_pr(run, {"number": 7, "headRefOid": HEAD}, "pr-ci", "github", "why", "cancelled", "https://run/47", 9) == 1
+    assert statuses[-1][0] == "failure" and "cancelled or timed out" in statuses[-1][1] and "saani ci pr" in statuses[-1][1]
+
+
+def test_a_launcher_that_cannot_start_the_finisher_logs_it(monkeypatch):
+    _, logged, *_ = resume_world(monkeypatch, None)
+
+    def broken(*a, **k):
+        raise OSError("access denied")
+    assert fci.launch_finisher(HEAD, CREATED, 7, "dev", "why", broken) == 1
+    assert "could not start the finisher" in logged[-1]["error"] and logged[-1]["by"] == "ci finish"
+
+
+def test_the_finisher_logs_a_run_that_never_ends_and_posts_nothing(monkeypatch):
+    monkeypatch.setattr(fci, "watch", lambda *a, **k: ("unfinished", "https://run/47", 360))
+    code, statuses, logged, _ = finish_world(monkeypatch, PENDING_GH)
+    assert code == 2 and statuses == [] and logged[-1]["result"] == "unfinished"
+
+
+def test_a_resumed_run_that_never_ends_leaves_the_status_pending(monkeypatch):
+    statuses, logged, *_ = resume_world(monkeypatch, run := StatusGh(PENDING_GH, [gh_run(status="in_progress", conclusion=None)]))
+    monkeypatch.setattr(fci, "watch", lambda *a, **k: ("unfinished", "https://run/47", 360))
+    with pytest.raises(SystemExit, match="stays pending"):
+        fci.cmd_pr(run)
+    assert statuses == [] and logged[-1]["result"] == "unfinished"

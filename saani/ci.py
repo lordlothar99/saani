@@ -45,6 +45,7 @@ GITHUB_PENDING = "running on GitHub Actions"     # the pending status of a GitHu
 FINISH_GRACE = 90                                # seconds the finisher leaves `ci pr` to post the result itself
 WATCH_HOURS = 6                                  # the longest a run is waited for (GitHub stops a job after 6 hours)
 RESUMABLE = ("success", "failure")               # the conclusions of a finished run whose result a resume posts
+FAILED_READS = 10                                # failed reads in a row after which a watch stops with gh's error
 
 
 def cfg():
@@ -274,26 +275,35 @@ def list_runs(run, limit=20):
 
 
 def find_run(run, sha, since, tries=60, pause=5):
-    """The workflow_dispatch run on `sha` created at or after `since`: it appears within seconds; waits at most `tries` x `pause` seconds."""
+    """The workflow_dispatch run on `sha` created at or after `since`: it appears within seconds; waits at most `tries` x `pause` seconds.
+    None when GitHub listed the runs and it is not there (refused); SystemExit with gh's error when the last read failed (not a refusal:
+    the run may be going)."""
+    error = None
     for _ in range(tries):
         time.sleep(pause)
         try:
             found = pick_run(list_runs(run, 10), sha, since)
         except (SystemExit, ValueError) as e:                # one failed read is not the end: the next poll asks again
-            print(f"reading the runs failed ({e}): asking again", flush=True)
+            error = str(e) or "gh failed"
+            print(f"reading the runs failed ({error}): asking again", flush=True)
             continue
+        error = None
         if found:
             return found
+    if error:
+        raise SystemExit(f"the runs of {cfg().ci_workflow} could not be read: {error}")
     return None
 
 
 def watch(run, found, pause=30, hours=WATCH_HOURS, clock=time.monotonic):
-    """Wait for the run `found` to end. Returns ('passed'|'failed'|'refused'|'unfinished', url, minutes). A result only for a run GitHub
-    says is completed: `gh run watch` can stop early (a network drop, an expired token) and a read can fail, so both are asked again after
-    `pause` seconds; 'unfinished' when the run has not ended after `hours` (then nothing is posted: the status stays pending)."""
+    """Wait for the run `found` to end. Returns ('passed'|'failed'|'cancelled'|'refused'|'unfinished', url, minutes). A result only for a
+    run GitHub says is completed: `gh run watch` can stop early (a network drop, an expired token) and a read can fail, so both are asked
+    again after `pause` seconds; 'unfinished' when the run has not ended after `hours` (then nothing is posted: the status stays pending).
+    `FAILED_READS` failed reads in a row stop it with gh's error (a deleted run, a lost login), logged. 'cancelled': a run cancelled or
+    timed out, not the commit's result."""
     c = cfg()
     start = clock()
-    view, done = {}, found.get("status") == "completed"
+    view, done, failed = {}, found.get("status") == "completed", 0
     while True:
         if not done:
             subprocess.run(["gh", "run", "watch", str(found["databaseId"]), "--repo", c.repo, "--interval", "30"], cwd=c.root,
@@ -302,8 +312,15 @@ def watch(run, found, pause=30, hours=WATCH_HOURS, clock=time.monotonic):
             view = run.json("gh", "run", "view", str(found["databaseId"]), "--repo", c.repo,
                             "--json", "status,conclusion,jobs,createdAt,updatedAt") or {}
         except (SystemExit, ValueError) as e:
+            failed += 1
+            if failed >= FAILED_READS:
+                log({"job": "watch", "run": found.get("databaseId"), "error": f"{failed} reads failed in a row: {e}"})
+                raise SystemExit(f"run {found['databaseId']} could not be read {failed} times in a row: {e}\n"
+                                 f"{c.ci_status_context} stays pending; once gh reads it again, saani ci pr posts its result")
             print(f"reading run {found['databaseId']} failed ({e}): asking again", flush=True)
             view = {}
+        else:
+            failed = 0
         if view.get("status") == "completed":
             break
         done = False
@@ -316,7 +333,9 @@ def watch(run, found, pause=30, hours=WATCH_HOURS, clock=time.monotonic):
         minutes = math.ceil((clock() - start) / 60)
     if refused_run(view.get("jobs")):
         return "refused", found.get("url"), minutes
-    return ("passed" if view.get("conclusion") == "success" else "failed"), found.get("url"), minutes
+    conclusion = view.get("conclusion")
+    result = "passed" if conclusion == "success" else "failed" if conclusion == "failure" else "cancelled"
+    return result, found.get("url"), minutes
 
 
 def finisher_argv(sha, since, number, head, why, launch=True):
@@ -354,8 +373,13 @@ def start_finisher(sha, since, number, head, why, popen=subprocess.Popen):
 
 
 def launch_finisher(sha, since, number, head, why, popen=subprocess.Popen):
-    """The launcher: start the finisher detached, then exit."""
-    pid = detach(finisher_argv(sha, since, number, head, why, launch=False), cfg().root / "build" / FINISH_LOG, popen)
+    """The launcher: start the finisher detached, then exit. A failure to start it is logged in build/saani-ci.json."""
+    try:
+        pid = detach(finisher_argv(sha, since, number, head, why, launch=False), cfg().root / "build" / FINISH_LOG, popen)
+    except OSError as e:
+        log({"job": pr_job(), "pr": number, "sha": sha, "by": "ci finish", "error": f"the launcher could not start the finisher: {e}"})
+        print(f"launch: could not start the finisher: {e}", flush=True)
+        return 1
     print(f"{datetime.datetime.now().isoformat(timespec='seconds')} launch: finisher {pid} for {sha[:7]}", flush=True)
     return 0
 
@@ -517,7 +541,9 @@ def finish_pr(run, pr, job, where, why, result, url, minutes, b=None, by="ci pr"
                          "pending; once it ends, saani ci pr posts its result")
     state = "success" if result == "passed" else "failure"
     place_text = "GitHub Actions" if where == "github" else "the PC"
-    error = set_status(run, sha, state, f"{result} on {place_text} in {minutes} min ({why})", url)
+    text = (f"the run on {place_text} was cancelled or timed out after {minutes} min: run saani ci pr again ({why})"
+            if result == "cancelled" else f"{result} on {place_text} in {minutes} min ({why})")
+    error = set_status(run, sha, state, text, url)
     log({"job": job, "pr": number, "sha": sha, "place": where, "why": why, "result": result, "minutes": minutes,
          "minutes_left_before": b["left"] if b else None, "by": by, **({"status_error": error} if error else {})})
     if error:

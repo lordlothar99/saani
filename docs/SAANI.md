@@ -218,7 +218,9 @@ account: the free minutes are one pool).
   goes to build/saani-ci-finish.log. The finisher waits for the same run and, 90 seconds after the run ends, posts the result if the
   status is still `pending` from that run. A run GitHub refused becomes a `failure` that says to run `saani ci pr` again.
 - A result is posted only for a run GitHub says is completed: a `gh run watch` that stops early, or a failed read, is asked again; a run
-  still going after 6 hours leaves the status `pending`, logged.
+  still going after 6 hours, or 10 failed reads in a row (a deleted run, a lost login), leave the status `pending`, logged, and `ci pr`
+  stops with gh's error. Runs that cannot be listed after the dispatch are not a refusal: `ci pr` stops instead of moving to the PC. A run
+  cancelled or timed out while watched becomes a `failure` that says so and asks for `saani ci pr` again.
 - A head left `pending` by a GitHub run gets that run's result from the next `saani ci pr`, or that run is watched (with a finisher) if it
   is still going: a commit's run is not run twice. A run that was cancelled or ended any other way than success or failure gets a new run.
 - `saani ci pr` stops before any run when GitHub refuses the `pending` status (a run whose result cannot be posted is spent for nothing).
