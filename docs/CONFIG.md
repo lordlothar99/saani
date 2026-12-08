@@ -27,7 +27,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | `[land]` | `generated` | `[]` | files rebuilt at landing, never by hand; a conflict there takes the integration copy |
 | | `rebuild` | `[]` | commands that rebuild them, in order (a list of command lists) |
 | | `frozen` | `{}` | `path = "mark"`: once the mark is in the first 2,000 characters of that file on the integration branch, no branch may change it |
-| | `lock_stale_hours` | `2` | a landing lock older than this is taken over |
+| | `lock_stale_hours` | `2` | a landing lock older than this is taken over (a lock whose process is gone is taken over at once) |
 | | `push_attempts` | `3` | how many times a landing merges again when the integration branch moved under it |
 | `[deploy]` | `command` | `[]` | the deploy, a command list, e.g. `["ssh", "-i", "{key}", "deploy@host", "deploy-prod", "{sha}"]`; `{key}`, `{sha}` (the commit checked, so the server deploys exactly it), `{python}`, `{root}` (the main checkout) and `{deploy_dir}` (the deploy checkout, see `folder`) are expanded. Empty: `saani deploy` refuses |
 | | `dry_run` | `[]` | the same with a dry-run flag (`{sha}` and `{python}` work, `{key}` too); empty: skipped. Use a gate on the server (docs/SAANI.md, "Deploy"), never a bare forced `command=` |

@@ -119,7 +119,7 @@ flowchart TB
   excepted, and so is every commit already on `origin/<production>`: history there is never rewritten, so a change made on production
   can come back to the integration branch; the worker's own commits still need them), and a change to a frozen file (`[land] frozen`) once its mark is on the integration branch.
 - **The lock** is a file in the repository's shared git folder (`.git/saani-landing.lock`), made atomically, so every worktree sees it. A
-  second landing waits (`--wait`, 60 minutes by default); a lock older than `lock_stale_hours` is taken over.
+  second landing waits (`--wait`, 60 minutes by default); a lock whose process is gone (no such pid, or a pid reused by a program that started later) is taken over at once, and `saani status` marks it dead; a lock older than `lock_stale_hours` is taken over too (a holder that hangs).
 - **Conflicts.** A conflict only in a generated file is solved by the landing (the integration copy, rebuilt next). Any other conflict stops
   the landing and releases the lock: the worker resolves it, commits, and lands again.
 - **Generated files** (`[land] generated`, rebuilt by `[land] rebuild`) are rebuilt at landing and committed there, so workers never commit

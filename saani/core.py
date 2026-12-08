@@ -29,7 +29,7 @@ Landing, step by step:
 1. the branch is a worker's, the worktree is clean, every commit of the branch carries the trailers; a frozen file (settings `[land]
    frozen`) whose mark is on the integration branch may not change;
 2. the lock: a file in the repository's shared git folder, made atomically; another landing waits for it (--wait, 60 min by default);
-   a lock older than `lock_stale_hours` is taken over;
+   a lock whose process is gone (no such pid, or a reused one) is taken over at once, one older than `lock_stale_hours` too;
 3. `git merge origin/<integration>`; a conflict only in generated files is solved by taking the integration copy, they are rebuilt next;
    any other conflict stops the landing, the lock is released, the worker resolves, commits and lands again;
 4. the generated files are rebuilt (settings `[land] rebuild`) and committed if they changed;
@@ -51,6 +51,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -159,6 +160,49 @@ def lock_is_stale(info, now, hours=None):
     return (now - started).total_seconds() > hours * 3600
 
 
+LOCK_START_SLACK = 5.0     # seconds: a holder starts before it writes its lock; a process that started later is another program on a reused pid
+
+
+def lock_holder_dead(info):
+    """True when the process that wrote the landing lock is gone: its pid runs nothing, or runs a program that started after the lock was
+    written (a reused pid). False when the lock has no pid or the start time cannot be read: age then decides (`lock_stale_hours`)."""
+    pid = (info or {}).get("pid")
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if not queue.alive(pid):
+        return True
+    from . import auto
+    began = auto.process_started(pid)
+    try:
+        written = datetime.datetime.fromisoformat(info["started"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return False
+    return began is not None and began > written + LOCK_START_SLACK
+
+
+def exit_on_signals():
+    """Make SIGTERM (and SIGBREAK, the Windows console close) end the landing like an interrupt, so its cleanup runs and the lock is
+    released. Returns the function that puts the old handlers back; nothing is changed outside the main thread."""
+    def stop_now(signum, frame):
+        raise SystemExit(f"the landing was stopped by signal {signum}: the lock is released")
+    old = {}
+    for name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        try:
+            if sig is not None:
+                old[sig] = signal.signal(sig, stop_now)
+        except (ValueError, OSError):
+            pass
+    return lambda: [signal.signal(sig, h) for sig, h in old.items()]
+
+
+def describe_holder(held):
+    """What a landing that waits waits for: the holder's branch, pid and start, and whether its process still runs."""
+    pid = held.get("pid")
+    state = "" if not isinstance(pid, int) else (", its process is gone" if lock_holder_dead(held) else ", its process is alive")
+    return f"{held.get('branch')} (pid {pid if pid is not None else '?'}, since {held.get('started')}{state})"
+
+
 def landing_summary(rows):
     """Landings, how many met a conflict, and the conflicts per landing."""
     done = [r for r in rows if r.get("result") == "landed"]
@@ -260,9 +304,14 @@ def take_lock(path, branch, now=None):
             held = read_lock(path)
             if held is None:                       # released meanwhile: try again
                 continue
-            if not held or not lock_is_stale(held, now):   # {} = being written by its holder
+            if not held:                           # {} = being written by its holder
                 return False
-            print(f"the landing lock of {held and held.get('branch')} is stale (over {cfg().lock_stale_hours} h): taken over")
+            if lock_holder_dead(held):
+                print(f"the landing lock of {held.get('branch')} was left by a dead process (pid {held.get('pid')}): taken over")
+            elif lock_is_stale(held, now):
+                print(f"the landing lock of {held.get('branch')} is stale (over {cfg().lock_stale_hours} h): taken over")
+            else:
+                return False
             path.unlink(missing_ok=True)
             continue
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -629,9 +678,10 @@ def cmd_land(args):
     while not take_lock(lock, branch):
         held = read_lock(lock) or {}
         if time.time() > deadline:
-            raise SystemExit(f"the landing lock is held by {held.get('branch')} since {held.get('started')}: try again later")
-        print(f"waiting for the landing of {held.get('branch')} (since {held.get('started')})")
+            raise SystemExit(f"the landing lock is held by {describe_holder(held)}: try again later")
+        print(f"waiting for the landing of {describe_holder(held)}")
         time.sleep(15)
+    restore_signals = exit_on_signals()
     started = time.time()
     row = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "branch": branch, "issue": int(m.group(2)),
            "conflicts": [], "auto_resolved": []}
@@ -669,6 +719,8 @@ def cmd_land(args):
     except BaseException:
         release_lock(lock, branch)
         raise
+    finally:
+        restore_signals()
     print(f"LANDED: {branch} -> {c.integration} at {row['head']} in {row['seconds']} s"
           + (f"; conflicts: {', '.join(row['conflicts'])}" if row["conflicts"] else ""))
     # Every step after the push runs before the worktree goes (its own saani files are deleted with it), and each one on its own:
@@ -1194,6 +1246,8 @@ def cmd_status(args):
         print(warning)
     if not getattr(args, "stats", False):
         held = read_lock(lock_path())                      # None: free; {}: there, but unreadable
+        if held:
+            held = {**held, "dead": lock_holder_dead(held)}
         folder = lock_path().parent / queue.QUEUE_DIR
         jobs = queue.jobs_in(folder) if folder.is_dir() else []
         busy = queue.read_json(folder / queue.RUNNER) if folder.is_dir() else None

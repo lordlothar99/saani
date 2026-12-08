@@ -63,14 +63,61 @@ def test_when_dev_moves_under_a_landing_its_tests_run_again_only_for_files_in_co
 
 def test_one_landing_at_a_time_and_a_stale_lock_is_taken_over(tmp_path):
     lock = tmp_path / core.LOCK_NAME
-    assert core.take_lock(lock, "task/1-a", NOW)
-    assert not core.take_lock(lock, "feat/2-b", NOW + datetime.timedelta(minutes=30))
+    now = datetime.datetime.now()                             # the holder is this live process
+    assert core.take_lock(lock, "task/1-a", now)
+    assert not core.take_lock(lock, "feat/2-b", now + datetime.timedelta(minutes=30))
     core.release_lock(lock, "feat/2-b")                       # only its holder releases it
     assert lock.exists()
-    assert core.take_lock(lock, "feat/2-b", NOW + datetime.timedelta(hours=core.cfg().lock_stale_hours, minutes=1))
+    assert core.take_lock(lock, "feat/2-b", now + datetime.timedelta(hours=core.cfg().lock_stale_hours, minutes=1))
     assert core.read_lock(lock)["branch"] == "feat/2-b"
     core.release_lock(lock, "feat/2-b")
     assert not lock.exists()
+
+
+def write_lock(path, pid, started):
+    path.write_text(json.dumps({"branch": "task/9-x", "pid": pid, "started": started.isoformat(timespec="seconds")}), encoding="utf-8")
+
+
+def test_a_lock_whose_process_is_gone_is_taken_over_at_once(tmp_path, monkeypatch, capsys):
+    lock = tmp_path / core.LOCK_NAME
+    write_lock(lock, 4242, datetime.datetime.now())
+    monkeypatch.setattr(core.queue, "alive", lambda pid: False)
+    assert core.take_lock(lock, "feat/2-b")
+    assert "left by a dead process (pid 4242): taken over" in capsys.readouterr().out
+    assert core.read_lock(lock)["branch"] == "feat/2-b"
+
+
+def test_a_lock_whose_process_lives_is_respected_until_it_is_stale(tmp_path, monkeypatch):
+    lock = tmp_path / core.LOCK_NAME
+    began = datetime.datetime.now() - datetime.timedelta(minutes=10)
+    write_lock(lock, 4242, began)
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: (began - datetime.timedelta(minutes=1)).timestamp())
+    assert not core.take_lock(lock, "feat/2-b")
+
+
+def test_a_reused_pid_counts_as_dead(tmp_path, monkeypatch):
+    lock = tmp_path / core.LOCK_NAME
+    written = datetime.datetime.now() - datetime.timedelta(hours=1)
+    write_lock(lock, 4242, written)
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: (written + datetime.timedelta(minutes=30)).timestamp())
+    assert core.lock_holder_dead(core.read_lock(lock))
+    assert core.take_lock(lock, "feat/2-b")
+
+
+def test_a_lock_without_a_pid_or_with_an_unreadable_start_is_judged_by_age(monkeypatch):
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: None)
+    assert not core.lock_holder_dead({"branch": "a", "started": "2026-11-21T14:00:00"})
+    assert not core.lock_holder_dead({"branch": "a", "pid": 4242, "started": "2026-11-21T14:00:00"})
+
+
+def test_a_waiting_landing_says_what_it_waits_for(monkeypatch):
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: None)
+    said = core.describe_holder({"branch": "task/9-x", "pid": 4242, "started": "2026-11-21T14:00:00"})
+    assert said == "task/9-x (pid 4242, since 2026-11-21T14:00:00, its process is alive)"
 
 
 def test_a_lock_being_written_is_never_taken_over(tmp_path):
