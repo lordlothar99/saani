@@ -234,3 +234,17 @@ def test_absolute_paths_stay_as_written():
     cfg = config.from_toml({"project": {"repo": "acme/webshop"}, "board": {"folders": {"deploy": "C:/work/webshop-main"}},
                             "deploy": {"folder": "/srv/webshop"}}, ".")
     assert cfg.folders["deploy"] == "C:/work/webshop-main" and cfg.deploy_folder == "/srv/webshop"
+
+
+def test_worktrees_setup_is_a_list_of_commands_read_with_python_expanded_and_empty_by_default():
+    base = {"project": {"repo": "acme/webshop"}}
+    assert config.from_toml(base, ".").setup == []
+    cfg = config.from_toml({**base, "worktrees": {"setup": [["npm", "ci"], ["{python}", "-m", "pip", "install", "-e", "."]]}}, ".")
+    assert cfg.setup == [["npm", "ci"], ["{python}", "-m", "pip", "install", "-e", "."]]
+    assert cfg.setup_commands() == [["npm", "ci"], [sys.executable, "-m", "pip", "install", "-e", "."]]
+
+
+@pytest.mark.parametrize("value", ["npm ci", ["npm", "ci"], [[]], [["npm", 3]]])
+def test_a_worktrees_setup_that_is_not_a_list_of_commands_is_refused(value):
+    with pytest.raises(SystemExit, match=r"\[worktrees\] setup"):
+        config.from_toml({"project": {"repo": "acme/webshop"}, "worktrees": {"setup": value}}, ".")

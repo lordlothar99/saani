@@ -595,3 +595,40 @@ def test_a_second_start_with_the_local_branch_but_no_worktree_says_how_to_resume
     msg = str(e.value)
     assert "no worktree" in msg and "git worktree add" in msg and "task/7-add-thing" in msg
     assert "another clone" not in msg and "--delete" not in msg
+
+
+# ---------------------------------------------------------------- [worktrees] setup: commands run in a new worktree (#181)
+
+def _setup_world(origin_clone, tmp_path, monkeypatch, *commands):
+    from saani import config
+    origin, main, ns = _start_world(origin_clone, tmp_path, monkeypatch)
+    config._current.setup = [list(c) for c in commands]
+    return ns, tmp_path / "wt" / "7-add-thing"
+
+
+def test_start_runs_the_setup_commands_in_the_new_worktree_in_order(origin_clone, tmp_path, monkeypatch, capsys):
+    import sys
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch,
+                              ["{python}", "-c", "import os; open('first.txt', 'w').write(os.getcwd())"],
+                              ["{python}", "-c", "import os; assert os.path.exists('first.txt'); open('second.txt', 'w').write('ok')"])
+    assert core.cmd_start(ns) == 0
+    assert pathlib.Path((folder / "first.txt").read_text()).resolve() == folder.resolve()
+    assert (folder / "second.txt").read_text() == "ok"
+    assert "setup:" in capsys.readouterr().out
+
+
+def test_a_failing_setup_command_keeps_the_start_and_says_how_to_rerun_it(origin_clone, git, tmp_path, monkeypatch, capsys):
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch,
+                              ["{python}", "-c", "import sys; sys.exit(3)"],
+                              ["{python}", "-c", "open('never.txt', 'w')"])
+    assert core.cmd_start(ns) == 0                                                 # an auto run goes on; the landing tests say the rest
+    out = capsys.readouterr().out
+    assert "SETUP FAILED" in out and "sys.exit(3)" in out and str(folder) in out
+    assert folder.is_dir() and not (folder / "never.txt").exists()                 # the commands after a failure are not run
+    assert "task/7-add-thing" in _heads(git, origin_clone[0])                      # the claim stays
+
+
+def test_without_setup_start_runs_nothing_more(origin_clone, tmp_path, monkeypatch, capsys):
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch)
+    assert core.cmd_start(ns) == 0
+    assert "setup:" not in capsys.readouterr().out

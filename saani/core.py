@@ -433,6 +433,17 @@ def claim_push(name, source, issue):
                          f"meanwhile); no worktree was made: {(done.stderr or '').strip()[-300:]}")
 
 
+def run_setup(folder, say=print):
+    """[worktrees] setup in a new worktree: each command in order, stopping at the first that fails (#181). Returns None when all
+    passed (or there are none), else (the failed command, its exit code)."""
+    for command in cfg().setup_commands():
+        say(f"setup:    {subprocess.list2cmdline(command)}")
+        code = subprocess.run(command, cwd=folder).returncode
+        if code != 0:
+            return command, code
+    return None
+
+
 def cmd_start(args):
     c = cfg()
     info = issue_info(args.issue)
@@ -484,6 +495,11 @@ def cmd_start(args):
     if (folder / ".githooks").is_dir():
         git("config", "extensions.worktreeConfig", "true")
         git("config", "--worktree", "core.hooksPath", ".githooks", cwd=folder)
+    failed = run_setup(folder)
+    if failed:                                             # the start stands: an auto run goes on, the landing tests say the rest
+        command, code = failed
+        print(f"SETUP FAILED: `{subprocess.list2cmdline(command)}` exited {code} in {folder}; the worktree and the claim stay, the "
+              f"next setup commands did not run. Rerun them there ([worktrees] setup in saani.toml) before testing or landing")
     if not args.no_assign and c.owner:
         subprocess.run(["gh", "issue", "edit", str(args.issue), "--repo", c.repo, "--add-assignee", c.owner], capture_output=True)
     if args.no_comment or not comments.try_post(args.issue, "started", {"Branch": name, "Worktree": folder.name}):

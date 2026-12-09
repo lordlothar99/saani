@@ -726,3 +726,19 @@ def test_a_resumed_run_that_never_ends_leaves_the_status_pending(monkeypatch):
     with pytest.raises(SystemExit, match="stays pending"):
         fci.cmd_pr(run)
     assert statuses == [] and logged[-1]["result"] == "unfinished"
+
+
+def test_the_pc_runs_the_setup_commands_in_its_worktree_before_the_checks(monkeypatch, tmp_path):
+    monkeypatch.setattr(fci.cfg(), "setup", [["npm", "ci"]])
+    result, calls, folder = pc_run(monkeypatch, tmp_path)
+    assert result == "passed"
+    runs = [c for c in calls if c[0] == "run"]
+    assert runs[0] == ("run", "ci", folder) and runs[1] == ("run", "scripts/check_repo.py", folder)
+
+
+def test_a_failed_setup_on_the_pc_fails_the_run_without_checks_and_removes_the_worktree(monkeypatch, tmp_path):
+    monkeypatch.setattr(fci.cfg(), "setup", [["npm", "ci"]])
+    result, calls, folder = pc_run(monkeypatch, tmp_path, check_code=1)            # the fake answers 1 to every run: the setup fails
+    assert result == "failed"
+    assert [c for c in calls if c[0] == "run"] == [("run", "ci", folder)] and not [c for c in calls if c[0] == "queue"]
+    assert calls[-1] == ("git", "worktree", "remove", "--force", str(folder))
