@@ -20,6 +20,14 @@ def test_a_commit_names_its_issues_with_refs_in_any_list_form():
     assert fk.issues_in("Mentions #99 without refs") == []
 
 
+def test_issues_in_reads_the_closing_keywords_as_well_as_refs():
+    """A commit that only says `Closes #n` names its issue: release pr, the KPIs and the deploy read it (#182)."""
+    assert fk.issues_in("Docs\n\nCloses #15") == [15]
+    assert fk.issues_in("Fixes: #3, #4 and #5") == [3, 4, 5]
+    assert fk.issues_in("resolved #7; closed #8; fixed #9; refs #10") == [7, 8, 9, 10]
+    assert fk.issues_in("closes the door on #99, a fix for #98") == []
+
+
 def test_issues_landed_per_day_counts_each_issue_once_a_day_and_skips_generated_commits():
     commits = [{"date": "2026-11-21", "subject": "A (refs #1)", "body": ""},
                {"date": "2026-11-21", "subject": "B (refs #1, #2)", "body": ""},

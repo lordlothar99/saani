@@ -46,7 +46,7 @@ def edits(io):
     return {w[3]: w[6:] for w in io.written if w[2] == "edit"}               # after `--repo acme/webshop`
 
 
-def test_the_keywords_a_pull_request_closes_with_are_read_from_its_body_only():
+def test_the_keywords_a_pull_request_closes_with_are_read_from_its_body_never_its_title():
     assert ci.closes_named({"title": "x", "body": BODY}) == [1, 3]
     assert ci.closes_named({"title": "Fixes #8", "body": "closed #9, resolves: #10, closes the door, refs #11"}) == [9, 10]   # not the title
     assert ci.closes_named({"body": None}) == []
@@ -260,3 +260,23 @@ def test_a_closed_issue_labelled_in_main_is_not_untidy_with_a_deploy_but_is_with
     assert flagged() == [7, 8]
     cfg.deploy_command = ["deploy.sh"]
     assert flagged() == [8]
+
+
+QUOTING = {"oid": "ba38eba0123456789", "messageHeadline": "chore(import): write old references",
+           "messageBody": 'The imported commits mention them as bare #n ("Closes\n#11"), which GitHub reads.\n\nrefs #2'}
+
+
+def test_a_closing_keyword_in_a_commit_message_closes_too_as_github_does_at_the_merge_into_the_default_branch():
+    """GitHub closes an issue a commit names with a keyword once the commit reaches the default branch, even split over a line (#182)."""
+    pr = {"title": "Release", "body": "refs #2", "commits": [QUOTING, {"oid": "c0ffee0", "messageHeadline": "Fixes #8", "messageBody": ""}]}
+    assert ci.closes_named(pr) == [8, 11]
+    assert ci.closes_by_commit(pr) == {11: "ba38eba", 8: "c0ffee0"}
+
+
+def test_the_merge_names_the_issues_only_a_commit_message_closes_with_the_commit_so_a_quoted_keyword_is_caught(capsys):
+    pr = {"title": "Release", "body": "Closes #1\nrefs #2", "commits": [QUOTING, {"oid": "1111111", "messageHeadline": "x", "messageBody": "Closes #1"}]}
+    ci.print_closing(pr, 9, dry=True)
+    out = capsys.readouterr().out
+    assert "dry-run: closed by GitHub at the merge (Closes): #1, #11" in out
+    assert "#11 (ba38eba)" in out and "commit message" in out and "#1 (" not in out          # #1 is closed by the description as well
+    assert "stay open for the owner (refs): #2" in out
