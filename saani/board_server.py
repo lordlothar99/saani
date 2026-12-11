@@ -814,6 +814,8 @@ def tasks():
 
 def landing():
     held = core.read_lock(core.lock_path())
+    if held:
+        held = {**held, "dead": core.lock_holder_dead(held)}
     log = core.main_checkout() / "build" / core.LANDINGS
     rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()] if log.is_file() else []
     return {"lock": held, "summary": core.landing_summary(rows),

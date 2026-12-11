@@ -11,6 +11,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | | `production` | `main` | what is released; the release pull request goes integration -> production |
 | | `prod_tag` | `prod` | the tag that marks what is live; a hotfix starts there |
 | `[worktrees]` | `folder` | `../<repo name>-wt` | where the workers' worktrees go (relative to the main checkout, or absolute). Outside the main checkout, it must be in Claude Code's `permissions.additionalDirectories`, best in the project's committed `.claude/settings.json` as a relative path (`"../webshop-wt"`, read from the project's folder, so one line covers every developer), or a command that writes there asks the owner: `saani status` warns with the line to add |
+| | `setup` | `[]` | commands run in order inside a new worktree, each a list like `[tests]` (`{python}` expanded): `saani start` runs them right after it makes the worktree, the PC's CI before `check` in its temporary worktree. For installs a fresh checkout lacks: `[["npm", "ci"]]`, `[["{python}", "-m", "pip", "install", "-e", "."]]`. Commands start without a shell: on Windows, `npm` (a .cmd file) goes through `node` or `cmd /c`. A failing command stops the rest; `saani start` still stands (the claim and the worktree stay, it prints `SETUP FAILED` and exits 0), the PC's CI counts as failed |
 | `[issues]` | `types` | `{Task = "task", Feature = "feat", Bug = "bug"}` | GitHub issue Type -> branch prefix; an issue with another Type, or none, is refused |
 | | `hotfix_default_type` | `bug` | the prefix of a hotfix whose issue has no Type |
 | | `labels` | see below | the labels Saani reads and writes |
@@ -27,7 +28,7 @@ setting is refused, so a typo is never silent. Commands are lists; `"{python}"` 
 | `[land]` | `generated` | `[]` | files rebuilt at landing, never by hand; a conflict there takes the integration copy |
 | | `rebuild` | `[]` | commands that rebuild them, in order (a list of command lists) |
 | | `frozen` | `{}` | `path = "mark"`: once the mark is in the first 2,000 characters of that file on the integration branch, no branch may change it |
-| | `lock_stale_hours` | `2` | a landing lock older than this is taken over |
+| | `lock_stale_hours` | `2` | a landing lock older than this is taken over (a lock whose process is gone is taken over at once) |
 | | `push_attempts` | `3` | how many times a landing merges again when the integration branch moved under it |
 | `[deploy]` | `command` | `[]` | the deploy, a command list, e.g. `["ssh", "-i", "{key}", "deploy@host", "deploy-prod", "{sha}"]`; `{key}`, `{sha}` (the commit checked, so the server deploys exactly it), `{python}`, `{root}` (the main checkout) and `{deploy_dir}` (the deploy checkout, see `folder`) are expanded. Empty: `saani deploy` refuses |
 | | `dry_run` | `[]` | the same with a dry-run flag (`{sha}` and `{python}` work, `{key}` too); empty: skipped. Use a gate on the server (docs/SAANI.md, "Deploy"), never a bare forced `command=` |
@@ -110,3 +111,15 @@ production) next to the status (In review), and the others still mark what the o
 
 The guard's own files (an auto run's registry entries, its `<id>.pending` mark and `refusals.jsonl`) are in `~/.saani/auto/`; the map's project list is
 `~/.saani/projects.toml`.
+
+## Allowing an MCP tool in an auto run
+
+Not in `saani.toml`: Claude Code's own `permissions.allow` in the main checkout's `.claude/settings.json` (committed, reviewed) or
+`settings.local.json`. One exact rule per tool, added in a session with the owner present:
+
+```json
+{"permissions": {"allow": ["mcp__posthog__exec"]}}
+```
+
+The guard allows that tool and no other MCP tool; wildcards, server rules and argument patterns are not read. An allowed tool is allowed
+whole: see docs/SAANI.md, The guard.

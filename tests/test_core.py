@@ -63,14 +63,61 @@ def test_when_dev_moves_under_a_landing_its_tests_run_again_only_for_files_in_co
 
 def test_one_landing_at_a_time_and_a_stale_lock_is_taken_over(tmp_path):
     lock = tmp_path / core.LOCK_NAME
-    assert core.take_lock(lock, "task/1-a", NOW)
-    assert not core.take_lock(lock, "feat/2-b", NOW + datetime.timedelta(minutes=30))
+    now = datetime.datetime.now()                             # the holder is this live process
+    assert core.take_lock(lock, "task/1-a", now)
+    assert not core.take_lock(lock, "feat/2-b", now + datetime.timedelta(minutes=30))
     core.release_lock(lock, "feat/2-b")                       # only its holder releases it
     assert lock.exists()
-    assert core.take_lock(lock, "feat/2-b", NOW + datetime.timedelta(hours=core.cfg().lock_stale_hours, minutes=1))
+    assert core.take_lock(lock, "feat/2-b", now + datetime.timedelta(hours=core.cfg().lock_stale_hours, minutes=1))
     assert core.read_lock(lock)["branch"] == "feat/2-b"
     core.release_lock(lock, "feat/2-b")
     assert not lock.exists()
+
+
+def write_lock(path, pid, started):
+    path.write_text(json.dumps({"branch": "task/9-x", "pid": pid, "started": started.isoformat(timespec="seconds")}), encoding="utf-8")
+
+
+def test_a_lock_whose_process_is_gone_is_taken_over_at_once(tmp_path, monkeypatch, capsys):
+    lock = tmp_path / core.LOCK_NAME
+    write_lock(lock, 4242, datetime.datetime.now())
+    monkeypatch.setattr(core.queue, "alive", lambda pid: False)
+    assert core.take_lock(lock, "feat/2-b")
+    assert "left by a dead process (pid 4242): taken over" in capsys.readouterr().out
+    assert core.read_lock(lock)["branch"] == "feat/2-b"
+
+
+def test_a_lock_whose_process_lives_is_respected_until_it_is_stale(tmp_path, monkeypatch):
+    lock = tmp_path / core.LOCK_NAME
+    began = datetime.datetime.now() - datetime.timedelta(minutes=10)
+    write_lock(lock, 4242, began)
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: (began - datetime.timedelta(minutes=1)).timestamp())
+    assert not core.take_lock(lock, "feat/2-b")
+
+
+def test_a_reused_pid_counts_as_dead(tmp_path, monkeypatch):
+    lock = tmp_path / core.LOCK_NAME
+    written = datetime.datetime.now() - datetime.timedelta(hours=1)
+    write_lock(lock, 4242, written)
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: (written + datetime.timedelta(minutes=30)).timestamp())
+    assert core.lock_holder_dead(core.read_lock(lock))
+    assert core.take_lock(lock, "feat/2-b")
+
+
+def test_a_lock_without_a_pid_or_with_an_unreadable_start_is_judged_by_age(monkeypatch):
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: None)
+    assert not core.lock_holder_dead({"branch": "a", "started": "2026-11-21T14:00:00"})
+    assert not core.lock_holder_dead({"branch": "a", "pid": 4242, "started": "2026-11-21T14:00:00"})
+
+
+def test_a_waiting_landing_says_what_it_waits_for(monkeypatch):
+    monkeypatch.setattr(core.queue, "alive", lambda pid: True)
+    monkeypatch.setattr("saani.auto.process_started", lambda pid: None)
+    said = core.describe_holder({"branch": "task/9-x", "pid": 4242, "started": "2026-11-21T14:00:00"})
+    assert said == "task/9-x (pid 4242, since 2026-11-21T14:00:00, its process is alive)"
 
 
 def test_a_lock_being_written_is_never_taken_over(tmp_path):
@@ -548,3 +595,40 @@ def test_a_second_start_with_the_local_branch_but_no_worktree_says_how_to_resume
     msg = str(e.value)
     assert "no worktree" in msg and "git worktree add" in msg and "task/7-add-thing" in msg
     assert "another clone" not in msg and "--delete" not in msg
+
+
+# ---------------------------------------------------------------- [worktrees] setup: commands run in a new worktree (#181)
+
+def _setup_world(origin_clone, tmp_path, monkeypatch, *commands):
+    from saani import config
+    origin, main, ns = _start_world(origin_clone, tmp_path, monkeypatch)
+    config._current.setup = [list(c) for c in commands]
+    return ns, tmp_path / "wt" / "7-add-thing"
+
+
+def test_start_runs_the_setup_commands_in_the_new_worktree_in_order(origin_clone, tmp_path, monkeypatch, capsys):
+    import sys
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch,
+                              ["{python}", "-c", "import os; open('first.txt', 'w').write(os.getcwd())"],
+                              ["{python}", "-c", "import os; assert os.path.exists('first.txt'); open('second.txt', 'w').write('ok')"])
+    assert core.cmd_start(ns) == 0
+    assert pathlib.Path((folder / "first.txt").read_text()).resolve() == folder.resolve()
+    assert (folder / "second.txt").read_text() == "ok"
+    assert "setup:" in capsys.readouterr().out
+
+
+def test_a_failing_setup_command_keeps_the_start_and_says_how_to_rerun_it(origin_clone, git, tmp_path, monkeypatch, capsys):
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch,
+                              ["{python}", "-c", "import sys; sys.exit(3)"],
+                              ["{python}", "-c", "open('never.txt', 'w')"])
+    assert core.cmd_start(ns) == 0                                                 # an auto run goes on; the landing tests say the rest
+    out = capsys.readouterr().out
+    assert "SETUP FAILED" in out and "sys.exit(3)" in out and str(folder) in out
+    assert folder.is_dir() and not (folder / "never.txt").exists()                 # the commands after a failure are not run
+    assert "task/7-add-thing" in _heads(git, origin_clone[0])                      # the claim stays
+
+
+def test_without_setup_start_runs_nothing_more(origin_clone, tmp_path, monkeypatch, capsys):
+    ns, folder = _setup_world(origin_clone, tmp_path, monkeypatch)
+    assert core.cmd_start(ns) == 0
+    assert "setup:" not in capsys.readouterr().out

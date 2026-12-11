@@ -25,7 +25,8 @@ import subprocess
 
 from . import config, core, cost, queue
 
-REF = re.compile(r"\brefs?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.IGNORECASE)
+# `refs #n` and GitHub's closing keywords (`Closes #n`, `Fixes: #n`, `resolved #n`), as ci.NAMING_FORM reads them (#182)
+REF = re.compile(r"\b(?:refs?|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+((?:#\d+[,\s]*(?:and\s+)?)+)", re.IGNORECASE)
 NUMBER = re.compile(r"#(\d+)")
 GENERATED_COMMIT = re.compile(r"^Generated files rebuilt", re.IGNORECASE)
 NOT_MEASURED = {"owner_waiting_time": "the map's 'Waiting for you' zone and the issue comments, by hand",
@@ -35,7 +36,7 @@ NOT_MEASURED = {"owner_waiting_time": "the map's 'Waiting for you' zone and the 
 # ---------------------------------------------------------------- pure functions (tested)
 
 def issues_in(message):
-    """Issue numbers a commit message names with `refs #n` (also `refs #1, #2 and #3`)."""
+    """Issue numbers a commit message names with `refs #n` or a closing keyword (`Closes #n`; also `refs #1, #2 and #3`)."""
     out = []
     for group in REF.findall(message or ""):
         for n in NUMBER.findall(group):

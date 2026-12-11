@@ -418,6 +418,10 @@ def on_pc(sha):
         if report:
             shutil.copy2(report, folder / "build" / report.name)
         print(f"testing {sha[:7]} in {folder}", flush=True)
+        failed = core.run_setup(folder, say=lambda line: print(line, flush=True))     # [worktrees] setup (#181): a fresh worktree has no installs
+        if failed:
+            print(f"setup failed: `{subprocess.list2cmdline(failed[0])}` exited {failed[1]}: no check, no full run", flush=True)
+            return "failed", math.ceil((time.monotonic() - start) / 60)
         ok = subprocess.run(c.command("check"), cwd=folder).returncode == 0 if c.check else True
         ok = ok and core.queued_run("full", c.command("full"), folder, fresh=True) == 0   # the CI always runs (#58)
         return ("passed" if ok else "failed"), math.ceil((time.monotonic() - start) / 60)
@@ -677,11 +681,22 @@ def issues_named(pr):
 CLOSING_KEYWORD = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)", re.I)
 
 
+def closes_by_commit(pr):
+    """{issue: short sha} for the issues a commit of the pull request closes by a keyword: GitHub closes them too once the commit reaches the
+    default branch, even with the keyword and the number on two lines (#182). The first commit that closes an issue is named."""
+    found = {}
+    for commit in pr.get("commits") or []:
+        text = (commit.get("messageHeadline") or "") + "\n" + (commit.get("messageBody") or "")
+        for n in CLOSING_KEYWORD.findall(text):
+            found.setdefault(int(n), (commit.get("oid") or "")[:7])
+    return found
+
+
 def closes_named(pr):
-    """The issue numbers a pull request closes by GitHub's keywords (`Closes #n`, in its description: GitHub does not link keywords from the
-    title): GitHub closes them at the merge into the default branch (what `saani release pr` writes for an issue whose Auto row is yes). The
-    others it names (`refs #n`) stay open."""
-    return sorted({int(n) for n in CLOSING_KEYWORD.findall(pr.get("body") or "")})
+    """The issue numbers a pull request closes by GitHub's keywords (`Closes #n`): in its description (GitHub does not link keywords from the
+    title) and in its commits' messages (#182). GitHub closes them at the merge into the default branch (what `saani release pr` writes for an
+    issue whose Auto row is yes). The others it names (`refs #n`) stay open."""
+    return sorted({int(n) for n in CLOSING_KEYWORD.findall(pr.get("body") or "")} | set(closes_by_commit(pr)))
 
 
 def drop_in_main_from_closed(run, number, pr):
@@ -717,6 +732,11 @@ def print_closing(pr, number, dry=False):
     prefix = "dry-run: " if dry else ""
     if closed:
         print(f"{prefix}closed by GitHub at the merge (Closes): " + ", ".join(f"#{n}" for n in closed) + "; Saani does not close them by hand")
+    described = {int(n) for n in CLOSING_KEYWORD.findall(pr.get("body") or "")}
+    by_commit = {n: sha for n, sha in closes_by_commit(pr).items() if n != number and n not in described}
+    if by_commit:                                          # a keyword quoted in a commit message closes an issue too: say it before the merge
+        print(f"{prefix}of those, closed only by a commit message's keyword, not the description: "
+              + ", ".join(f"#{n} ({sha})" for n, sha in sorted(by_commit.items())) + "; check the commit means it")
     if kept:
         print(f"{prefix}stay open for the owner (refs): " + ", ".join(f"#{n}" for n in kept))
 

@@ -24,6 +24,7 @@ class Config:
     production: str = "main"                     # what is released
     prod_tag: str = "prod"                       # the tag that marks what is live (a hotfix starts there)
     worktree_folder: str = ""                    # where the workers' worktrees go; default ../<name>-wt beside the main checkout
+    setup: list = dataclasses.field(default_factory=list)       # [worktrees] setup: commands run in a new worktree (start, the PC's CI)
     types: dict = dataclasses.field(default_factory=lambda: {"Task": "task", "Feature": "feat", "Bug": "bug"})
     hotfix_default_type: str = "bug"             # an urgent fix is never refused for a missing issue Type
     trailers: tuple = ("Why", "Undo")            # each commit on a worker's branch or the integration branch carries them
@@ -131,6 +132,10 @@ class Config:
         """A command list from the settings, `{python}` replaced by this interpreter."""
         return [sys.executable if part == "{python}" else part for part in getattr(self, name)]
 
+    def setup_commands(self):
+        """[worktrees] setup: the commands a new worktree runs, in order, `{python}` replaced by this interpreter."""
+        return [[sys.executable if part == "{python}" else part for part in command] for command in self.setup]
+
 
 def resolve_folder(raw, base):
     """A folder from the settings: an absolute path is returned as written; `~` is the home folder; a relative path is resolved against
@@ -172,7 +177,7 @@ def from_toml(data, root, base=None):
     flat = {}
     maps = {("project", "repo"): "repo", ("project", "owner"): "owner",
             ("branches", "integration"): "integration", ("branches", "production"): "production", ("branches", "prod_tag"): "prod_tag",
-            ("worktrees", "folder"): "worktree_folder",
+            ("worktrees", "folder"): "worktree_folder", ("worktrees", "setup"): "setup",
             ("issues", "types"): "types", ("issues", "hotfix_default_type"): "hotfix_default_type", ("issues", "labels"): "labels",
             ("status", "enabled"): "status_enabled", ("status", "names"): "status_names",
             ("pipeline", "trust"): "trust", ("pipeline", "place"): "trust_by_place",
@@ -215,6 +220,9 @@ def from_toml(data, root, base=None):
             raise SystemExit(f"{FILE}: unknown [board] folders key `{key}` (allowed: {', '.join(FOLDER_KEYS)}; docs/CONFIG.md)")
         if not isinstance(value, str):
             raise SystemExit(f"{FILE}: [board] folders {key} must be a path (a string)")
+    setup = flat.get("setup", [])
+    if not (isinstance(setup, list) and all(isinstance(c, list) and c and all(isinstance(x, str) for x in c) for c in setup)):
+        raise SystemExit(f'{FILE}: [worktrees] setup must be a list of commands, each a list of strings, e.g. [["npm", "ci"]]')
     if "review_whole" in flat and not (isinstance(flat["review_whole"], list) and all(isinstance(p, str) for p in flat["review_whole"])):
         raise SystemExit(f'{FILE}: [review] always_whole must be a list of path globs, e.g. ["src/auth/*"]')
     for key in ("trailers", "generated", "timing_reports", "deploy_paths", "review_whole"):

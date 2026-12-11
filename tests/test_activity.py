@@ -12,6 +12,13 @@ def text(lines, worktrees=(), unknown=False):
     return "\n".join(activity.render(lines, worktrees, outside_unknown=unknown))
 
 
+def test_status_marks_a_landing_lock_whose_process_is_gone():
+    held = {"branch": "task/657-stop", "pid": 11872, "started": "2026-12-08T09:09:52", "dead": True}
+    shown = "\n".join(activity.tasks(held, None, [], None, [], [], now=datetime.datetime(2026, 12, 8, 20, 40)))
+    assert "#657 landing: its process (pid 11872) is gone since 09:09; the next landing takes the lock over" in shown
+    assert "running" not in shown
+
+
 def test_idle_is_one_line():
     assert activity.tasks(None, None, [], None, [], [], now=NOW) == []
     assert activity.render([], []) == [activity.IDLE]

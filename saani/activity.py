@@ -181,6 +181,9 @@ def tasks(held, runner, waiting, auto, wt_paths, outside, now=None, job_since=No
                      + (f" ({auto.get('mode')} mode)" if auto.get("mode") else ""))
     if held == {}:
         lines.append("landing lock: held (unreadable lock: its holder and start are unknown)")
+    elif held and held.get("dead"):
+        lines.append(f"{issue_of(held.get('branch') or '?')} landing: its process (pid {held.get('pid')}) is gone since "
+                     f"{when(held.get('started'), now)}; the next landing takes the lock over")
     elif held:
         lines.append(f"{issue_of(held.get('branch') or '?')} landing: running since {when(held.get('started'), now)} (holds the landing lock)")
     if runner:
