@@ -518,8 +518,17 @@ Windows `:stream` suffix, ignored).
 | Edit, Write, MultiEdit, NotebookEdit | inside the run's places | the main checkout, a reference clone, home, anywhere else; secrets; protected files |
 | Agent, Task, TodoWrite, ToolSearch, Skill, SendMessage, WebSearch, WebFetch, BashOutput, KillShell, KillBash, TaskOutput, TaskStop, SubagentHandback (a subagent hands its report back) | always | |
 | AskUserQuestion | | always: nobody answers; the question goes in the report |
-| Any other tool (an MCP tool...) | | always |
+| An MCP tool the project lists (below) | always | |
+| Any other tool (an MCP tool not listed...) | | always; the refusal names the rule to add |
 | Bash | when every part of the command is allowed (below) | the rest |
+
+**An MCP tool in an auto run** is refused unless the project allows it: the owner adds the exact rule `mcp__<server>__<tool>`
+(`mcp__posthog__exec`) to `permissions.allow` of the main checkout's `.claude/settings.json` (or `settings.local.json`), in a session with
+the owner present (`.claude` is protected: a run cannot edit the rule it depends on). The guard reads those two files at every call; a file
+that is missing, unreadable or not valid JSON allows nothing. Only a whole tool counts: no wildcard (`mcp__x__*`), no server rule
+(`mcp__x`), no argument pattern, and not the user's own settings. A rule never widens Bash, file or secret rules. **The risk is the
+tool's**: an allowed tool that can write (PostHog's `exec` can change feature flags, dashboards and project settings through its `command`)
+can write in an auto run too, so allow a tool only when the project trusts the run's brief with all of it (#183).
 
 **Bash, a strict grammar.** Commands are split on `&&`, `||`, `;`, `|`, `&` and newlines, quotes read as bash reads them. A `cd` moves the
 folder the next parts are checked from only across `&&`, into a folder that exists, with nothing but `&&` before it; any other `cd` is

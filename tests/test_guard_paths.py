@@ -1,4 +1,5 @@
 """saani/guard.py, paths: devices, Git Bash and drive paths, network paths, what a tool may read or edit, the protected files, the tools."""
+import json
 import os
 import pathlib
 import re
@@ -220,3 +221,31 @@ def test_other_tools_are_allowed_unknown_ones_refused_and_questions_never_asked(
     assert guard.decide({"tool_name": "AskUserQuestion", "tool_input": {}}, ctx)[2] == "question"
     assert guard.decide({"tool_name": "Bash", "tool_input": {}}, ctx)[2] == "unreadable command"
     assert guard.decide({"tool_name": "Write", "tool_input": {"content": "x"}}, ctx)[2] == "unreadable path"
+
+
+def test_an_mcp_tool_is_allowed_only_when_the_project_lists_it_whole(ctx, tmp_path):
+    main = pathlib.Path(ctx.main)
+    (main / ".claude").mkdir(exist_ok=True)
+    (main / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": [
+        "mcp__posthog__exec", "mcp__posthog__*", "mcp__other", "Bash(git status)", "mcp__x__y(query *)", 7]}}), encoding="utf-8")
+    (main / ".claude" / "settings.local.json").write_text(json.dumps({"permissions": {"allow": ["mcp__acme__read"]}}), encoding="utf-8")
+    ctx.mcp_allow = guard.mcp_rules(ctx.main)
+    ask = lambda name: guard.decide({"tool_name": name, "tool_input": {}}, ctx)
+    assert ask("mcp__posthog__exec")[0] == "allow"
+    assert ask("mcp__acme__read")[0] == "allow"
+    assert ask("mcp__posthog__delete")[2] == "unknown tool"                 # a rule for one tool allows no other
+    assert ask("mcp__x__y")[2] == "unknown tool"                            # a pattern, a wildcard and a server rule allow nothing
+    assert ask("mcp__other__t")[2] == "unknown tool"
+    refusal = ask("mcp__posthog__delete")[1]
+    assert '"mcp__posthog__delete"' in refusal and "permissions.allow" in refusal and ".claude/settings.json" in refusal
+    assert ask("Bash")[2] == "unreadable command"                           # a settings rule never widens Bash
+    assert guard.decide({"tool_name": "Bash", "tool_input": {"command": "git status"}}, ctx)[0] == "allow"
+
+
+def test_an_unreadable_or_malformed_settings_file_allows_no_mcp_tool(ctx):
+    main = pathlib.Path(ctx.main)
+    assert guard.mcp_rules(ctx.main) == set() and guard.mcp_rules(None) == set()
+    (main / ".claude").mkdir(exist_ok=True)
+    for text in ("{not json", "[]", json.dumps({"permissions": "mcp__a__b"}), json.dumps({"permissions": {"allow": "mcp__a__b"}})):
+        (main / ".claude" / "settings.json").write_text(text, encoding="utf-8")
+        assert guard.mcp_rules(ctx.main) == set(), text

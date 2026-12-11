@@ -368,8 +368,9 @@ class Context:
     """What the decision needs: the run's folders (normalized), the branches, the repository and the test commands."""
 
     def __init__(self, cwd, wt_dir=None, folder=None, temp=None, main=None, repo="", integration="dev", production="main",
-                 worker_branch=None, tests=(), home=None, session=None, clones=(), sentinel=()):
+                 worker_branch=None, tests=(), home=None, session=None, clones=(), sentinel=(), mcp_allow=()):
         import tempfile
+        self.mcp_allow = {r for r in mcp_allow if isinstance(r, str) and MCP_RULE.fullmatch(r)}   # whole-tool rules only (#183)
         self.session = session                                # the hook's session_id: its own saved tool outputs are readable
         self.temp = norm(temp or tempfile.gettempdir())
         self.cwd = norm(cwd)
@@ -438,11 +439,32 @@ class Context:
         return None
 
 
+MCP_RULE = re.compile(r"mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+")
+SETTINGS_WITH_RULES = (".claude/settings.json", ".claude/settings.local.json")
+
+
+def mcp_rules(main):
+    """The MCP tools a project allows in an auto run (#183): the exact `mcp__<server>__<tool>` entries of `permissions.allow` in the main
+    checkout's `.claude/settings.json` and `settings.local.json`. Read only, read at every call. A file that is missing, unreadable or not
+    valid JSON adds nothing (default closed). Not the user's own settings, not a worktree's copy, no wildcard, no argument pattern."""
+    out = set()
+    for rel in SETTINGS_WITH_RULES if main else ():
+        try:
+            with open(os.path.join(main, *rel.split("/")), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        perms = data.get("permissions") if isinstance(data, dict) else None
+        rules = perms.get("allow") if isinstance(perms, dict) else None
+        out.update(r.strip() for r in rules if isinstance(r, str) and MCP_RULE.fullmatch(r.strip())) if isinstance(rules, list) else None
+    return out
+
+
 def context(cwd, st, session=None):
     return Context(cwd, wt_dir=st.get("wt_dir"), folder=st.get("folder"), main=st.get("main"), repo=st.get("repo", ""),
                    integration=st.get("integration", "dev"), production=st.get("production", "main"),
                    worker_branch=st.get("worker_branch"), tests=st.get("tests") or (), session=session,
-                   clones=st.get("reference_clones") or (), sentinel=st.get("sentinel_scripts") or ())
+                   clones=st.get("reference_clones") or (), sentinel=st.get("sentinel_scripts") or (), mcp_allow=mcp_rules(st.get("main")))
 
 
 # ---------------------------------------------------------------- secrets and protected files
@@ -625,6 +647,12 @@ def decide_tool(event, ctx):
         return deny("question", "no questions in an auto run (nobody answers)", how="note the question for the report and move on")
     if tool in OTHER_TOOLS:
         return allow(f"{tool} changes no file")
+    if isinstance(tool, str) and tool in ctx.mcp_allow:
+        return allow(f"{tool} is in permissions.allow of the project's .claude/settings.json")
+    if isinstance(tool, str) and MCP_RULE.fullmatch(tool):
+        return deny("unknown tool", f"the MCP tool {tool[:80]!r} is not allowed for an auto run",
+                    how=f'the owner adds "{tool}" to permissions.allow in .claude/settings.json (or settings.local.json) of the main '
+                        "checkout, in a session with the owner present")
     return deny("unknown tool", f"the tool {str(tool)[:40]!r} is not on the guard's list")
 
 

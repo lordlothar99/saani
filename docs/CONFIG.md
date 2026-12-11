@@ -111,3 +111,15 @@ production) next to the status (In review), and the others still mark what the o
 
 The guard's own files (an auto run's registry entries, its `<id>.pending` mark and `refusals.jsonl`) are in `~/.saani/auto/`; the map's project list is
 `~/.saani/projects.toml`.
+
+## Allowing an MCP tool in an auto run
+
+Not in `saani.toml`: Claude Code's own `permissions.allow` in the main checkout's `.claude/settings.json` (committed, reviewed) or
+`settings.local.json`. One exact rule per tool, added in a session with the owner present:
+
+```json
+{"permissions": {"allow": ["mcp__posthog__exec"]}}
+```
+
+The guard allows that tool and no other MCP tool; wildcards, server rules and argument patterns are not read. An allowed tool is allowed
+whole: see docs/SAANI.md, The guard.
