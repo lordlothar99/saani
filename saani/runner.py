@@ -10,11 +10,12 @@ import subprocess
 PERMISSIONS = ["--permission-mode", "auto", "--permission-prompts", "none"]   # every prompt is a refusal the session reads; the classifier decides
 
 
-def claude_argv(prompt, claude="claude", model="", effort="", autocompact=""):
+def claude_argv(prompt, claude="claude", model="", effort="", autocompact="", extra=()):
     """The argv of a headless Claude Code session: `claude -p <prompt>`, then `--model`, `--effort` and `--autocompact` when given, then
-    the permission options. An empty value is no option at all (the machine's default)."""
+    `extra` (an eval's isolation options; an away run passes none), then the permission options. An empty value is no option at all
+    (the machine's default)."""
     return ([claude, "-p", prompt] + (["--model", model] if model else []) + (["--effort", effort] if effort else [])
-            + (["--autocompact", autocompact] if autocompact else []) + PERMISSIONS)
+            + (["--autocompact", autocompact] if autocompact else []) + list(extra) + PERMISSIONS)
 
 
 def run(argv, cwd, env, brief, out_path, timeout_seconds, popen=subprocess.Popen):
