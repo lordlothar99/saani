@@ -1582,10 +1582,11 @@ def cmd_report(args):
 def away_command(run_id, folder, only=(), deploy=False, claude="claude", keep_on=False, model="", effort="", autocompact=""):
     """The headless session of an away run: it runs the skill's away part (`/saani:auto run ...`), which switches the run on in that
     session (so the guard registers it, never the owner's session) and does the run. Every permission prompt becomes a refusal Claude
-    reads (`--permission-prompts none`); Claude Code's classifier decides what the guard does not (`--permission-mode auto`)."""
+    reads (`--permission-prompts none`); Claude Code's classifier decides what the guard does not (`--permission-mode auto`). The argv
+    is the runner's (saani/runner.py), the one an eval's coder starts with too."""
+    from . import runner
     prompt = f"/saani:auto run {run_id} --folder {folder}" + (" --deploy" if deploy else "") + (" --keep-on" if keep_on else "") + "".join(f" {n}" for n in only)
-    return ([claude, "-p", prompt] + (["--model", model] if model else []) + (["--effort", effort] if effort else [])
-            + (["--autocompact", autocompact] if autocompact else []) + ["--permission-mode", "auto", "--permission-prompts", "none"])
+    return runner.claude_argv(prompt, claude=claude, model=model, effort=effort, autocompact=autocompact)
 
 
 def away_model(given):
