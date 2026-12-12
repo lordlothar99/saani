@@ -237,8 +237,10 @@ def try_post(number, kind, fields=None, text="", io=None, **kw):
 def review_fields(fields, issue, worktree):
     """The fields of a `review` comment plus the record of the review cache (saani/review.py): the commit at HEAD of the issue's worktree
     (`--worktree`, else the worktree of the issue's branch) and the hash of its whole diff. A given field wins; no worktree found: the
-    fields as they are (a review comment without a record)."""
+    fields as they are (a review comment without a record). A `Criteria` field (the verdict counts of the acceptance criteria) is checked."""
     from . import review
+    if review.CRITERIA in fields:
+        review.check_criteria(fields[review.CRITERIA])
     cwd = review.worktree_of(issue, worktree)
     return {**review.record_fields(cwd), **fields} if cwd else fields
 

@@ -146,6 +146,11 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
      no reviewer, then land it.
    - When a coder is done: `saani:reviewer` on that diff (always for guard, landing, CI and deploy code), and `saani comment <n> review --worktree <worktree>` when the review starts, before the reviewer (it records the reviewed commit and prints `reviewer model: opus (<path or label security>)` or `reviewer model: sonnet`: start the reviewer with the table's model for the size (above), except that an `opus` on that line always wins: a diff touching `[review] always_whole` or an issue labelled `security`); a re-review after fixes reads only the commits after the earlier record, `saani review diff <n>` (a record at HEAD is skipped, so the order of the two does not matter), and guard, landing, CI and deploy code stays whole). Real findings go back to
      the same coder (you decide which are real); a new commit.
+   - **Criteria.** The reviewer also hands back each acceptance criterion of the issue as met, not met or uncertain. Record them when it is
+     back: `saani comment <n> review --worktree <worktree> --field Criteria="<n> met, <n> not met, <n> uncertain" --text "<verdict per criterion>"`
+     (`none` for an issue without criteria; no new flag). A criterion **not met** is a finding like a defect: it goes back to the same
+     coder and the issue does not land (`saani land`) until a re-review finds it met. One **uncertain** is said in the hand-back and the
+     run's report (what would settle it); it does not stop the landing. You never tick the boxes of the issue body (the guard refuses it).
    - Then `saani land --worktree <path>` (posts On dev). Landings are one at a time, the lock does it. A conflict at landing goes back to
      the coder of that issue.
    - An issue that is blocked or needs the owner: `saani comment <n> blocked` or `question` with the context and a recommendation, and

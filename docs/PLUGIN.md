@@ -43,8 +43,8 @@ Claude Code (the main session, strongest model) runs it; the Coder, Tester and R
 |---|---|---|
 | 1 | Claude Code | `saani start <n>`; reads the issue; decides alone or delegated (below) |
 | 2 | `saani:coder` | the change in that worktree, the fast checks, the landing tests through the queue once, just before it hands back, one commit with `refs #n` and the trailers |
-| 3 | `saani:reviewer` | the diff and the issue only, never the coder's reasoning; a list of findings. It never runs the whole suite again, only the test files it doubts, and names commits as `HEAD~n` or ranges (the guard refuses raw ids) |
-| 4 | `saani:coder` | fixes the findings that are real (Claude Code decides which); a new commit |
+| 3 | `saani:reviewer` | the diff and the issue only, never the coder's reasoning; a list of findings, then each acceptance criterion as met, not met or uncertain (a "Criteria" part; no criteria: it says so). It never runs the whole suite again, only the test files it doubts, and names commits as `HEAD~n` or ranges (the guard refuses raw ids). Claude Code records the verdicts on the issue: `saani comment <n> review --worktree <path> --field Criteria="<n> met, <n> not met, <n> uncertain" --text "<verdict per criterion>"` |
+| 4 | `saani:coder` | fixes the findings that are real (Claude Code decides which) and every criterion not met, like a defect, before `saani land`; a new commit. A criterion left uncertain is said in the hand-back / report, not fixed |
 | 5 | Claude Code | `saani land --worktree <path>` (the checks, the lock, the landing tests, the push to dev) |
 
 `saani:tester` drives any run of the tests that Claude Code does not want in its own context (a full run), and `saani:researcher` answers a

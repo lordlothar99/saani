@@ -763,6 +763,11 @@ nothing is cached on the PC. A merge of the integration branch into the branch a
 the diff touches a path of `[review] always_whole` (the first one is named) or the issue has the label `security` (`opus (label
 security)`), else `reviewer model: sonnet`; with no worktree found the diff is not checked and the line says so (`sonnet (no worktree
 found, diff not checked)`). The main session starts the reviewer with that model.
+Criteria verdicts: the reviewer of an issue's worktree also hands back each acceptance criterion as met, not met or uncertain
+(`agents/reviewer.md`). The main session records them on the issue with a second `saani comment <n> review` once the reviewer is back: the
+field `Criteria` (`<n> met, <n> not met, <n> uncertain`, or `none` for an issue without acceptance criteria; another value is refused) and
+the text with the verdict of each criterion. The record of the review cache is not touched: a comment at HEAD is skipped by `review diff`,
+and `Reviewed commit` and `Diff hash` are read as before. The boxes in the issue body stay as they are: the comment is the record.
 
 ### Status comments
 `saani comment <n> <kind>` writes a comment in the shape of `.github/COMMENT_KINDS.md` (heading, `--field KEY=VALUE` as a one-row table,

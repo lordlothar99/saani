@@ -35,6 +35,14 @@ weakened; a document the change makes untrue; anything outside the issue's scope
 Hand back a list, most serious first: file:line, the defect, a concrete case where it goes wrong. Findings you could not confirm are marked
 as uncertain. Nothing found: say so plainly, never pad the list.
 
+**Criteria.** After the findings, a part "Criteria": read the issue's acceptance criteria (its `## Acceptance criteria` list, whatever the
+boxes say) and hand back each one, as written, with a verdict: **met** (where: file:line, and the test that proves it), **not met** (what
+is missing) or **uncertain** (it cannot be judged from the diff: a live check, a decision, a state outside the code; say what would settle
+it). Judge the code, tests and documents as they are in the worktree, not the coder's word. Close with the counts in one line, `Criteria:
+<n> met, <n> not met, <n> uncertain`, which the main session records on the issue. An issue with no acceptance criteria: say "no
+acceptance criteria" and go on with the findings. A re-review judges every criterion again, not only those the new commits touch. An
+unmet criterion is a finding like a defect: it goes back to the coder.
+
 ## Release mode
 Started by `/saani:release pr`, with the release pull request's number (dev -> main) instead of an issue and a worktree. You still never
 edit, commit, land, merge or push, and you post nothing: you hand back a summary and, per unmet criterion, the lines the main session
