@@ -66,7 +66,8 @@ class Config:
     keep_on_quiet_minutes: float = 60            # an auto run started with --keep-on: the quiet time (nothing running, nothing eligible) that ends it
     model: str = ""                              # an away run's main session: sonnet, opus, haiku or a full id `claude-...`; empty = no --model (the machine's default)
     reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
-    reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
+    not_secret: tuple = ()                       # an auto run: path patterns (relative to a checkout) the guard's "secret"/"token" name rule skips (#189)
+    reference_clone_problems: dict =dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
     ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
     ci_workflow: str = "ci.yml"
     ci_free_minutes: int = 2000
@@ -191,7 +192,7 @@ def from_toml(data, root, base=None):
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "ci_deploy_jobs"): "deploy_ci_jobs", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
-            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
+            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "not_secret"): "not_secret", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
             **{("sentinel", k): f"sentinel_{k}" for k in SENTINEL_KEYS}}
     for table, values in data.items():
         if table == "hints":
@@ -266,6 +267,16 @@ def from_toml(data, root, base=None):
     if not isinstance(clones, list) or not all(isinstance(c, str) and c.strip() for c in clones):
         raise SystemExit(f'{FILE}: [auto] reference_clones must be a list of folders, e.g. ["../upstream-lib"]')
     flat["reference_clones"] = tuple(clones)
+    listed = flat.get("not_secret", [])
+    if not isinstance(listed, list) or not all(isinstance(p, str) for p in listed):
+        raise SystemExit(f'{FILE}: [auto] not_secret must be a list of path patterns, e.g. ["tests/**/test_*token*.py"]')
+    from . import guard
+    for p in listed:
+        if guard.not_secret_rx(p) is None:
+            raise SystemExit(f"{FILE}: [auto] not_secret {p!r} is not a file pattern relative to the checkout: `/` between parts, `*` and "
+                             "`?` in a part, `**` as a whole part; no absolute path, `..`, `:`, brackets or braces; it names files, so "
+                             "its last part is not only `*` or `**`")
+    flat["not_secret"] = tuple(listed)
     if not isinstance(flat.get("deploy_folder", ""), str):
         raise SystemExit(f"{FILE}: [deploy] folder must be a path (a string)")
     jobs = flat.get("deploy_ci_jobs", "deploy")

@@ -575,7 +575,10 @@ submodule's `.git/modules/<name>/config`), `.gitconfig` and
 tool outputs `projects/*/<session>/tool-results/`, never another session's, judged after `..` and links are resolved, so neither is a way to
 the rest of `~/.claude/`), PowerShell's history (`PSReadLine/`, `ConsoleHost_history.txt`), anything under `.ssh/`, `.gnupg/`, `.kube/` or
 `/proc/`, and a file with "secret" or "token" in its name (in a shell command, a word with "token" that is not a file, like a branch name,
-is not one). Paths are compared after `..` is resolved, with `/` and `\`, case-insensitively on Windows.
+is not one). That last rule, and no other, skips the files the owner lists in `[auto] not_secret` (docs/CONFIG.md): a file of a worktree,
+the run's folder or a reference clone whose path in that checkout, after links are resolved, matches a pattern there, for Read, Grep and
+the edit tools (a shell command still judges the name alone). The list is copied into the run's record when it starts, like the other
+settings. A Grep refused for a secret file in its folder tree names that file, so the search can leave it out. Paths are compared after `..` is resolved, with `/` and `\`, case-insensitively on Windows.
 
 **Paths, one allowlist (Windows).** Every path, in a tool or a command, is first read the way Git Bash reads it: `\` is `/`, `C:/` is `/c/`,
 `..` is folded from the current folder (or `~`) without looking anything up, and it may climb above a drive's root (`/c/..` is `/`). Then

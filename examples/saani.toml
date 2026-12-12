@@ -88,6 +88,9 @@ ci_attempts = 3                   # an auto run: the most `saani ci pr` rounds (
 # (git -C ../upstream-lib show v2.0:src/lib.py), never checks them out. Each is outside the project, a git clone with an origin remote;
 # one missing on this machine is a warning when a run starts.
 # reference_clones = ["../upstream-lib"]
+# Files the guard must not take for secrets because "secret" or "token" is in their name (code, not keys): path patterns inside a
+# checkout. Only that name rule yields; .env, keys and credentials stay refused.
+# not_secret = ["tests/**/test_*token*.py"]
 
 [ci]
 where = "cloud"                  # "cloud": GitHub, the PC as fallback (a public repo skips the budget below); "local": always the PC

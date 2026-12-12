@@ -121,9 +121,10 @@ def state(session_id, now=None):
 
 
 def turn_on(session_id, run_id, main, wt_dir, folder=None, deploy=False, started=None, repo="", integration="dev", production="main",
-            tests=(), worker_branch=r"^(bug|feat|task)/(\d+)-[a-z0-9-]+$", reference_clones=(), sentinel_scripts=()):
+            tests=(), worker_branch=r"^(bug|feat|task)/(\d+)-[a-z0-9-]+$", reference_clones=(), sentinel_scripts=(), not_secret=()):
     """Registers this session as an auto run (atomically). The settings are copied in, so nothing the run can edit changes the rules
-    (`reference_clones`: the folders of [auto] reference_clones, read only; `sentinel_scripts`: the names of [sentinel] scripts)."""
+    (`reference_clones`: the folders of [auto] reference_clones, read only; `sentinel_scripts`: the names of [sentinel] scripts;
+    `not_secret`: the patterns of [auto] not_secret)."""
     import datetime
     path = _entry(session_id)
     if path is None:
@@ -133,7 +134,8 @@ def turn_on(session_id, run_id, main, wt_dir, folder=None, deploy=False, started
     data = {"id": str(run_id), "started": started or datetime.datetime.now().isoformat(timespec="seconds"), "main": str(main),
             "wt_dir": str(wt_dir), "folder": str(folder) if folder else None, "deploy": bool(deploy), "repo": repo,
             "integration": integration, "production": production, "tests": [list(t) for t in tests if t], "worker_branch": worker_branch,
-            "reference_clones": [str(c) for c in reference_clones], "sentinel_scripts": [str(n) for n in sentinel_scripts]}
+            "reference_clones": [str(c) for c in reference_clones], "sentinel_scripts": [str(n) for n in sentinel_scripts],
+            "not_secret": [str(p) for p in not_secret]}
     os.makedirs(registry(), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -368,7 +370,7 @@ class Context:
     """What the decision needs: the run's folders (normalized), the branches, the repository and the test commands."""
 
     def __init__(self, cwd, wt_dir=None, folder=None, temp=None, main=None, repo="", integration="dev", production="main",
-                 worker_branch=None, tests=(), home=None, session=None, clones=(), sentinel=(), mcp_allow=()):
+                 worker_branch=None, tests=(), home=None, session=None, clones=(), sentinel=(), mcp_allow=(), not_secret=()):
         import tempfile
         self.mcp_allow = {r for r in mcp_allow if isinstance(r, str) and MCP_RULE.fullmatch(r)}   # whole-tool rules only (#183)
         self.session = session                                # the hook's session_id: its own saved tool outputs are readable
@@ -400,7 +402,9 @@ class Context:
         # (saani.toml's check refuses it already; this is the guard's own).
         self.sentinel = {n for n in sentinel if isinstance(n, str) and SENTINEL_NAME.fullmatch(n)
                          and not any(b in n for b in SENTINEL_BANNED)}
-        self.deadline = None                                  # set by decide(): one deadline for the whole decision
+        # The patterns of [auto] not_secret (#189): a pattern that is not valid is dropped (saani.toml's check refuses it already).
+        self.not_secret = [rx for rx in (not_secret_rx(p) for p in not_secret if isinstance(p, str)) if rx]
+        self.deadline = None                                 # set by decide(): one deadline for the whole decision
 
     def in_time(self):
         """Refuses once the decision's time (BUDGET_SECONDS for the whole call, every folder walk together) is spent."""
@@ -438,6 +442,24 @@ class Context:
                 return [x for x in re.split(r"[\\/]+", p[len(base):]) if x][skip:]
         return None
 
+    def listed(self, p):
+        """True when `p`, a file in a worktree (the run's folder is one) or a reference clone, matches a pattern of [auto] not_secret by
+        its path inside that checkout, after links are resolved: the "secret"/"token" name rule skips it (#189). Never the hard rules."""
+        if not self.not_secret or not p:
+            return False
+        p = norm(p)
+        rel = None
+        if self.wt_dir and inside(p, self.wt_dir) and p != self.wt_dir:
+            rel = [x for x in re.split(r"[\\/]+", p[len(self.wt_dir):]) if x][1:]
+        else:
+            clone = self.clone_of(p)
+            if clone and p != clone:
+                rel = [x for x in re.split(r"[\\/]+", p[len(clone):]) if x]
+        # A part Windows would read otherwise (a `:stream`, trailing dots or spaces) is never listed.
+        if not rel or any(":" in x or x != x.rstrip(". ") for x in rel):
+            return False
+        return any(rx.fullmatch("/".join(rel)) for rx in self.not_secret)
+
 
 MCP_RULE = re.compile(r"mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+")
 SETTINGS_WITH_RULES = (".claude/settings.json", ".claude/settings.local.json")
@@ -464,7 +486,8 @@ def context(cwd, st, session=None):
     return Context(cwd, wt_dir=st.get("wt_dir"), folder=st.get("folder"), main=st.get("main"), repo=st.get("repo", ""),
                    integration=st.get("integration", "dev"), production=st.get("production", "main"),
                    worker_branch=st.get("worker_branch"), tests=st.get("tests") or (), session=session,
-                   clones=st.get("reference_clones") or (), sentinel=st.get("sentinel_scripts") or (), mcp_allow=mcp_rules(st.get("main")))
+                   clones=st.get("reference_clones") or (), sentinel=st.get("sentinel_scripts") or (), mcp_allow=mcp_rules(st.get("main")),
+                   not_secret=st.get("not_secret") or ())
 
 
 # ---------------------------------------------------------------- secrets and protected files
@@ -502,14 +525,39 @@ def home_claude(c, session=None):
     return False
 
 
-def secret_name(raw, resolved=None, strict=True, session=None):
+def not_secret_rx(pattern):
+    """The regex of one [auto] not_secret pattern (#189), or None when it is not valid: a path relative to the checkout, `/` between parts
+    (`\\` read as `/`), `*` and `?` inside one part, `**` as a whole part for any folders. Refused: an absolute or drive path, `..`, `.`, an
+    empty part, a `:`, brackets or braces, a `**` inside a part, and a last part with no plain character (`*`, `**`): the list names files.
+    Case-insensitive on Windows."""
+    if not isinstance(pattern, str):
+        return None
+    p = pattern.strip().replace("\\", "/")
+    parts = p.split("/")
+    if (not p or p.startswith("/") or ":" in p or re.search(r"[\[\]{}]", p) or any(x in ("", ".", "..") for x in parts)
+            or not re.search(r"[^*?]", parts[-1])):
+        return None
+    out = []
+    for k, part in enumerate(parts):
+        if part == "**":
+            out.append(r"(?:[^/]+/)*")
+            continue
+        if "**" in part:
+            return None
+        out.append("".join(r"[^/]*" if c == "*" else r"[^/]" if c == "?" else re.escape(c) for c in part)
+                   + ("/" if k < len(parts) - 1 else ""))
+    return re.compile("".join(out), re.IGNORECASE if WINDOWS else 0)
+
+
+def secret_name(raw, resolved=None, strict=True, session=None, listed=False):
     """True when the path names a secret: .env, .env.*, .envrc, keys (*.pem, *.key, *.p12, *.pfx, *.ppk, *.jks, *.keystore, *.kdbx,
     id_rsa*, id_ed25519*...), anything with "credentials" in its name, .netrc, .npmrc and npmrc, .pypirc, .pgpass, .git-credentials, any
     hosts.yml, .docker/config.json, .git/config (tokens in remote URLs), ~/.claude.json and ~/.claude/ (but its projects' memory),
     PowerShell's history (PSReadLine/, ConsoleHost_history.txt), .bash_history, .python_history, .gitconfig and .config/git/config
     (insteadOf tokens), .m2/settings.xml, .git/saani-auto-run.json (the run's record), .yarnrc.yml, pip.ini, pip.conf, backups of .claude.json, .npmrc and .netrc, anything under .ssh/, .gnupg/, .kube/ or /proc/, a name with "secret" or
     "token" in it. Not `strict` (a word of a shell command that may not be a file, like a branch name): the "secret"/"token" rule needs a
-    dot in the name or an existing file."""
+    dot in the name or an existing file. `listed` (the caller's Context.listed of the resolved path, [auto] not_secret): the
+    "secret"/"token" rule is skipped, every other rule holds."""
     for c in (raw, resolved):
         if not c:
             continue
@@ -531,7 +579,7 @@ def secret_name(raw, resolved=None, strict=True, session=None):
             return True
         if name.endswith(KEY_SUFFIXES) or name.startswith(KEY_PREFIXES):
             return True
-        if "secret" in name or "token" in name:
+        if ("secret" in name or "token" in name) and not listed:
             if strict or "." in name or (resolved and os.path.isfile(resolved)):
                 return True
     return False
@@ -569,7 +617,7 @@ def holds_protected(p, ctx):
         return True
     if any(base and inside(base, p) for base in (ctx.wt_dir, ctx.folder, ctx.main, ctx.saani_home, ctx.temp, ctx.home)):
         return True
-    return os.path.isdir(p) and tree_has(p, lambda path, name: protected(path, ctx), ctx)
+    return os.path.isdir(p) and tree_has(p, lambda path, name: protected(path, ctx), ctx) is not None
 
 
 # ---------------------------------------------------------------- the decision
@@ -623,7 +671,8 @@ def decide_tool(event, ctx):
             value = inp.get(key)
             if value is not None and not isinstance(value, str):
                 return deny("unreadable path", f"{tool} with a {key} that is not text")
-            if value and secret_name(value, ctx.path(value, tilde=True), session=ctx.session):
+            full = ctx.path(value, tilde=True) if value else None
+            if value and secret_name(value, full, session=ctx.session, listed=ctx.listed(full)):
                 return deny("secret", f"{tool} of a secret file (keys, .env, credentials, tokens are never read in an auto run)",
                             how=SECRETS_HOW)
         return allow(f"{tool} outside the secrets")
@@ -634,7 +683,7 @@ def decide_tool(event, ctx):
         if not isinstance(raw, str) or not raw:
             return deny("unreadable path", f"{tool} without a file path")
         p = ctx.path(raw, tilde=True)
-        if secret_name(raw, p):
+        if secret_name(raw, p, listed=ctx.listed(p)):
             return deny("secret", f"{tool} of a secret file", how=SECRETS_HOW)
         if protected(p, ctx):
             return deny("guard file", f"{tool} of a protected file (.git, .githooks, .claude, .mcp.json, ~/.saani, the guard's files)",
@@ -672,7 +721,7 @@ def grep_tool(inp, ctx):
     globs = [g for g in re.split(r"[\s,]+", glob_) if g and not g.startswith("!")]
     if inp.get("type") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,30}", inp["type"]):
         return deny("grep option", "Grep with a type that is not a plain name", how="give a glob, like *.py")
-    if secret_name(inp.get("path") or "", root) or any(secret_name(g) for g in globs):
+    if secret_name(inp.get("path") or "", root, listed=ctx.listed(root)) or any(secret_name(g) for g in globs):
         return deny("secret", "Grep in secret files", how=SECRETS_HOW)
     if ".git" in git_parts(inp.get("path") or "") or ".git" in git_parts(root):
         return deny("secret", "Grep in a .git folder (its config holds remote URLs with tokens, packed-refs the owner's stash)",
@@ -708,11 +757,19 @@ def grep_tool(inp, ctx):
             if plain and not any(fnmatch.fnmatchcase(name, g.lower()) for g in globs):
                 return False
             rel = os.path.relpath(path, root)
-            return (".git" in git_parts(rel)[:-1] or ".git" in git_parts(rrel)[:-1] or secret_name(rel) or secret_name(rrel)
-                    or secret_name(path) or secret_name(real))
-        if tree_has(root, hit, ctx):
-            return deny("secret", "Grep in a folder tree that holds a secret file or a .git folder the search could read (or too big to "
-                        "look through)", how="give Grep a glob of plain names that leaves the secret and .git out (*.py), or a deeper path")
+            if ".git" in git_parts(rel)[:-1] or ".git" in git_parts(rrel)[:-1]:
+                return True
+            names = (rel, rrel, path, real)
+            if not any(secret_name(x) for x in names):
+                return False
+            # A file the owner listed in [auto] not_secret (#189) is held only by the rules that are not the "secret"/"token" one.
+            return not ctx.listed(real) or any(secret_name(x, listed=True) for x in names)
+        found = tree_has(root, hit, ctx)
+        if found:
+            what = found if found == TOO_MANY else os.path.relpath(found, root).replace("\\", "/")
+            return deny("secret", f"Grep in a folder tree that holds a secret file or a .git folder the search could read ({what[:160]})",
+                        how="give Grep a glob of plain names that leaves it out (*.py), or a deeper path; a file that is no secret but "
+                            "has \"secret\" or \"token\" in its name: the owner lists it in [auto] not_secret of saani.toml")
     return allow("Grep inside the run's folders")
 
 
@@ -721,18 +778,24 @@ def git_parts(p):
     return [x.split(":")[0].rstrip(". ") or x for x in re.split(r"[\\/]+", str(p).lower()) if x]
 
 
+TOO_MANY = "more entries than the guard looks through"
+
+
 def tree_has(root, test, ctx, skip=()):
-    """True when `test(path, lowercase name)` holds for an entry of the tree, or the tree has more than WALK_CAP entries. Refused once the
-    decision's time is spent (ctx.in_time)."""
+    """The first entry of the tree for which `test(path, lowercase name)` holds (its path), TOO_MANY when the tree has more than WALK_CAP
+    entries, else None. Refused once the decision's time is spent (ctx.in_time)."""
     seen = 0
     for top, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d.lower() not in skip]
         for name in dirs + files:
             seen += 1
             ctx.in_time()
-            if seen > WALK_CAP or test(os.path.join(top, name), name.lower()):
-                return True
-    return False
+            if seen > WALK_CAP:
+                return TOO_MANY
+            path = os.path.join(top, name)
+            if test(path, name.lower()):
+                return path
+    return None
 
 
 # ---------------------------------------------------------------- reading a shell command (a strict grammar)
@@ -2116,7 +2179,8 @@ def register(session_id, options, cwd, run_id, folder):
         return None
     return turn_on(session_id, run_id, main, wt, folder, deploy=opts["deploy"], repo=cfg.repo, integration=cfg.integration,
                    production=cfg.production, tests=[cfg.landing, cfg.full, cfg.check], worker_branch=cfg.worker_branch.pattern,
-                   reference_clones=config.present_reference_clones(cfg)[0], sentinel_scripts=list(cfg.sentinel_scripts))
+                   reference_clones=config.present_reference_clones(cfg)[0], sentinel_scripts=list(cfg.sentinel_scripts),
+                   not_secret=list(cfg.not_secret))
 
 
 def post_tool_use(event):
