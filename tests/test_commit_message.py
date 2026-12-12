@@ -47,6 +47,8 @@ def test_release_notes_read_the_whole_subject_and_message(monkeypatch):
 
 
 def test_the_maps_pull_request_contents_group_by_the_whole_number():
-    got = board_server.pr_contents([CUT_COMMIT], {})
-    assert got[0]["issue"] == 12
-    assert got[0]["commits"][0]["text"] == WHOLE
+    commit = {"oid": "f" * 40, "messageHeadline": "Cart: the total is shown on every page of the shop, every time (refs #1" + CUT,
+              "messageBody": CUT + "57)\n\nWhy: shown."}
+    got = board_server.pr_contents([commit, CUT_COMMIT], {})
+    assert [g["issue"] for g in got] == [157, 12]
+    assert got[1]["commits"][0]["text"] == WHOLE
