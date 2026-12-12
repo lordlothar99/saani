@@ -8,6 +8,7 @@
   deploy [--dry-run] [--skip-ci WHY]            the checks, the deploy, the log read, the prod tag moved, the issues closed (saani/deploy.py)
   sentinel <name> [--dry-run] | --list          one named diagnostic on the server, its output redacted (saani/sentinel.py)
   kpis                                          the numbers over a window of days (saani/kpis.py)
+  eval pick|run|report|clean                    replay landed issues with a candidate coder model, beside the original (saani/eval.py)
   release notes <milestone> | --pr N [--short] [--post] the release notes from the GitHub issues; release create <version>: a GitHub release; release pr [--dry-run]: the integration -> production pull request (saani/notes.py)
   doctor [--json] [--why] [--fix [--dry-run]]   the issues whose profile is incorrect (read-only but --fix); exit code 1 when one is (saani/doctor.py)
   ui (aliases: map, board)                      the local status page and the isometric map (saani/board_server.py)
@@ -54,6 +55,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["guard"]:
 import argparse  # noqa: E402
 
 from saani import __version__, board_server, ci, comments, core, deploy, doctor, guard, kpis, merge, notes, progress, review, sentinel  # noqa: E402
+from saani import eval as replays  # noqa: E402  (the module is named after its command; `eval` itself stays Python's)
 
 
 def main(argv=None):
@@ -61,7 +63,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="saani", description="Saani: GitHub issues from idea to production")
     parser.add_argument("--version", action="version", version=f"saani {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for module in (core, ci, comments, merge, deploy, sentinel, kpis, notes, board_server, progress, review, doctor, guard):
+    for module in (core, ci, comments, merge, deploy, sentinel, kpis, replays, notes, board_server, progress, review, doctor, guard):
         module.add_parsers(sub)
     args = parser.parse_args(argv)
     return args.run(args)

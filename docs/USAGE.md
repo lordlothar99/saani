@@ -61,11 +61,12 @@ saani land --worktree ../webshop-wt/42-<slug>   # lock → merge dev → rebuild
 | `saani prune [--dry-run]` | `/saani:prune` | delete merged branches and finished auto runs (Claude shows the list and asks first) |
 | `saani ci status\|sync\|pr\|merged\|place` | `/saani:ci pr` | CI where `[ci] where` says: GitHub Actions (a private repo within its free minutes, a public one without a budget) with the PC as fallback, or always the PC (`local`) |
 | `saani kpis [--baseline]` | `/saani:kpis` | issues landed per day, conflicts by file, flaky tests (JSON: `flaky`, `flaky_tests`), test waits, tokens and estimated cost |
+| `saani eval pick\|run\|report\|clean` | `/saani:eval pick --count 30` | replay landed issues with a candidate coder model (`run --set FILE --coder-model M --budget USD`, spends tokens), the reviewer fixed on Opus: hidden tests, criteria, cost and time beside the original landing; never reaches GitHub ([SAANI.md, Eval](SAANI.md#eval)) |
 | `saani doctor [--json]` | `/saani:doctor` | the issues whose profile is incorrect (a label, status, worktree or commit that contradicts their place), each with its probable place and the contradictions in words; read-only, exit code 1 when one is found. After the list it prints warnings (text output; they never change the exit code): an issue an auto run could take whose At a glance table Saani cannot read, an At a glance Parent or Blocked by row that contradicts GitHub's own links, and the drift between the releases and the milestones |
 | `saani progress run\|show\|watch` | `/saani:progress` | progress bar and time left for a background test run |
 
 `saani check-msg` (the commit-msg hook) and `saani guard` (the plugin's hook) are run by git and Claude Code, not by you. Claude never
-runs `/saani:start`, `/saani:land`, `/saani:merge`, `/saani:deploy`, `/saani:prune` or `/saani:release` on its own: you type them, or
+runs `/saani:start`, `/saani:land`, `/saani:merge`, `/saani:deploy`, `/saani:prune`, `/saani:release` or `/saani:eval` on its own: you type them, or
 ask for them. In an auto run Claude starts and lands each issue itself, because you started the run for that; it never merges or
 deploys. Every option: [SAANI.md](SAANI.md#commands).
 

@@ -142,18 +142,22 @@ def merged_prs(subjects):
     return sorted({int(m.group(1)) for s in subjects for m in [MERGED_PR.match(s or "")] if m})
 
 
-def release_issues(messages, bodies, production, refs_close=False):
+def release_issues(messages, bodies, production, refs_close=False, credit=None):
     """The issues a release closed: a closing keyword (`Closes #n`, ci.CLOSING_KEYWORD) in one of its commits' messages (GitHub closes those
     when the commit reaches the default branch), or in the description of a pull request into `production` that its merge commits name;
     with `refs_close` (`[release] close_on_release` and no `[deploy] command`: the release closes them, `saani merge`'s close step), also
-    the issues that description names with `refs` (ci.issues_named). `bodies`: {N: {body, base}}; another base closes nothing."""
+    the issues that description names with `refs` (ci.issues_named) that the release really closed: `credit(n)` says so (the comment
+    `close_released` leaves; an issue it left open, and the owner closed later by hand, is not one); without `credit`, every one of them.
+    `bodies`: {N: {body, base}}; another base closes nothing."""
     from . import ci
     found = {int(n) for text in messages for n in ci.CLOSING_KEYWORD.findall(text or "")}
+    refs = set()
     for n, pr in bodies.items():
         if (pr or {}).get("base") == production:
             found |= {int(x) for x in ci.CLOSING_KEYWORD.findall(pr.get("body") or "")}
             if refs_close:
-                found |= set(ci.issues_named({"body": pr.get("body")}))
+                refs |= set(ci.issues_named({"body": pr.get("body")}))
+    found |= {n for n in refs - found if credit is None or credit(n)}
     return found - set(bodies)
 
 
@@ -369,7 +373,14 @@ def read_pr(io, number):
     return json.loads(io.read("gh", "api", f"repos/{cfg().repo}/pulls/{number}", "--jq", "{body, base: .base.ref}") or "{}")
 
 
-def release_contents(io, tags, since, git):
+def released_by(io, n, tag):
+    """True when the release `tag` closed issue `n` itself: the comment `ci.close_released` leaves ("Released in <tag> (pull request #N)")."""
+    out = io.read("gh", "api", "--paginate", f"repos/{cfg().repo}/issues/{n}/comments?per_page=100", "--jq",
+                  f'.[] | select(.body | startswith("Released in {tag} ")) | .id')
+    return bool((out or "").strip())
+
+
+def release_contents(io, tags, since, git, states=None):
     """([(tag, {issues it closed})] for the checked releases in version order, [the tags git could not read], [the pull requests that could
     not be read]). What git already knows: the commits between each release's tag and the final release before it (by version) and their
     messages; the first-parent merge commits of that range (the production branch's own line, so a pull request merged into the integration
@@ -396,7 +407,15 @@ def release_contents(io, tags, since, git):
                 bodies[n] = read_pr(io, n)
             except (SystemExit, ValueError):
                 skipped.append(n)
-        found.append((tag, release_issues([m for m in out.split("\x1e") if m.strip()], bodies, c.production, refs_close) - set(skipped)))
+
+        def credit(n, tag=tag):                                  # read only for a closed refs candidate: an open issue is never in drift
+            if states is not None and states.get(n) != "closed":
+                return False
+            try:
+                return released_by(io, n, tag)
+            except SystemExit:
+                return False                                     # unreadable: not credited (a warning, never a wrong move)
+        found.append((tag, release_issues([m for m in out.split("\x1e") if m.strip()], bodies, c.production, refs_close, credit) - set(skipped)))
     return found, unread, skipped
 
 
@@ -410,7 +429,7 @@ def read_drift(io, git=None):
     raw = io.read("gh", "api", "--paginate", f"repos/{c.repo}/issues?state=all&per_page=100", "--jq",
                   ".[] | select(.pull_request | not) | {number, state, title, milestone: .milestone.title}")
     issues = {i["number"]: {"state": i.get("state"), "milestone": i.get("milestone"), "title": i.get("title")} for i in lines(raw)}
-    found, unread, skipped = release_contents(io, tags, c.milestones_from, git or notes.git)
+    found, unread, skipped = release_contents(io, tags, c.milestones_from, git or notes.git, {n: i["state"] for n, i in issues.items()})
     return drift(tags, known, issues, landings(found), c.milestones_from), known, unread, skipped
 
 
