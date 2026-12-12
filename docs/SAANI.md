@@ -615,7 +615,7 @@ read, and what a missing one does (never a refusal: the feature is lost, quietly
 | Parent | row **Parent** (`#n`) | `glance.parse` only: nothing uses it today (the map does not show it) | Nothing changes. The native GitHub sub-issue link is what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`) |
 | The files it touches | paths between backticks anywhere in the body (`saani/core.py`; a folder such as `docs/` does not count) | `auto.issue_paths`, the overlap check of `choose` | An issue that names no path never waits on overlap |
 | The result | section `## Result`, one sentence | `saani/notes.py` (the release notes) | The release notes use the issue's title alone |
-| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer's release mode (agents/reviewer.md): it checks each criterion against the code, tests and docs | agents/reviewer.md says nothing for an issue with none: there is no criterion to check, so the review of the issue has nothing to report met or not met |
+| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md; `saani/review.py` `criteria_of`): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
 
 The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
 could take (Todo; also Backlog when the repo has no statuses) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
