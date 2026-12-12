@@ -14,7 +14,8 @@ a chat. You decide nothing that is the owner's to decide.
    documents that must change with it. Never invent a fact: say what you do not know.
    Write the body in the project's own shape: read its issue templates (`.github/ISSUE_TEMPLATE/`; the one of the issue's Type) and
    follow their sections. Whatever the template, the facts Saani reads are always there (docs/SAANI.md, "The issue contract"): an At a
-   glance table with the rows Auto, Needs the owner, Blocked by, Parent and Size, the result, and the acceptance criteria. A project
+   glance table with the rows Auto, Deploy, Needs the owner, Blocked by, Parent and Size, the result, and the acceptance criteria; the
+   files it touches are named between backticks (the overlap check reads them). A project
    with no template gets Saani's own shape (docs/SAANI.md, "Issues and comments have one shape").
    Fill in the At a glance Size row: S (one or two files, a clear change, no guard, landing, CI or deploy code), M (one area, several
    files), L (several modules, or guard, landing, CI, deploy or security code, or the label `hard`). The auto run picks the coder's and

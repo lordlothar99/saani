@@ -12,8 +12,8 @@ those into plain words, with the contradictions the owner named:
   - any other signal the place of the issue does not accept (the resolver's own contradiction, said as signal and place).
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
-Beside the list, a warning (`unreadable`) for each issue in Todo whose At a glance table is missing or has no Auto row; it never changes the
-list or the exit code.
+Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
+has no row Saani reads, no Auto row, or an Auto value it cannot read; it never changes the list or the exit code.
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
@@ -103,22 +103,31 @@ class Rows(list):
     warnings = ()
 
 
-def unreadable(board):
-    """The warnings for the open issues of the Todo place (an auto run's next picks; without statuses, the ready ones with a milestone) whose
-    At a glance table is missing, or has no Auto row: [{number, title, warning}] by number. Saani reads the issue's facts from that table
-    (docs/SAANI.md, "The issue contract"); without it, the issue is still eligible for an auto run (the move to Todo is the gate), with the
-    default models and no blockers read. A warning, never a refusal. Pure: `board` is the board's columns (each card carries `glance`)."""
+def unreadable(board, statuses_on=True, c=None):
+    """The warnings for the open issues an auto run could take (`auto.choose`) whose At a glance table has no row Saani reads, no Auto row, or
+    an Auto value it cannot read: [{number, title, warning}] by number. Those are the issues in Todo; when the repo has no statuses
+    (`statuses_on` False) `choose` applies no filter, so also those in Backlog; never an issue labelled idea, answer or act (`choose` leaves
+    them). Saani reads the issue's facts from that table (docs/SAANI.md, "The issue contract"); without the Auto row the issue is still
+    eligible (the move to Todo is the gate), flagged "no At a glance", and the release pull request says `refs`, not `Closes`; the warning adds
+    what else is missing (no Size row: the default models; no Blocked by row: no blockers read). A warning, never a refusal. Pure: `board`
+    is the board's columns (each card carries `glance`)."""
+    lab = {**config.Config().labels, **((c or profile.cfg()).labels or {})}
+    skip = {lab["idea"], lab["answer"], lab["act"]}
+    places = ("todo",) if statuses_on else ("todo", "backlog")
     out = []
     for column in board:
         for card in column["cards"]:
-            if card.get("place") != "todo" or card.get("state", "OPEN") != "OPEN":
+            if card.get("place") not in places or card.get("state", "OPEN") != "OPEN" or skip & set(card.get("labels") or []):
                 continue
             g = card.get("glance") or {}
-            if "auto" in g:
+            if "auto" in g and (g["auto"] or {}).get("fit"):
                 continue
-            why = "its At a glance table has no Auto row" if g else "it has no At a glance table"
+            why = ("it has no At a glance row Saani reads" if not g else "its At a glance table has no Auto row" if "auto" not in g
+                   else "its Auto value cannot be read")
+            more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: no blockers read")) if row not in g]
             out.append({"number": card["number"], "title": card.get("title", ""),
-                        "warning": f"{why}: an auto run still takes it, with the default models (no Size) and no blockers read"})
+                        "warning": f"{why}: an auto run still takes it, flagged \"no At a glance\", and the release pull request gives it `refs`, "
+                                   f"not `Closes`" + "".join(f"; {t}" for t in more)})
     return sorted(out, key=lambda w: w["number"])
 
 
@@ -144,7 +153,8 @@ def probe(repo):
 
 
 def collect():
-    """The issues with an incorrect profile now (`read`), the warnings of the same read in `.warnings`."""
+    """The issues with an incorrect profile now (`read`), the warnings of the same read in `.warnings`. The read is split out into `read`
+    because tests/conftest.py stubs `collect` for every test; a test of the real read calls `read`."""
     return read()
 
 
@@ -155,7 +165,7 @@ def read():
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    rows.warnings = unreadable(got["board"])
+    rows.warnings = unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", [])))
     return rows
 
 

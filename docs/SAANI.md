@@ -315,10 +315,13 @@ says "all clean" because it could not look). Exit code 0 when every profile is c
 - an `idea` that carries `in-dev` or `in-main` (listed with no place: it is off the map);
 - any other signal the issue's place does not accept (the resolver's contradiction, said as the signal and what the place expects).
 
-Beside the list, `saani doctor` prints a **warning** (text output only; the `--json` list is unchanged) for each open issue in Todo (without
-statuses: the ready ones, in The Granary) whose At a glance table is missing or has no Auto row: Saani cannot read its facts (The issue
-contract, below). It says what an auto run will do without them: the issue stays eligible, with the default models (no Size) and no
-blockers read. A warning is never a refusal and never changes the exit code, which is the profile's.
+Beside the list, `saani doctor` prints a **warning** (text output only; the `--json` list is unchanged) for each open issue an auto run could
+take (`auto.choose`) whose At a glance table has no row Saani reads, has no Auto row, or has an Auto value it cannot read (The issue
+contract, below). Those are the issues in Todo; when the repo has no statuses, `choose` applies no status or milestone filter, so also
+those in Backlog. An issue carrying the `idea`, answer (`help wanted`) or act (`owner-action`) label (the project's own names count) is never warned about (a run leaves it). The warning says what the
+run does: it still takes the issue, flagged "no At a glance", and the release pull request gives it `refs`, not `Closes`; it adds "no Size
+row: the default models" only when there is no Size row, and "no Blocked by row: no blockers read" only when there is no such row. A
+warning is never a refusal and never changes the exit code, which is the profile's.
 
 The map and the kanban draw each such issue at its probable place with a warning badge (a triangle on the map's block, an
 "incorrect profile" badge on the kanban's card); the map's popup and the kanban's card list the contradictions. The map's strip names the
@@ -598,23 +601,25 @@ comment starts with one of the kinds in `.github/COMMENT_KINDS.md` (`▶ Started
 On dev`, `📦 In PR`, `🚀 On main`, `✔ Deployed`, `🔗 Linked`). `saani/glance.py` reads the At a glance table (the auto fit, what is deployed,
 what the owner is asked, what blocks the issue, the size); the map and the auto run read it through that one parser.
 
-**The issue contract.** Saani reads a small set of facts from an issue, and nothing else of its shape; a project writes its issues in its
+**The issue contract.** Saani reads these facts from an issue, and no other part of its shape; a project writes its issues in its
 own templates (`.github/ISSUE_TEMPLATE/`; Saani's are a start to copy, docs/INSTALL.md) as long as these facts are there. Where each is
-read, and what a missing one does (never a refusal: the feature is lost, quietly, and `saani doctor` warns for the first):
+read, and what a missing one does (never a refusal: the feature is lost, quietly, and `saani doctor` warns for the Auto row):
 
 | Fact | Where it is written | Read by | When it is missing |
 |---|---|---|---|
-| Fit for an auto run | At a glance, row **Auto** (✅ Yes, 🟡 Partly, ⛔ No) | `saani/glance.py`, `saani/auto.py` `choose`; `saani/notes.py` `closes` | No table or no row: the issue stays eligible (the owner's move to Todo is the gate) and is flagged "no At a glance"; the release pull request says `refs`, not `Closes` |
-| Blocked by | row **Blocked by** (`#n`, a date) | `glance.is_blocked` in `choose` | Nothing is read: no blocker holds the issue back |
-| Needs the owner | row **Needs the owner** (No, Answer, Act) | `choose`; `notes.closes` | The issue is not held for the owner; `refs` instead of `Closes` when Auto is not Yes |
+| Fit for an auto run | At a glance, row **Auto** (✅ Yes, 🟡 Partly, ⛔ No) | `saani/glance.py`, `saani/auto.py` `choose`; `saani/notes.py` `closes` | No table, no row or an unreadable value: the issue stays eligible (the owner's move to Todo is the gate) and is flagged "no At a glance"; the release pull request says `refs`, not `Closes` |
+| Blocked by | row **Blocked by** (`#n`, a date) | `glance.is_blocked` in `choose`; the map (`board_server`: the card says what blocks it) | Nothing is read: no blocker holds the issue back |
+| Needs the owner | row **Needs the owner** (No, Answer, Act) | `choose`; `notes.closes`; the map (`board_server`: the card's need) | The issue is not held for the owner; `refs` instead of `Closes` when Auto is not Yes |
 | Size | row **Size** (S, M, L) | `glance.size_of`, `saani auto pick` | No size: the run's default models (coder sonnet, reviewer opus) |
-| Parent | row **Parent** (`#n`) | `glance.parse`, the map | No parent shown |
+| Deploy | row **Deploy** (None, what to deploy, `⛔ Do not deploy: why`) | `glance.deploy_blocked`, `saani/deploy.py`; the deployer agent | A row that does not start with "⛔" or "Do not deploy" never blocks; "⛔ Do not deploy" refuses the deploy of the issue. No row: nothing blocks |
+| Parent | row **Parent** (`#n`) | `glance.parse` only: nothing uses it today (the map does not show it) | Nothing changes. The native GitHub sub-issue link is what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`) |
+| The files it touches | paths between backticks anywhere in the body (`saani/core.py`; a folder such as `docs/` does not count) | `auto.issue_paths`, the overlap check of `choose` | An issue that names no path never waits on overlap |
 | The result | section `## Result`, one sentence | `saani/notes.py` (the release notes) | The release notes use the issue's title alone |
-| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer's release mode (agents/reviewer.md) | Nothing to check the issue against: it cannot be reported met |
+| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer's release mode (agents/reviewer.md): it checks each criterion against the code, tests and docs | agents/reviewer.md says nothing for an issue with none: there is no criterion to check, so the review of the issue has nothing to report met or not met |
 
-The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` lists, as a warning, an open issue in
-Todo (every open issue, when the repo has no statuses) whose At a glance table is missing or has no Auto row, and says what the run does
-without it. The planner (agents/planner.md) reads the project's own templates, writes the issue in that shape with these facts always
+The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
+could take (Todo; also Backlog when the repo has no statuses) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
+and says what the run does without it. The planner (agents/planner.md) reads the project's own templates, writes the issue in that shape with these facts always
 present, and puts the plan's steps in the section the template gives them (Saani's templates call it Way). Mapping a project's own row and
 section names in `saani.toml` is not done: it waits for a project that needs it.
 

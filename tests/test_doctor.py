@@ -191,18 +191,44 @@ def test_the_doctor_reads_the_issues_once_and_stops_when_gh_fails(monkeypatch):
     assert not [c for col in fp.read_board()["board"] for c in col["cards"]]       # the page keeps drawing an empty board
 
 
-def card(n, place="todo", glance=None, state="OPEN"):
-    return {"number": n, "title": f"t{n}", "place": place, "state": state, "glance": glance if glance is not None else {}}
+def card(n, place="todo", glance=None, state="OPEN", labels=()):
+    return {"number": n, "title": f"t{n}", "place": place, "state": state, "labels": list(labels), "glance": glance if glance is not None else {}}
 
 
-def test_a_todo_issue_with_no_table_or_no_auto_row_is_a_warning():
-    board = [{"id": "ready", "cards": [card(3), card(2, glance={"size": "M"}), card(4, glance={"auto": {"fit": "yes", "why": ""}}),
+YES = {"auto": {"fit": "yes", "why": ""}}
+
+
+def test_a_todo_issue_with_no_readable_row_or_no_auto_row_is_a_warning():
+    board = [{"id": "ready", "cards": [card(3), card(2, glance={"size": "M"}), card(4, glance=YES),
                                        card(5, place="backlog"), card(6, state="CLOSED")]}]
     got = doctor.unreadable(board)
     assert [w["number"] for w in got] == [2, 3]                          # by number; a table with an Auto row, other places and closed ones: none
-    assert "no Auto row" in got[0]["warning"] and "no At a glance table" in got[1]["warning"]
-    assert all("default models" in w["warning"] and "no blockers read" in w["warning"] for w in got)
+    assert "no Auto row" in got[0]["warning"] and "no At a glance row Saani reads" in got[1]["warning"]
+    assert all('flagged "no At a glance"' in w["warning"] and "`refs`" in w["warning"] for w in got)
     assert doctor.unreadable([]) == [] and doctor.render_warnings([]) == ""
+
+
+def test_the_warning_names_only_what_is_really_missing():
+    said = lambda g: doctor.unreadable([{"id": "ready", "cards": [card(1, glance=g)]}])[0]["warning"]       # noqa: E731
+    both = said({"size": "M", "blocked_by": {"issues": [], "date": None, "text": ""}})
+    assert "default models" not in both and "no blockers read" not in both
+    only_blocked = said({"blocked_by": {"issues": [], "date": None, "text": ""}})
+    assert "default models" in only_blocked and "no blockers read" not in only_blocked
+    assert "no blockers read" in said({"size": "L"}) and "default models" not in said({"size": "L"})
+    assert "default models" in said({}) and "no blockers read" in said({})
+
+
+def test_an_auto_value_that_cannot_be_read_is_a_warning():
+    got = doctor.unreadable([{"id": "ready", "cards": [card(1, glance={"auto": {"fit": None, "why": "x"}}), card(2, glance=YES)]}])
+    assert [w["number"] for w in got] == [1] and "Auto value cannot be read" in got[0]["warning"]
+
+
+def test_without_statuses_the_backlog_is_eligible_too_but_never_an_idea_or_an_owner_issue():
+    lab = doctor.config.Config().labels
+    board = [{"id": "ready", "cards": [card(1, place="backlog"), card(2, place="backlog", labels=[lab["idea"]]), card(3, labels=[lab["answer"]]),
+                                       card(4, place="backlog", labels=[lab["act"]]), card(5), card(6, place="tower")]}]
+    assert [w["number"] for w in doctor.unreadable(board, statuses_on=False)] == [1, 5]
+    assert [w["number"] for w in doctor.unreadable(board, statuses_on=True)] == [5]        # with statuses: Todo only (Backlog is the owner's "not now")
 
 
 def test_the_warning_is_printed_after_the_list_and_never_changes_the_exit_code(monkeypatch, capsys):
@@ -212,7 +238,7 @@ def test_the_warning_is_printed_after_the_list_and_never_changes_the_exit_code(m
     monkeypatch.setattr(doctor, "collect", lambda: clean)
     assert doctor.cmd_doctor(type("A", (), {"json": False})()) == 0
     out = capsys.readouterr().out
-    assert out.startswith("every issue's profile is correct") and "1 warning (not a profile problem):" in out and "#3 t3: it has no At a glance table" in out
+    assert out.startswith("every issue's profile is correct") and "1 warning (not a profile problem):" in out and "#3 t3: it has no At a glance row Saani reads" in out
     assert doctor.cmd_doctor(type("A", (), {"json": True})()) == 0 and json.loads(capsys.readouterr().out) == []   # the JSON list is unchanged
 
 
