@@ -77,9 +77,13 @@ def merge(parsed, native):
     (the row's date and text stay). Parent: the native parent, else the Parent row. Without `native` the rows alone, as `parse` gave them."""
     out = dict(parsed or {})
     native = native or {}
-    if native.get("blocked_by"):
+    if native.get("blocked_by") or native.get("other") or native.get("unreadable"):
         row = dict(out.get("blocked_by") or {"date": None, "text": ""})
-        row["issues"] = sorted(set(row.get("issues", [])) | set(native["blocked_by"]))
+        row["issues"] = sorted(set(row.get("issues", [])) | set(native.get("blocked_by") or []))
+        if native.get("other"):
+            row["other"] = list(native["other"])            # open blockers in another repository: they always hold the issue
+        if native.get("unreadable"):
+            row["unreadable"] = True                        # GitHub's blockers could not be read: the issue is held, not free
         out["blocked_by"] = row
     if native.get("parent"):
         out["parent"] = native["parent"]
@@ -110,8 +114,11 @@ def size_of(body):
 
 
 def is_blocked(parsed, open_issues, today=None):
-    """True while an issue the table names is still open, or its date has not come (`today` as YYYY-MM-DD)."""
+    """True while an issue the table names is still open, or its date has not come (`today` as YYYY-MM-DD), or GitHub names an open blocker
+    in another repository, or GitHub's blockers could not be read (`merge`: never read as no blockers)."""
     b = (parsed or {}).get("blocked_by") or {}
+    if b.get("other") or b.get("unreadable"):
+        return True
     if any(n in open_issues for n in b.get("issues", [])):
         return True
     return bool(b.get("date") and today and b["date"] > today)

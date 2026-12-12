@@ -35,26 +35,43 @@ def parse_listing(out, repo):
     return types, statuses, links
 
 
-def open_blockers(out):
-    """The numbers of the open issues in the answer of `dependencies/blocked_by` read with `BLOCKERS_JQ` (a closed one is left out)."""
-    found = []
+def open_blockers(out, repo):
+    """(numbers of the open blockers in `repo`, ["owner/name#n"] of the open blockers in another repository) from the answer of
+    `dependencies/blocked_by` read with `BLOCKERS_JQ`; a closed one is left out. A line of another shape (an answer that was not a list:
+    the jq says `!`) raises ValueError: the blockers are unreadable."""
+    found, other = [], []
     for line in (out or "").splitlines():
-        number, _, state = line.partition("\t")
-        if number.isdigit() and state.strip().lower() == "open":
+        if not line.strip():
+            continue
+        number, state, url = (line.split("\t") + ["", ""])[:3]
+        if not number.isdigit() or not state:
+            raise ValueError(f"unexpected blocker line {line!r}")
+        if state.strip().lower() != "open":
+            continue
+        m = re.search(r"/repos/([^/]+/[^/]+)$", url.strip())
+        if not m or m.group(1).lower() == (repo or "").lower():
             found.append(int(number))
-    return found
+        else:
+            other.append(f"{m.group(1)}#{number}")
+    return found, other
 
 
-BLOCKERS_JQ = r'.[] | "\(.number)\t\(.state)"'
+BLOCKERS_JQ = r'if type == "array" then .[] | "\(.number)\t\(.state)\t\(.repository_url // "")" else "!" end'
 
 
 def read_native(links, repo, read):
-    """{number: {"blocked_by": [open blocker numbers], "parent": number or None}} for the issues of `links` (`parse_listing`). `read(*gh args)`
-    returns gh's output. One call per issue whose blocker count is above 0, none for the others."""
+    """{number: {"blocked_by": [open blocker numbers], "other": ["owner/name#n" open blockers in another repository], "unreadable": bool,
+    "parent": number or None}} for the issues of `links` (`parse_listing`). `read(*gh args)` returns gh's output. One call per issue whose
+    blocker count is above 0, none for the others. A call that fails or an answer of an unexpected shape marks that issue `unreadable`
+    (never "no blockers"); the others are read on."""
     out = {}
     for n, link in links.items():
-        blockers = []
+        blockers, other, bad = [], [], False
         if link["blocked"] > 0:
-            blockers = open_blockers(read("api", "--paginate", f"repos/{repo}/issues/{n}/dependencies/blocked_by?per_page=100", "--jq", BLOCKERS_JQ))
-        out[n] = {"blocked_by": sorted(blockers), "parent": link["parent"]}
+            try:
+                blockers, other = open_blockers(
+                    read("api", "--paginate", f"repos/{repo}/issues/{n}/dependencies/blocked_by?per_page=100", "--jq", BLOCKERS_JQ), repo)
+            except (Exception, SystemExit):
+                bad = True
+        out[n] = {"blocked_by": sorted(blockers), "other": other, "unreadable": bad, "parent": link["parent"]}
     return out

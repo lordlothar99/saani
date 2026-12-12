@@ -175,8 +175,9 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
         elif fit == "no":
             reason = "Auto: no"
         elif glance.is_blocked(g, open_numbers, today):
-            still = [b for b in (g.get("blocked_by") or {}).get("issues", []) if b in open_numbers]
-            reason = "blocked by " + (", ".join(f"#{b}" for b in still) or "a date")
+            bb = g.get("blocked_by") or {}
+            still = [f"#{b}" for b in bb.get("issues", []) if b in open_numbers] + list(bb.get("other") or [])
+            reason = "blocked by " + ", ".join(still) if still else "blockers unreadable" if bb.get("unreadable") else "blocked by a date"
         elif (g.get("needs_owner") or {}).get("kind", "none") != "none":
             reason = "needs the owner: " + g["needs_owner"]["kind"]
         elif i.get("type") not in types:

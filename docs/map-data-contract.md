@@ -39,7 +39,7 @@ invented project, also served locally at `/mock-state.json`).
 | `auto` | `{fit, why, source}` or absent | `fit` is `yes`, `partly` or `no`, `source` is `table`: read from the issue's At a glance table (`saani/glance.py`); absent: the page estimates it from the labels and says so |
 | `worktree`, `agents`, `runs`, `prompt` | as `/api/state` | the panel's "Now" grid and the default prompt |
 | `detail` | `{summary, criteria[{done, text}], history[{when, kind, text}], url}` or absent | the panel's Context, Acceptance criteria and History: not in `/api/state`, served on demand at `/api/issue?n=<number>` when a panel opens |
-| `blocked`, `blocked_by` | bool, issue numbers | GitHub's own blockers (issue dependencies) or the Blocked by row of the At a glance table name an open issue that is not on dev yet, or the row's date has not come |
+| `blocked`, `blocked_by` | bool, issue numbers | GitHub's own blockers (issue dependencies) or the Blocked by row of the At a glance table name an open issue that is not on dev yet, or the row's date has not come; also blocked when GitHub names an open blocker in another repository (`blocked_other`: `owner/name#n` list) or its blockers could not be read (`blocked_unreadable`: true); both keys only when set |
 | `anchor` | bool | a tracking issue (an `(epic)`, the live checks): drawn as a tall pillar |
 | `staged` | bool | sample only: moved by hand to show a zone |
 

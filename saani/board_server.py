@@ -470,12 +470,16 @@ def lifecycle(issue, open_numbers, today=None):
     """What the issue's At a glance table adds to its card: the auto fit (marked as read from the table), whether an open issue or a
     date still blocks it, and whether it is a tracking issue (an epic, the live checks) drawn as an anchor, not a task."""
     g = glance.merge(issue.get("glance"), issue.get("native"))     # the rows and GitHub's own links (saani/native.py, #188)
-    out = {"blocked":glance.is_blocked(g, open_numbers, today or datetime.date.today().isoformat()),
+    out = {"blocked": glance.is_blocked(g, open_numbers, today or datetime.date.today().isoformat()),
            "anchor": bool(re.search(r"\(epic\)|^live checks", issue.get("title", ""), re.I))}
     fit = (g.get("auto") or {}).get("fit")
     if fit:
         out["auto"] = {"fit": fit, "why": g["auto"].get("why", ""), "source": "table"}
     out["blocked_by"] = (g.get("blocked_by") or {}).get("issues", [])
+    if (g.get("blocked_by") or {}).get("other"):
+        out["blocked_other"] = g["blocked_by"]["other"]          # open blockers in another repository ("owner/name#n"): blocked, whatever is open here
+    if (g.get("blocked_by") or {}).get("unreadable"):
+        out["blocked_unreadable"] = True                          # GitHub's blockers could not be read: shown blocked, never as none
     return out
 
 

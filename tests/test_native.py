@@ -41,7 +41,8 @@ def test_only_an_issue_with_a_native_blocker_costs_a_call_and_only_open_blockers
         calls.append(args)
         return "5\topen\n6\tclosed\n7\topen\n"
     got = native.read_native({2: {"parent": 9, "blocked": 3}, 4: {"parent": 8, "blocked": 0}}, REPO, read)
-    assert got == {2: {"blocked_by": [5, 7], "parent": 9}, 4: {"blocked_by": [], "parent": 8}}
+    assert got == {2: {"blocked_by": [5, 7], "other": [], "unreadable": False, "parent": 9},
+                   4: {"blocked_by": [], "other": [], "unreadable": False, "parent": 8}}
     assert len(calls) == 1 and f"repos/{REPO}/issues/2/dependencies/blocked_by" in calls[0][2]
 
 
@@ -53,7 +54,7 @@ def test_the_pick_reads_the_listing_once_and_one_call_per_blocked_issue(monkeypa
         return "5\topen\n" if "dependencies" in args[2] else LISTING
     monkeypatch.setattr(auto, "gh", fake_gh)
     types, statuses, links = auto.read_listing()
-    assert links == {2: {"blocked_by": [5], "parent": 9}}
+    assert links == {2: {"blocked_by": [5], "other": [], "unreadable": False, "parent": 9}}
     assert len(calls) == 2 and "state=open" in calls[0][2]
 
 

@@ -110,7 +110,7 @@ def unreadable(board, statuses_on=True, c=None):
     (`statuses_on` False) `choose` applies no filter, so also those in Backlog; never an issue labelled idea, answer or act (`choose` leaves
     them). Saani reads the issue's facts from that table (docs/SAANI.md, "The issue contract"); without the Auto row the issue is still
     eligible (the move to Todo is the gate), flagged "no At a glance", and the release pull request says `refs`, not `Closes`; the warning adds
-    what else is missing (no Size row: the default models; no Blocked by row: no blockers read). A warning, never a refusal. Pure: `board`
+    what else is missing (no Size row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
     is the board's columns (each card carries `glance`)."""
     lab = {**config.Config().labels, **((c or profile.cfg()).labels or {})}
     skip = {lab["idea"], lab["answer"], lab["act"]}
@@ -125,7 +125,7 @@ def unreadable(board, statuses_on=True, c=None):
                 continue
             why = ("it has no At a glance row Saani reads" if not g else "its At a glance table has no Auto row" if "auto" not in g
                    else "its Auto value cannot be read")
-            more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: no blockers read")) if row not in g]
+            more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: only GitHub's own blockers are read")) if row not in g]
             out.append({"number": card["number"], "title": card.get("title", ""),
                         "warning": f"{why}: unless something else holds it back (no Type, a blocker, the owner), an auto run takes it, flagged \"no At a glance\", and the release pull request gives it `refs`, "
                                    f"not `Closes`" + "".join(f"; {t}" for t in more)})
@@ -178,7 +178,7 @@ def collect():
 
 def read():
     """The board's issues read once from GitHub, like the map (a gh failure stops the command): the issues with an incorrect profile, and
-    the warnings (`unreadable`) of the same read."""
+    the warnings of the same read (`unreadable` and `link_conflicts`, by issue number)."""
     from . import board_server
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)

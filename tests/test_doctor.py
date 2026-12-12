@@ -211,11 +211,12 @@ def test_a_todo_issue_with_no_readable_row_or_no_auto_row_is_a_warning():
 def test_the_warning_names_only_what_is_really_missing():
     said = lambda g: doctor.unreadable([{"id": "ready", "cards": [card(1, glance=g)]}])[0]["warning"]       # noqa: E731
     both = said({"size": "M", "blocked_by": {"issues": [], "date": None, "text": ""}})
-    assert "default models" not in both and "no blockers read" not in both
+    gh_only = "only GitHub's own blockers are read"
+    assert "default models" not in both and gh_only not in both
     only_blocked = said({"blocked_by": {"issues": [], "date": None, "text": ""}})
-    assert "default models" in only_blocked and "no blockers read" not in only_blocked
-    assert "no blockers read" in said({"size": "L"}) and "default models" not in said({"size": "L"})
-    assert "default models" in said({}) and "no blockers read" in said({})
+    assert "default models" in only_blocked and gh_only not in only_blocked
+    assert gh_only in said({"size": "L"}) and "default models" not in said({"size": "L"})
+    assert "default models" in said({}) and gh_only in said({})
 
 
 def test_an_auto_value_that_cannot_be_read_is_a_warning():
