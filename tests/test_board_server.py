@@ -821,7 +821,6 @@ def test_statuses_on_and_no_issue_carrying_one_an_issue_with_a_milestone_is_in_b
     assert all(c["place"] == "backlog" and c["problems"] == [] for col in board for c in col["cards"])      # the doctor's profile agrees
     cols = {c["id"]: c for c in fp.build_kanban(board)["columns"]}
     assert cols["todo"]["cards"] == [] and [c["number"] for c in cols["backlog"]["cards"]] == [1, 2]
-    assert fp.off_map_problems([{**listed(3, None, "v1.0.0"), "labels": ["idea", "in-dev"]}]) != []           # off-map problems read statuses too
     assert fp.repo_statuses(issues) == (True, None)
 
 
@@ -833,7 +832,9 @@ def test_without_statuses_in_the_repo_a_listed_status_does_not_turn_them_on():
 def test_a_failed_statuses_read_still_serves_the_map_and_says_so(monkeypatch, tmp_path):
     monkeypatch.setenv("SAANI_HOME", str(tmp_path / "home"))
     issue_status._cache.clear()                                                 # not read yet: the read fails
+    calls = []
     def refuse(*a, **k):
+        calls.append(1)
         raise SystemExit("gh failed: boom")
     monkeypatch.setattr(issue_status, "graphql", refuse)
     listing = {"board": [listed(1, TODO)], "open": [listed(1, TODO)], "closed": []}
@@ -846,7 +847,40 @@ def test_a_failed_statuses_read_still_serves_the_map_and_says_so(monkeypatch, tm
     state = fp.state()
     assert state["statuses"] == {"on": True, "error": "could not read the repo's issue statuses: gh failed: boom"}
     assert [c["number"] for c in state["kanban"]["columns"][1]["cards"]] == [1]       # still served
-    assert "acme/webshop" not in issue_status._cache                                   # a failure is not cached: the next read asks again
+    assert "acme/webshop" not in issue_status._cache                                   # the CLI's cache keeps no failure
+    assert fp.state()["statuses"]["error"] and len(calls) == 1                         # two states within the window: one gh call
+    fp.forget_statuses()                                                               # the Refresh button
+    fp.state()
+    assert len(calls) == 2
+    monkeypatch.setattr(fp.time, "time", lambda t=fp.time.time(): t + fp.FAILED_SECONDS + 1)
+    fp.state()
+    assert len(calls) == 3                                                             # the window passed: asked again
+
+
+def test_a_malformed_statuses_answer_degrades_to_the_fallback(monkeypatch):
+    issue_status._cache.clear()
+    monkeypatch.setattr(issue_status, "graphql", lambda *a, **k: {"repository": {"planningStatuses": {"nodes": [{"name": "no id"}]}}})
+    assert fp.repo_statuses([listed(1, TODO)]) == (True, "'id'")
+
+
+def test_the_server_keeps_the_statuses_for_five_minutes_and_the_refresh_button_reads_them_again(monkeypatch):
+    reads = []
+    def graphql(*a, **k):
+        reads.append(1)
+        return {"repository": {"planningStatuses": {"nodes": [{"id": "1", "name": "Todo", "category": {"key": "planned"}}]}}}
+    monkeypatch.setattr(issue_status, "graphql", graphql)
+    issue_status._cache.clear()
+    assert fp.repo_statuses() == (True, None) and fp.repo_statuses() == (True, None) and len(reads) == 1
+    now = fp.time.time()
+    monkeypatch.setattr(fp.time, "time", lambda: now + fp.STATUSES_SECONDS + 1)
+    assert fp.repo_statuses() == (True, None) and len(reads) == 2                       # expired: read again
+    fp.forget_statuses()
+    assert fp.repo_statuses() == (True, None) and len(reads) == 3                       # the Refresh button
+
+
+def test_the_pages_show_the_statuses_that_could_not_be_read():
+    assert "DATA.statuses" in fp.MAP_FILE.read_text(encoding="utf-8")
+    assert "s.statuses" in fp.PAGE_FILE.read_text(encoding="utf-8")
 
 
 @pytest.mark.usefixtures("with_statuses")

@@ -112,7 +112,10 @@ SKELETON = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
             '<link rel="icon" type="image/svg+xml" href="/favicon.svg"></head><body>')
 _cache = {}
-_heads_cache = {}                # (repo, "refs", git range) -> (branch heads, issue numbers): the git signal, recomputed when a head moves
+STATUSES_SECONDS, FAILED_SECONDS = 300, 60      # how long `saani ui` keeps the repo's statuses, and a failed read of them
+_statuses_seen = {}              # repo -> when the server last read the statuses (issue_status._cache is per process, so it never expires alone)
+_statuses_failed = {}            # repo -> (when, error) of the last failed read
+_heads_cache = {}              # (repo, "refs", git range) -> (branch heads, issue numbers): the git signal, recomputed when a head moves
 _lock = threading.Lock()
 _resources = {"now": None, "history": collections.deque(maxlen=HISTORY_POINTS)}
 
@@ -487,13 +490,36 @@ def repo_statuses(issues=()):
     """(statuses_on, error): whether the repo has GitHub issue statuses and Saani uses them, the one answer of `status.has_statuses` (rests on
     `status.available` and its per-process cache, as `saani auto pick` and `saani doctor` do): a repo with statuses where no issue carries one
     yet has them on, so an issue with no status is in Backlog, as the pick sees it. No GitHub call per issue. When the statuses cannot be read,
-    the map still serves: the answer falls back to whether a listed issue carries a status, and `error` says why (None otherwise)."""
+    the map still serves: the answer falls back to whether a listed issue carries a status, and `error` says why (None otherwise).
+    `saani ui` lives long, so it keeps the answer for STATUSES_SECONDS only (turning statuses on shows within that, or at once with the
+    Refresh button: `forget_statuses`), and a failed read is remembered for FAILED_SECONDS, so the 5 s refresh does not ask GitHub every time."""
     if not issue_status.enabled():
         return False, None
+    repo, now = cfg().repo, time.time()
+    with _lock:
+        failed = _statuses_failed.get(repo)
+        if failed and now - failed[0] < FAILED_SECONDS:
+            return any(i.get("status") for i in issues), failed[1]
+        if now - _statuses_seen.setdefault(repo, now) >= STATUSES_SECONDS:
+            issue_status._cache.pop(repo, None)                # the per-process answer of the CLI commands is read again here
+            _statuses_seen[repo] = now
     try:
+        _statuses_failed.pop(repo, None)
         return issue_status.has_statuses(strict=True), None
-    except SystemExit as e:
-        return any(i.get("status") for i in issues), str(e)
+    except (Exception, SystemExit) as e:                       # SystemExit (gh) or a malformed answer: the fallback, never a failed state
+        error = str(e) or type(e).__name__
+        with _lock:
+            _statuses_failed[repo] = (time.time(), error)
+        return any(i.get("status") for i in issues), error
+
+
+def forget_statuses():
+    """The Refresh button (`?fresh=1`): the repo's statuses and a remembered failure are read again at the next state."""
+    repo = cfg().repo
+    with _lock:
+        _statuses_seen.pop(repo, None)
+        _statuses_failed.pop(repo, None)
+    issue_status._cache.pop(repo, None)
 
 
 def queue_for(issue, statuses_on):
@@ -1321,9 +1347,10 @@ class Handler(BaseHTTPRequestHandler):
             data = in_project(repo, lambda: issue_page(int(number))) if number.isdigit() else None
             body, kind = (json.dumps(data) if data is not None else "").encode("utf-8"), "application/json"
         elif path == "/api/state":
-            if "1" in params.get("fresh", []):               # the Refresh button: GitHub and the rest asked again now
+            if "1" in params.get("fresh", []):               # the Refresh button: GitHub and the rest asked again now, the repo's statuses too
                 with _lock:
                     _cache.clear()
+                in_project(repo, forget_statuses)
             data = in_project(repo, state)
             text = json.dumps(data) if data is not None else None
             body, kind = (text or "").encode("utf-8"), "application/json"

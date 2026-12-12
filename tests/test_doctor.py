@@ -263,15 +263,13 @@ def test_an_auto_row_left_as_the_templates_text_is_no_fit_and_is_warned_about():
 
 
 def test_statuses_that_cannot_be_read_keep_the_profile_list_and_say_the_check_was_skipped(monkeypatch, capsys):
-    from saani import board_server, status
+    from saani import board_server
     monkeypatch.setattr(doctor, "probe", lambda repo: None)
-    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": []})
-
-    def refuse(*a, **k):
-        raise SystemExit("could not read the repo's issue statuses: boom")
-    monkeypatch.setattr(status, "has_statuses", refuse)
+    failed = {"on": False, "error": "could not read the repo's issue statuses: boom"}
+    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": [], "statuses": failed})
     rows = doctor.read()
     assert list(rows) == [] and rows.warnings == [] and "At a glance: not checked, the repo's statuses could not be read" in rows.notes[0]
+    assert "profiles above used the statuses of the listed issues" in rows.notes[0]
     monkeypatch.setattr(doctor, "collect", lambda: rows)
     monkeypatch.setattr(doctor, "releases", lambda **k: None)
     assert doctor.cmd_doctor(type("A", (), {"json": False})()) == 0
@@ -302,7 +300,8 @@ def test_the_warning_is_printed_after_the_list_and_never_changes_the_exit_code(m
 def test_collect_carries_the_warnings_of_the_same_read(monkeypatch):
     monkeypatch.setattr(doctor, "probe", lambda repo: None)
     from saani import board_server
-    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": []})
+    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": [],
+                                                                         "statuses": {"on": False, "error": None}})
     rows = doctor.read()                                  # `collect` is stubbed for every test by the conftest
     assert list(rows) == [] and [w["number"] for w in rows.warnings] == [8]
 
@@ -311,7 +310,8 @@ def test_read_decides_the_statuses_as_the_pick_does_not_from_the_listed_issues(m
     from saani import board_server, status
     monkeypatch.setattr(doctor, "probe", lambda repo: None)
     board = [{"id": "ready", "cards": [card(8, status=None), card(9)]}]
-    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": board, "off": [], "iss": {"board": [issue(8)]}})
+    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": board, "off": [], "iss": {"board": [issue(8)]},
+                                                                         "statuses": dict(zip(("on", "error"), board_server.repo_statuses([issue(8)])))})
     assert [w["number"] for w in doctor.read().warnings] == [8, 9]                      # no statuses in the repo: both
     status._cache["acme/webshop"] = [{"id": "1", "name": "Todo", "category": "planned"}]  # statuses on, though no listed issue carries one
     assert [w["number"] for w in doctor.read().warnings] == [9]
@@ -324,8 +324,9 @@ def test_the_profiles_place_an_issue_with_no_status_in_backlog_when_the_repo_has
     plain = {**issue(4), "milestone": "v1.0.0", "status": None}
     board = board_server.build_board([plain], [], set(), [], [])
     assert [(c["number"], c["place"], c["problems"]) for col in board for c in col["cards"]] == [(4, "backlog", [])]
-    assert doctor.scan(board) == []
-    assert board_server.repo_statuses([plain]) == (True, None)
+    status._cache["acme/webshop"] = None                  # the same issue in a repo without statuses: its milestone puts it in Todo
+    without = board_server.build_board([plain], [], set(), [], [])
+    assert [c["place"] for col in without for c in col["cards"]] == ["todo"]
 
 
 def test_the_warnings_follow_a_non_empty_profile_list_and_the_exit_code_is_the_profile_s(monkeypatch, capsys):

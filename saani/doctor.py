@@ -187,16 +187,18 @@ def collect():
 def read():
     """The board's issues read once from GitHub, like the map (a gh failure stops the command): the issues with an incorrect profile, and
     the warnings of the same read (`unreadable` and `link_conflicts`, by issue number)."""
-    from . import board_server, status
+    from . import board_server
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    # the pick's own answer to "the repo has statuses" (status.available, read once), not a guess from the listed issues
+    # the pick's own answer to "the repo has statuses" (status.available, read once by the board and used for the profiles too), not a guess
     found = link_conflicts(got["board"])
-    try:
-        found += unreadable(got["board"], status.has_statuses(strict=True))
-    except SystemExit as e:                               # the statuses could not be read: the profile list stands, the At a glance check is skipped
-        rows.notes = [f"At a glance: not checked, the repo's statuses could not be read (saani doctor: {e})"]
+    statuses = got["statuses"]
+    if statuses["error"]:                                 # the statuses could not be read: the profile list stands (placed by the listed statuses), the At a glance check is skipped
+        rows.notes = [f"At a glance: not checked, the repo's statuses could not be read, and the profiles above used the statuses of the listed issues "
+                      f"(saani doctor: {statuses['error']})"]
+    else:
+        found += unreadable(got["board"], statuses["on"])
     rows.warnings = sorted(found, key=lambda w: w["number"])
     return rows
 

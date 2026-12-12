@@ -326,7 +326,7 @@ function render(s){
  const L=s.landing||{};const lk=$("lock");
  if(L.lock){lk.textContent="joining dev · "+L.lock.branch;lk.className="pill hot"}else{lk.textContent="no task joining dev";lk.className="pill"}
  const cols=s.board||[];const cnt=id=>(cols.find(c=>c.id===id)||{cards:[]}).cards.length;
- $("counts").textContent=`${cnt("you")} wait for you · ${cnt("building")+cnt("testing")+cnt("tested")} in work`;
+ const stErr=(s.statuses||{}).error;$("counts").textContent=`${cnt("you")} wait for you · ${cnt("building")+cnt("testing")+cnt("tested")} in work`+(stErr?" · statuses not read: Backlog and Todo are a guess":"");$("counts").title=stErr||"";
  LABELS=(s.project&&s.project.labels)||{};projects(s.projects,s.project);const k=s.kanban&&s.kanban.columns?s.kanban:null;lastCols=k?k.columns:cols;lastPinned=k?k.pinned:[];drawBoard();drawPC(s.resources);
  const crew=Array.isArray(s.crew)?s.crew:[];$("crew-n").textContent=`Claude Code chats in this project's folders · ${crew.length} · ${crew.filter(a=>a.state==="working").length} working now`;
  $("crew").replaceChildren(...(crew.length?crew.map(a=>{const running=a.subagents.filter(x=>x.state!=="done");

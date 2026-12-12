@@ -23,6 +23,9 @@ def cfg(tmp_path):
     # The invented repo has no GitHub issue statuses unless a test gives it some (saani/status.py): nothing asks GitHub for them.
     status._cache.clear()
     status._cache["acme/webshop"] = None
+    from saani import board_server
+    board_server._statuses_seen.clear()                  # what `saani ui` remembers of the statuses (and of a failed read) is per test too
+    board_server._statuses_failed.clear()
     return config.use(config.Config(repo="acme/webshop", owner="someone", root=tmp_path / "webshop",
                                     generated=("docs/SPEC.md", "tests/support/browser_groups.json"),
                                     landing=["{python}", "-c", "pass"], full=["{python}", "-c", "pass"],

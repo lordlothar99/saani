@@ -1197,6 +1197,7 @@ function summary(byZone, ws) {
   $("#summary").innerHTML = rows.map(r => `<button class="chip${FILTER.chip === r[0] ? " on" : ""}" type="button" data-chip="${r[0]}"><span class="dot" style="background:${r[1]}"></span><b>${esc(r[2])}</b>${esc(r[3])}</button>`).join("")
     + (DATA.milestones || []).map(m => `<div class="strip"><b>${esc(m.title)}</b> ${m.closed} of ${m.open + m.closed} closed${m.ready ? " · <i>ready to release</i>" : ""}${m.checks ? " · live checks #" + m.checks : ""}</div>`).join("")
     + ((DATA.problems || []).length ? `<div class="strip warn" title="${esc(DATA.problems.map(p => "#" + p.number + ": " + p.problems.join("; ")).join("\n"))}"><b>Incorrect profile</b> ${DATA.problems.map(p => "#" + p.number).join(", ")} · saani doctor</div>` : "")
+    + ((DATA.statuses || {}).error ? `<div class="strip warn" title="${esc(DATA.statuses.error)}"><b>Statuses not read</b> the Tents and the Granary are a guess</div>` : "")
     + (DATA.hygiene || []).map(h => `<div class="strip warn" title="Tidy these up"><b>${esc(HYGIENE[h.kind] || h.kind)}</b> ${h.issues.map(n => "#" + n).join(", ")}</div>`).join("");
 }
 const FILTER = {q: "", ms: "", lr: "", chip: ""};
