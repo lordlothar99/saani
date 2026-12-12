@@ -148,7 +148,9 @@ def test_a_folder_link_below_a_worktree_is_judged_where_it_leads_by_read_and_by_
 
 def test_a_stream_of_a_listed_file_is_not_listed(ctx):
     c = with_list(ctx)
-    put(ctx.places["work"], "tests/test_first_token.py")
+    listed = put(ctx.places["work"], "tests/test_first_token.py")
+    if os.name == "nt":
+        pathlib.Path(str(listed) + ":hidden").write_text("s")                            # a real stream: Windows keeps its name resolved
     assert not c.listed(os.path.join(ctx.places["work"], "tests", "test_first_token.py:hidden"))
     assert tool(c, "Read", file_path="{work}/tests/test_first_token.py:hidden")[0] == "deny"
 
