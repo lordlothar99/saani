@@ -635,6 +635,33 @@ def env_model():
         return config.check_model(os.environ.get(MODEL_VAR), MODEL_VAR) or None
     except SystemExit:
         return None
+
+
+def setting_shown(rec, key):
+    """What status and report say of the run's effort or autocompact: the value, the machine's default, or unknown for an old record."""
+    if rec.get("mode") == "here":
+        return OWNER_MODEL
+    if key not in rec:
+        return UNKNOWN_MODEL
+    return rec[key] or MACHINE_MODEL
+
+
+def env_effort():
+    """The effort the away session was started with (its environment), checked; a value that is no effort is read as none."""
+    try:
+        return config.check_effort(os.environ.get(EFFORT_VAR), EFFORT_VAR) or None
+    except SystemExit:
+        return None
+
+
+def env_autocompact():
+    """The auto-compact window the away session was started with (its environment), checked; a bad value is read as none."""
+    try:
+        return config.check_autocompact(os.environ.get(AUTOCOMPACT_VAR), AUTOCOMPACT_VAR) or None
+    except SystemExit:
+        return None
+
+
 RECORD = "saani-auto-run.json"      # in the repository's shared git folder: one run per repository, git never tracks it
 LIMITS = {"refusals": 40, "same_reason": 10, "hours": 10}   # the stop rules, in one place (docs/SAANI.md, An auto run); a run copies them at `on`
 LIMIT_WORDS = {"refusals": "refusals in total", "same_reason": "refusals for the same reason in a row", "hours": "hours"}
@@ -982,7 +1009,8 @@ def cmd_on(args):
     here_mode = bool(getattr(args, "here", False))
     rec = {"id": run_id, "started": stamp(now), "folder": str(folder), "deploy": bool(args.deploy), "limits": dict(LIMITS),
            "mode": "here" if here_mode else "away",
-           "model": None if here_mode else env_model()}     # the main session's model, as `away` started it; null: none given
+           "model": None if here_mode else env_model(),     # the main session's model, as `away` started it; null: none given
+           "effort": None if here_mode else env_effort(), "autocompact": None if here_mode else env_autocompact()}
     token = os.environ.get(WATCH_VAR)
     if token and not here_mode:
         rec["watch"] = token          # the watcher that started this session (#67): only it ends this record; written here and nowhere else
@@ -1019,7 +1047,7 @@ def status_text(rec, now=None):
     by = refusals_by_reason(rec["id"])
     lines = [f"auto run {rec['id']}", f"  started: {rec['started']}, elapsed {duration((now - started).total_seconds())}",
              f"  folder:  {rec.get('folder')}", f"  deploy:  {'yes' if rec.get('deploy') else 'no'}",
-             f"  model:   {model_shown(rec)}",
+             f"  model:   {model_shown(rec)}", f"  effort:  {setting_shown(rec, 'effort')}", f"  autocompact: {setting_shown(rec, 'autocompact')}",
              f"  refusals: {got['refusals']}" + (": " + ", ".join(f"{r} {n}" for r, n in sorted(by.items(), key=lambda x: -x[1])) if by else ""),
              "  limits (a stop at any of them):"]
     for k in LIMITS:
@@ -1484,7 +1512,8 @@ def render_report(rec, now, landed, left, by_reason, journal_rows, cost, pr=None
     out = [f"# Auto run {rec['id']}", "", "| | |", "|---|---|", f"| Start | {rec['started']} |", f"| End | {stamp(now)} |",
            f"| Duration | {duration((now - started).total_seconds())} |", f"| Stopped by | {why} |", f"| Id | {rec['id']} |",
            f"| Folder | {esc(folder)} |", f"| Deploy | {'the owner started the run so' if rec.get('deploy') else 'no'} |",
-           f"| Model | {esc(model_shown(rec))} |", "",
+           f"| Model | {esc(model_shown(rec))} |", f"| Effort | {esc(setting_shown(rec, 'effort'))} |",
+           f"| Autocompact | {esc(setting_shown(rec, 'autocompact'))} |", "",
            f"## Issues landed on the integration branch ({len(landed)})"]
     out += [f"- #{n} {esc(title) or esc(subject)}" for n, title, subject in landed] or ["- none"]
     if end and end.get("error"):
@@ -1550,12 +1579,13 @@ def cmd_report(args):
 
 # ---- away: the run in a headless Claude Code session, started from the owner's session (#50)
 
-def away_command(run_id, folder, only=(), deploy=False, claude="claude", keep_on=False, model=""):
+def away_command(run_id, folder, only=(), deploy=False, claude="claude", keep_on=False, model="", effort="", autocompact=""):
     """The headless session of an away run: it runs the skill's away part (`/saani:auto run ...`), which switches the run on in that
     session (so the guard registers it, never the owner's session) and does the run. Every permission prompt becomes a refusal Claude
     reads (`--permission-prompts none`); Claude Code's classifier decides what the guard does not (`--permission-mode auto`)."""
     prompt = f"/saani:auto run {run_id} --folder {folder}" + (" --deploy" if deploy else "") + (" --keep-on" if keep_on else "") + "".join(f" {n}" for n in only)
-    return [claude, "-p", prompt] + (["--model", model] if model else []) + ["--permission-mode", "auto", "--permission-prompts", "none"]
+    return ([claude, "-p", prompt] + (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+            + (["--autocompact", autocompact] if autocompact else []) + ["--permission-mode", "auto", "--permission-prompts", "none"])
 
 
 def away_model(given):
@@ -1563,7 +1593,19 @@ def away_model(given):
     return config.check_model(given, "saani auto away: --model") if given else cfg().model
 
 
+def away_effort(given):
+    """The effort of an away run's main session: `--effort` (checked), else `[auto] effort`, else "" (no --effort)."""
+    return config.check_effort(given, "saani auto away: --effort") if given else cfg().effort
+
+
+def away_autocompact(given):
+    """The auto-compact window of an away run's main session: `--autocompact` (checked), else `[auto] autocompact`, else "" (none passed)."""
+    return config.check_autocompact(given, "saani auto away: --autocompact") if given else cfg().autocompact
+
+
 MODEL_VAR = "SAANI_AUTO_MODEL"   # the model the session was started with: `saani auto on` copies it into the run's record
+EFFORT_VAR = "SAANI_AUTO_EFFORT"                 # the same for the effort
+AUTOCOMPACT_VAR = "SAANI_AUTO_AUTOCOMPACT"       # and the auto-compact window
 
 
 WAIT_VAR = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"   # `claude -p` stops its background tasks this long after the last turn; 0 = wait for them
@@ -1572,26 +1614,28 @@ WAIT_VAR = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"   # `claude -p` stops its back
 WATCH_VAR = "SAANI_AUTO_WATCH"   # the watcher's token for its session: `saani auto on` copies it into the run's record (#67)
 
 
-def away_env(environ=None, token=None, model=""):
+def away_env(environ=None, token=None, model="", effort="", autocompact=""):
     """The headless session's environment: ours, and `claude -p` waits for its background coders (#52); with `token`, the watcher's; with
-    `model`, the model the session runs on (for the run's record)."""
+    `model`, `effort`, `autocompact`, what the session runs with (for the run's record)."""
     env = {**(os.environ if environ is None else environ), WAIT_VAR: "0"}
-    env.pop(WATCH_VAR, None)            # never one inherited from elsewhere
-    env.pop(MODEL_VAR, None)
+    for var in (WATCH_VAR, MODEL_VAR, EFFORT_VAR, AUTOCOMPACT_VAR):
+        env.pop(var, None)              # never one inherited from elsewhere
     if token:
         env[WATCH_VAR] = token
-    if model:
-        env[MODEL_VAR] = model
+    for var, value in ((MODEL_VAR, model), (EFFORT_VAR, effort), (AUTOCOMPACT_VAR, autocompact)):
+        if value:
+            env[var] = value
     return env
 
 
-def by_hand(argv, windows=None, model=""):
+def by_hand(argv, windows=None, model="", effort="", autocompact=""):
     """The command to type for an away run, with the variables the started session gets (PowerShell 5.1 on Windows, else sh)."""
+    given = [(v, x) for v, x in ((MODEL_VAR, model), (EFFORT_VAR, effort), (AUTOCOMPACT_VAR, autocompact)) if x]
     if os.name == "nt" if windows is None else windows:
-        # the variable is set in the owner's window: removed after the run's command, so a later start by hand cannot record a stale model
-        return (f"$env:{WAIT_VAR}='0'; " + (f"$env:{MODEL_VAR}='{model}'; " if model else "") + shown(argv)
-                + (f"; Remove-Item Env:{MODEL_VAR}" if model else ""))
-    return f"{WAIT_VAR}=0 " + (f"{MODEL_VAR}={model} " if model else "") + shown(argv)
+        # the variables are set in the owner's window: removed after the run's command, so a later start by hand cannot record a stale one
+        return (f"$env:{WAIT_VAR}='0'; " + "".join(f"$env:{v}='{x}'; " for v, x in given) + shown(argv)
+                + "".join(f"; Remove-Item Env:{v}" for v, _ in given))
+    return f"{WAIT_VAR}=0 " + "".join(f"{v}={x} " for v, x in given) + shown(argv)
 
 
 def norm_key(path):
@@ -1669,11 +1713,13 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
     log = main / "build" / f"saani-auto-{run_id}.log"
     keep_on = bool(getattr(args, "keep_on", False))
     model = away_model(getattr(args, "model", None))
-    argv = away_command(run_id, folder, args.only or (), bool(args.deploy), keep_on=keep_on, model=model)
+    effort = away_effort(getattr(args, "effort", None))
+    autocompact = away_autocompact(getattr(args, "autocompact", None))
+    argv = away_command(run_id, folder, args.only or (), bool(args.deploy), keep_on=keep_on, model=model, effort=effort, autocompact=autocompact)
     exe = (which or shutil.which)("claude")
     if exe is None:
         print("saani auto away: `claude` is not on the PATH, so the run cannot start by itself. Start it by hand, in a terminal, from "
-              f"{main}:\n  {by_hand(argv, model=model)}\n{BY_HAND_END.format(id=run_id)}")
+              f"{main}:\n  {by_hand(argv, model=model, effort=effort, autocompact=autocompact)}\n{BY_HAND_END.format(id=run_id)}")
         return 2
     if not folder_trusted(main):
         print(f"saani auto away: WARNING: {main} is not marked as trusted in Claude Code's config, so the project's allow rules may be "
@@ -1684,9 +1730,11 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
     except OSError:
         pass
     try:
-        pid = start_detached(watch_command(run_id, folder, args.only or (), bool(args.deploy), keep_on, model=model), main, log, popen)
+        pid = start_detached(watch_command(run_id, folder, args.only or (), bool(args.deploy), keep_on, model=model, effort=effort,
+                                           autocompact=autocompact), main, log, popen)
     except OSError as e:
-        print(f"saani auto away: the headless session could not start ({e}). Start it by hand, in a terminal, from {main}:\n  {by_hand(argv, model=model)}\n"
+        print(f"saani auto away: the headless session could not start ({e}). Start it by hand, in a terminal, from {main}:\n  "
+              f"{by_hand(argv, model=model, effort=effort, autocompact=autocompact)}\n"
               + BY_HAND_END.format(id=run_id))
         return 2
     print(f"saani auto: away {run_id} started (watcher process {pid}), in a minimized window" if os.name == "nt" else
@@ -1696,6 +1744,8 @@ def cmd_away(args, which=None, popen=subprocess.Popen):
         print(f"  {warning}")
     print(f"  log:    {log}")
     print(f"  model:  {model or MACHINE_MODEL}")
+    print(f"  effort: {effort or MACHINE_MODEL}")
+    print(f"  autocompact: {autocompact or MACHINE_MODEL}")
     print("  follow: saani auto status (once the run is on), the log, or /saani:ui")
     if keep_on:
         print(f"  mode:   --keep-on: the run stays on and takes newly eligible issues, until a stop rule or {cfg().keep_on_quiet_minutes:g} quiet minutes end it the normal way")
@@ -1707,11 +1757,13 @@ BY_HAND_END = ("  Started by hand there is no watcher: when the session ends, en
                "(or `saani auto off --run {id}` from a terminal).")
 
 
-def watch_command(run_id, folder, only=(), deploy=False, keep_on=False, python=None, model=""):
+def watch_command(run_id, folder, only=(), deploy=False, keep_on=False, python=None, model="", effort="", autocompact=""):
     """What `saani auto away` starts detached: this saani's `auto watch`, which runs the session and then switches the run off."""
     saani_py = pathlib.Path(__file__).resolve().parent.parent / "saani.py"
     return ([python or sys.executable, "-I", str(saani_py), "auto", "watch", "--id", run_id, "--folder", str(folder)]
-            + (["--deploy"] if deploy else []) + (["--keep-on"] if keep_on else []) + (["--model", model] if model else []) + (["--only"] + [str(n) for n in only] if only else []))
+            + (["--deploy"] if deploy else []) + (["--keep-on"] if keep_on else []) + (["--model", model] if model else [])
+            + (["--effort", effort] if effort else []) + (["--autocompact", autocompact] if autocompact else [])
+            + (["--only"] + [str(n) for n in only] if only else []))
 
 
 def watch_note(text):
@@ -1800,7 +1852,10 @@ def watch_run(args, which=None, popen=subprocess.Popen):
     if not run_id or not valid_id(run_id) or not args.folder:
         raise SystemExit("saani auto watch: --id (letters, digits, - and _ only) and --folder are needed; `saani auto away` starts it")
     model = config.check_model(getattr(args, "model", None), "saani auto watch: --model")    # given by `away`, which resolved it
-    argv = away_command(run_id, args.folder, args.only or (), bool(args.deploy), keep_on=bool(getattr(args, "keep_on", False)), model=model)
+    effort = config.check_effort(getattr(args, "effort", None), "saani auto watch: --effort")
+    autocompact = config.check_autocompact(getattr(args, "autocompact", None), "saani auto watch: --autocompact")
+    argv = away_command(run_id, args.folder, args.only or (), bool(args.deploy), keep_on=bool(getattr(args, "keep_on", False)), model=model,
+                        effort=effort, autocompact=autocompact)
     exe = (which or shutil.which)("claude")
     code = None
     token = secrets.token_hex(16)           # the session's `saani auto on` writes it in the record: only a record with it is this one's to end
@@ -1810,7 +1865,7 @@ def watch_run(args, which=None, popen=subprocess.Popen):
         log = build_dir() / f"saani-auto-{run_id}.log"
         with open(log, "ab") as out:          # the session's output, appended to the log the watcher's own lines go to
             proc = popen([exe] + argv[1:], cwd=str(cfg().root), stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                         env=away_env(token=token, model=model))
+                         env=away_env(token=token, model=model, effort=effort, autocompact=autocompact))
             try:
                 pid_path(run_id).write_text(str(proc.pid), encoding="utf-8")
             except OSError:

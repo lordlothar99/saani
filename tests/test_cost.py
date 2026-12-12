@@ -97,6 +97,22 @@ def test_text_shows_the_estimate_and_a_question_mark_for_unknown_models(tmp_path
     assert "no Claude Code transcript" in cost.text(cost.aggregate([]))
 
 
+def test_the_cost_of_each_role_is_split_into_input_output_cache_read_and_cache_write(tmp_path, monkeypatch):
+    c = project(tmp_path, monkeypatch)
+    r = cost.read(c, SINCE, UNTIL)
+    roles = {e["role"]: e for e in r["per_role"]}
+    assert roles["coder"]["cost_split"] == {"input": 0.0, "output": 10.0, "cache_read": 0.0, "cache_write": 0.0}     # 1M sonnet output
+    assert roles["architect"]["cost_split"]["input"] == 4.0 + 100 * 2 / 1e6                                         # opus 1M + sonnet 100
+    assert abs(sum(roles["coder"]["cost_split"].values()) - roles["coder"]["cost"]) < 1e-4
+    rows = [{"issue": 1, "role": "coder", "model": "claude-sonnet-5-5", "input": 1_000_000, "output": 1_000_000, "cache_read": 1_000_000,
+             "cache_write": 1_000_000, "cache_write_1h": 0}]
+    agg = cost.aggregate(rows)
+    assert agg["per_role"][0]["cost_split"] == {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5}
+    assert agg["per_role"][0]["cost"] == 14.6 and json.loads(json.dumps(agg))["total"]["cost_split"]["cache_write"] == 2.5
+    t = cost.text(agg)
+    assert "cost split: in $2.00, out $10.00, cache read $0.10, cache write $2.50" in t
+
+
 def test_missing_transcripts_give_an_empty_report(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "nothing"))
     c = config.Config(repo="acme/webshop", root=tmp_path / "webshop")

@@ -27,6 +27,10 @@ version_file = "saani/__init__.py"
 close_on_release = true
 milestones_from = "v1.4.4"
 
+[auto]
+effort = "medium"
+autocompact = "400000"
+
 [board]
 session_match = "saani"
 

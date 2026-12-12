@@ -54,13 +54,20 @@ def price_of(model):
 def cost_of(model, tokens):
     """Estimated USD of a {input, output, cache_read, cache_write, cache_write_1h} count (the 1-hour part is inside cache_write), or
     None for an unknown model."""
+    parts = cost_parts(model, tokens)
+    return None if parts is None else sum(parts.values())
+
+
+def cost_parts(model, tokens):
+    """The estimated USD of cost_of, split by kind: {input, output, cache_read, cache_write}, or None for an unknown model."""
     p = price_of(model)
     if p is None:
         return None
     long = min(tokens.get("cache_write_1h", 0), tokens.get("cache_write", 0))
     short = tokens.get("cache_write", 0) - long
-    return (tokens.get("input", 0) * p[0] + tokens.get("output", 0) * p[1] + tokens.get("cache_read", 0) * p[2]
-            + short * p[0] * CACHE_WRITE_5M + long * p[0] * CACHE_WRITE_1H) / 1_000_000
+    return {"input": tokens.get("input", 0) * p[0] / 1_000_000, "output": tokens.get("output", 0) * p[1] / 1_000_000,
+            "cache_read": tokens.get("cache_read", 0) * p[2] / 1_000_000,
+            "cache_write": (short * p[0] * CACHE_WRITE_5M + long * p[0] * CACHE_WRITE_1H) / 1_000_000}
 
 
 def issue_of(branch, cwd, wt_name, description="", worker_branch=None):
@@ -194,7 +201,8 @@ def usage_rows(files, wt_name, since, until, worker_branch=None):
 
 
 def _empty():
-    return {"messages": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0, "unpriced": False}
+    return {"messages": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cost": 0.0,
+            "cost_split": {f: 0.0 for f in FIELDS}, "unpriced": False}
 
 
 def _add(table, key, row):
@@ -202,11 +210,13 @@ def _add(table, key, row):
     t["messages"] += 1
     for f in FIELDS:
         t[f] += row[f]
-    c = cost_of(row["model"], row)
-    if c is None:
+    parts = cost_parts(row["model"], row)
+    if parts is None:
         t["unpriced"] = True
     else:
-        t["cost"] += c
+        t["cost"] += sum(parts.values())
+        for f in FIELDS:
+            t["cost_split"][f] += parts[f]
 
 
 def aggregate(rows, top=10):
@@ -228,6 +238,7 @@ def aggregate(rows, top=10):
            "per_model": [dict(model=k, **v) for k, v in order(models)]}
     for e in out["per_issue"] + out["per_role"] + out["per_model"] + [out["total"]]:
         e["cost"] = round(e["cost"], 4)
+        e["cost_split"] = {f: round(v, 4) for f, v in e["cost_split"].items()}
     return out
 
 
@@ -283,7 +294,11 @@ def text(c):
     lines = [head, line("total", t), f"  per issue (top {len(c['per_issue'])} of {c['issues_total']} by cost)"]
     lines += [line(f"#{e['issue']}" if isinstance(e["issue"], int) else e["issue"], e) for e in c["per_issue"]]
     lines.append("  per role")
-    lines += [line(e["role"], e) for e in c["per_role"]]
+    for e in c["per_role"]:
+        s = e["cost_split"]
+        lines.append(line(e["role"], e))
+        lines.append(f"      cost split: in ${s['input']:.2f}, out ${s['output']:.2f}, cache read ${s['cache_read']:.2f}, "
+                     f"cache write ${s['cache_write']:.2f}" + ("  (priced models only)" if e["unpriced"] else ""))
     lines.append("  per model")
     lines += [line(e["model"], e) for e in c["per_model"]]
     if "by_size" in c:

@@ -443,10 +443,11 @@ def pr_contents(commits, titles):
     with the issue's title when the map knows it. Merges and rebuilt generated files are left out."""
     groups, order = {}, []
     for c in commits or []:
-        head = c.get("messageHeadline") or ""
+        message = core.commit_message(c)                     # a headline GitHub cut is joined back first (#198)
+        head = message.split("\n", 1)[0]
         if SKIP_COMMIT.match(head):
             continue
-        m = ISSUE_REF.findall(head + " " + (c.get("messageBody") or ""))
+        m = ISSUE_REF.findall(message)
         key = int(m[0]) if m else None
         if key not in groups:
             groups[key] = []
