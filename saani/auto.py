@@ -662,7 +662,7 @@ def env_autocompact():
         return None
 
 
-RECORD ="saani-auto-run.json"      # in the repository's shared git folder: one run per repository, git never tracks it
+RECORD = "saani-auto-run.json"      # in the repository's shared git folder: one run per repository, git never tracks it
 LIMITS = {"refusals": 40, "same_reason": 10, "hours": 10}   # the stop rules, in one place (docs/SAANI.md, An auto run); a run copies them at `on`
 LIMIT_WORDS = {"refusals": "refusals in total", "same_reason": "refusals for the same reason in a row", "hours": "hours"}
 EXIT_LIMIT = 3            # `saani auto status --check`: a limit is reached, stop the run

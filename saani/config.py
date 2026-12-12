@@ -68,7 +68,7 @@ class Config:
     model: str = ""                              # an away run's main session: sonnet, opus, haiku or a full id `claude-...`; empty = no --model (the machine's default)
     effort: str = ""                             # an away run's main session: low, medium, high, xhigh or max; empty = no --effort
     autocompact: str = ""                        # an away run's main session: `auto` or a token count of 100000 or more (as text); empty = no --autocompact
-    reference_clones: tuple = ()               # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
+    reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
     not_secret: tuple = ()                       # an auto run: path patterns (relative to a checkout) the guard's "secret"/"token" name rule skips (#189)
     reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
     ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
@@ -223,7 +223,7 @@ def from_toml(data, root, base=None):
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "ci_deploy_jobs"): "deploy_ci_jobs", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
-            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("release", "milestones_from"): "milestones_from",("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "not_secret"): "not_secret", ("auto", "model"): "model", ("auto", "effort"): "effort", ("auto", "autocompact"): "autocompact",("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
+            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("release", "milestones_from"): "milestones_from",("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "not_secret"): "not_secret", ("auto", "model"): "model", ("auto", "effort"): "effort", ("auto", "autocompact"): "autocompact", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
             **{("sentinel", k): f"sentinel_{k}" for k in SENTINEL_KEYS}}
     for table, values in data.items():
         if table == "hints":
