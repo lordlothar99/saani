@@ -78,8 +78,9 @@ def check_criteria(value):
 
 
 def criteria_of(bodies):
-    """The latest review's verdict counts, {"met": n, "not met": n, "uncertain": n}, from the `Criteria` field of the `In review` comments
-    (oldest first); {} when the latest has `none`, None when no review carries the field."""
+    """The verdict counts of the latest review only, {"met": n, "not met": n, "uncertain": n}, from the `Criteria` field of the `In review`
+    comments (oldest first); {} when it has `none`. None when no review carries the field, and when a review started (a comment with
+    `Reviewed commit`) after the last verdict: that review has no verdict yet, the older one is not its."""
     heading = comments.KINDS["review"][0]
     found = None
     for body in bodies:
@@ -87,8 +88,11 @@ def criteria_of(bodies):
         if not lines or not lines[0].startswith(heading) or len(lines) < 4:
             continue
         row = lambda s: [x.strip() for x in re.split(r"(?<!\\)\|", s.strip().strip("|"))]  # noqa: E731
-        value = {k.lower(): v for k, v in zip(row(lines[1]), row(lines[3]))}.get(CRITERIA.lower(), "")
+        fields = dict(zip(row(lines[1]), row(lines[3])))
+        value = {k.lower(): v for k, v in fields.items()}.get(CRITERIA.lower(), "")
         m = _COUNTS.fullmatch(value)
+        if re.fullmatch(r"[0-9a-f]{7,40}", fields.get(COMMIT, "")):     # as `records` reads it
+            found = None                                    # a review started: no verdict yet
         if m:
             found = dict(zip(("met", "not met", "uncertain"), map(int, m.groups())))
         elif value == NO_CRITERIA:

@@ -14,7 +14,7 @@ argument-hint: "<issue> <kind> [--text TEXT | --body-file PATH] [--field KEY=VAL
    prints the gh commands and posts nothing. Keep it short: tables and checkboxes over prose.
    `review` also records `Reviewed commit` and `Diff hash` of the issue's worktree (`--worktree PATH` names another; other kinds refuse it): the next review reads
    only the commits after it (`saani review diff <n>`). `review` with `--field Criteria="<n> met, <n> not met, <n> uncertain"` (or `none`; any
-   other value is refused) is the reviewer's verdict on the acceptance criteria: it records no `Reviewed commit` and no `Diff hash`.
+   other value is refused) is the reviewer's verdict on the acceptance criteria (one `Criteria` key only, in any case; it prints no `reviewer model:` line): it records no `Reviewed commit` and no `Diff hash`.
 3. Say which comment was posted and which label changed.
 
 ## Running saani

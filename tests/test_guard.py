@@ -258,6 +258,7 @@ DENIED = [
     ("saani land extra", "saani command"), ("saani auto --id x", "saani command"), ("saani auto", "saani command"),
     ("saani doctor --fix 12", "saani command"), ("saani doctor 12 13", "saani command"), ("saani doctor --fi", "saani command"),
     ("saani doctor --fix=1", "saani command"), ("saani doctor --repo acme/x", "saani command"),
+    ("saani doctor --fix-milestones", "saani command"), ("saani doctor --fix --fix-milestones --dry-run", "saani command"),   # #193: the owner's
     ("saani kpis --out x", "saani command"), ("saani ui --json=1", "saani command"), ("saani ci pr --head feat/1-x", "saani command"),
     ("saani comment 12", "saani command"), ("saani comment 12 question --body-file", "saani command"),
     ("saani comment 12 question --body build/q.md", "saani command"), ("saani comment 12 question --body-fi build/q.md", "saani command"),

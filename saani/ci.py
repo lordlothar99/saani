@@ -814,10 +814,12 @@ def close_released(run, number, tag):
     """`[release] close_on_release`, a project without a `[deploy] command`: the release `tag` that `saani merge` just made is its deploy, so the
     open issues it carries are finished. Those are the open issues the pull request names (`refs #n`) and the open ones labelled in-main (left by
     an earlier merge), each still carrying a stage label. Each is closed as completed, loses in-dev and in-main, and gets a comment with the
-    version. One that fails is printed and skipped: the merge and the release stand."""
+    version. One that fails is printed and skipped: the merge and the release stand. Returns the numbers it closed (they go into the
+    release's milestone, saani/milestones.py)."""
     c = cfg()
+    done = []
     if not c.close_on_release or c.deploy_command:
-        return
+        return done
     dev, main = c.labels["in_dev"], c.labels["in_main"]
     pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "title,body,commits") or {}
     carried = set(issues_named(pr))
@@ -837,6 +839,9 @@ def close_released(run, number, tag):
             run.write("gh", "issue", "close", str(n), "--repo", c.repo, "--reason", "completed")
         except SystemExit as e:
             print(e)
+            continue
+        done.append(n)
+    return done
 
 
 def preview_status(run, number):

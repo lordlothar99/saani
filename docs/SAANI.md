@@ -98,7 +98,7 @@ flowchart TB
 | `saani auto report [--pr N] [--post] [--reason TEXT]` | The run's report (below), printed and written to `build/saani-auto-<id>.md` in the main checkout. `--post` comments it on pull request `--pr N` (`gh pr comment --body-file`). |
 | `saani auto off [--run ID]` | The owner's end of the run (`/saani:auto off` in the owner's session runs it): the guard refuses it inside the run, so a run never switches itself off. Prints the run's summary, removes the guard's registry entries of the run (every session that registered it: `guard.turn_off_run`) and the record. `--run ID` ends that run even when this repository holds no record of it; it removes only the entries made for this repository's main checkout, never another project's run of the same id. The journal and the report stay in `build/`. An unended run is over after 12 hours anyway. |
 | `saani prune [--dry-run] [--local-only]` | Deletes the merged branches: local ones inside production or the integration branch, on GitHub the ones inside production; never those two or a branch checked out in a worktree. A worker branch on GitHub whose tip commit does not name its own issue (`#<n>`) is a claim made by `saani start` (#100) that has no commit yet, even if it already sits inside production (started right after a release): prune keeps it. An `auto/*` branch (or an old `longrun/*` one) goes with its folder once the run is finished: merged into production or the integration branch, nothing uncommitted in the folder, and started more than 12 hours ago (the run's own limit is 10); a run's folder holds no commits, so its age is what tells it from one still working. A run that finished with nothing landed (no pull request, so never merged) goes too, at once: the run is off (no run record, or the record is for another id) and the branch has no commit beyond the integration branch, with nothing uncommitted in the folder. A run that is on (its record names its id or its folder; a record that cannot be read keeps every run), one that started less than 2 hours ago (between `saani auto` and `saani auto on`), an `auto/*` branch with commits not on the integration branch (or one that cannot be compared with it), or a folder that is dirty or missing is left alone and named with the reason (`kept the auto run <branch>: ...`). **Leftover worktree folders:** after a landing git sometimes cannot delete a worktree's folder (a process has it as its current folder on Windows), so it stays, unregistered. A leftover is a folder in the worktrees folder, named as Saani names its worktrees (`<n>-<slug>` or `auto-<id>`; any other folder is never touched), that git no longer knows as a worktree and that holds only git-ignored generated files (`build/`, `__pycache__`, `.pytest_cache`...), or nothing (an empty one only when a minute old, so a `saani start` that is still making its worktree is safe); nothing is touched when the worktrees folder is or holds the main checkout; `saani prune` removes them (`--dry-run` lists them), and `saani start`, `land` and `status` do it by themselves, so nobody types it (an auto run cannot run `prune`). Done in Python (`shutil`), never a shell command. Never a registered worktree, never the folder the command runs in or the auto run's own folder, never a link, never a folder with a file git does not ignore (a tracked or new file): that one is listed and left alone, with the file named. A folder still in use is not an error: it is tried again at the next call (`saani land` says so). GitHub's own "Automatically delete head branches" stays off (it would delete `dev` after every `dev` into `main` pull request); the workflow `.github/workflows/delete-merged-branch.yml` deletes the head branch of a merged pull request into production instead, except `main`, `master` and `dev`. |
-| `saani merge [PR] [--deploy [--skip-ci WHY]] [--dry-run]` | The owner's one word at the end of an auto run. Finds the open integration -> production pull request (the number given, else the only one; none or several are refused) and refuses unless it is open, between those two branches, mergeable, and its CI is green on the exact head: the `[ci] status_context` status is `success` and no check run failed or is still running (each refusal says the next step, e.g. `saani ci pr`). Merges with a merge commit (`gh pr merge --merge`: never squash or rebase, the trailers stay; never `--delete-branch`, the head is the integration branch), then does what `saani ci merged` does, then, when `[release] version_file` is set and the pull request changed the version in it, creates the GitHub release (below, Releases). `--deploy` then runs `saani deploy` (below), with `--skip-ci` if given (it never skips the pull request's own CI). `--dry-run` checks and prints, merges nothing. |
+| `saani merge [PR] [--deploy [--skip-ci WHY]] [--dry-run]` | The owner's one word at the end of an auto run. Finds the open integration -> production pull request (the number given, else the only one; none or several are refused) and refuses unless it is open, between those two branches, mergeable, and its CI is green on the exact head: the `[ci] status_context` status is `success` and no check run failed or is still running (each refusal says the next step, e.g. `saani ci pr`). Merges with a merge commit (`gh pr merge --merge`: never squash or rebase, the trailers stay; never `--delete-branch`, the head is the integration branch), then does what `saani ci merged` does, then, when `[release] version_file` is set and the pull request changed the version in it, creates the GitHub release and closes its milestone `v<version>` with the issues the merge closed in it (below, Releases); with `version_file`, an open milestone named after a release that exists refuses the merge. `--deploy` then runs `saani deploy` (below), with `--skip-ci` if given (it never skips the pull request's own CI). `--dry-run` checks and prints, merges nothing. |
 | `saani deploy [--dry-run] [--skip-ci WHY]` | The deployer (below): CI green on the production head (a commit with the tree of a green parent counts), the project's own CI deploy on that commit waited for, no issue in production since the prod tag whose Deploy row says not to deploy ("⛔", "Do not deploy"), the `[deploy]` checks and dry run, the deploy with a timeout, its log, the prod tag moved, `✔ Deployed` and the close on each `in-main` issue of the range. `--dry-run` stops after the dry run and prints the command (the key as `<key>`). `--skip-ci` (the owner's) skips only the CI gate (below). |
 | `saani sentinel <name> \| --list \| <name> --dry-run` | One named diagnostic from `[sentinel] scripts` on the project's server, through its restricted key; prints the output redacted, exit code 0 to 5 (below, Sentinel). `--list`: the names; `--dry-run`: the ssh command with `<key>`. |
 | `saani test [--kind landing\|full] [--worktree PATH] [--fresh] -- <cmd>` | Runs a test command through the test queue: `landing` (the default) or `full`; the old `tier1` still runs, as `landing`. A clean checkout whose tree and command already passed reuses that result (see The test queue); `--fresh` runs anyway. `--worktree` runs it in that worktree of the project instead of the current folder's checkout, so an agent never needs a `cd` (a subagent's `cd` does not last, and Claude Code asks before `cd <folder> && <command>`). |
@@ -106,9 +106,9 @@ flowchart TB
 | `saani guard` | The plugin's Claude Code hook before every tool call and after every Bash call (below, The guard): JSON on stdin, a decision on stdout during an auto run, nothing otherwise. |
 | `saani ci status\|sync\|pr\|merged\|place` | Hybrid CI (below). `ci pr` also posts `In PR` on the issues the pull request names, `ci merged` posts `On main` on those it relabels. |
 | `saani kpis [--since D] [--until D] [--baseline] [--json]` | The numbers over a window (below). |
-| `saani doctor [--json] [--why] [--fix [--dry-run]] [N ...]` | The issues whose profile is incorrect (below, Issues with an incorrect profile); the list writes nothing, only `--fix` does. Exit code 1 when one is found, 0 when every profile is clean. `saani status --doctor` also says how many there are. With issue numbers or `--why`: where each path went wrong; with `--fix`: the fix, `--dry-run` writes nothing (below, Where an issue's path went wrong). |
-| `saani release pr [--dry-run]` | The one integration -> production pull request, opened or updated: the notes of its issues, `Closes #n` (nothing left for the owner: Auto yes, or Auto no and Needs the owner No) or `refs #n` lines, the shared milestone (removed when they do not share one); refused unless `[release] version_file` is higher than production's (below, Releases). |
-| `saani release create <version> [--target SHA] [--from-pr N \| --milestone TITLE \| --notes-file FILE]` | The GitHub release `v<version>` by hand (also for past versions; exactly one source of notes). Created on `--target` (default: the head of the production branch, resolved to its SHA and printed) with the notes of the pull request's or milestone's issues, or the file (an empty `--notes-file` or `--milestone` is refused). A release that already exists only has its notes edited. A tag that exists without a release is never moved: the release is made on the tag's commit (an annotated tag is peeled), and a `--target` at another commit is refused. A release is "latest" only when it is on the production head (else `--latest=false`). Prints what it did (below, Releases). |
+| `saani doctor [--json] [--why] [--fix] [--fix-milestones] [--dry-run] [N ...]` | The issues whose profile is incorrect (below, Issues with an incorrect profile); the list writes nothing, only `--fix` (labels, status, comments) and `--fix-milestones` (milestones) do. Exit code 1 when one is found, 0 when every profile is clean. `saani status --doctor` also says how many there are. With issue numbers or `--why`: where each path went wrong; with `--fix`: the fix, `--dry-run` writes nothing (below, Where an issue's path went wrong). The text output ends with the drift between the releases and the milestones (below, Releases), a warning; only the owner's `--fix-milestones` (no issue numbers, never allowed in an auto run) makes its safe moves. |
+| `saani release pr [--dry-run]` | The one integration -> production pull request, opened or updated: the notes of its issues, `Closes #n` (nothing left for the owner: Auto yes, or Auto no and Needs the owner No) or `refs #n` lines, the milestone `v<version>` (made when missing; each issue it closes moved into it; without `version_file`, the shared milestone, removed when they do not share one); refused unless `[release] version_file` is higher than production's, and while an open milestone carries the name of a release that exists (below, Releases). |
+| `saani release create <version> [--target SHA] [--from-pr N \| --milestone TITLE \| --notes-file FILE]` | The GitHub release `v<version>` by hand (also for past versions; exactly one source of notes). Created on `--target` (default: the head of the production branch, resolved to its SHA and printed) with the notes of the pull request's or milestone's issues, or the file (an empty `--notes-file` or `--milestone` is refused). A release that already exists only has its notes edited. A tag that exists without a release is never moved: the release is made on the tag's commit (an annotated tag is peeled), and a `--target` at another commit is refused. A release is "latest" only when it is on the production head (else `--latest=false`). Then, with `[release] version_file`, the closed issues of its notes go into the milestone `v<version>`, which is closed. Prints what it did (below, Releases). |
 | `saani release notes <milestone> \| --pr N [--short] [--post]` | The release notes, written from the GitHub issues (the CHANGELOG is frozen). Under each issue's line, the subject of each non-merge commit that references it (`refs #n` or a closing keyword, `Closes #n`, `Fixes #n`, `Resolves #n`, as `saani kpis` reads them), oldest first, never a merge commit, trailers never shown, repeats and the subject that repeats the title left out. The range: with `--pr`, the pull request's commits; with a milestone, `git log --no-merges` over `origin/<production>` and `origin/<integration>` (fetch first). Only when git finds nothing (a squash-merged repository), the commits named by the issue's `On dev` comments, merges left out. `--short`: the issue lines only. The milestone's issues that are closed or labelled `[labels] in_main`, or with `--pr N` the issues the pull request names with `refs #n` or a closing keyword in its body and commits; as Markdown grouped by the issue Type (REST `type.name`, in the order of `[issues] types`, untyped ones under "Other"), one line each: `#n Title: first sentence under the issue's ## Result` (the issue templates' heading; also `## Results` or `## Result:`, any case; the title alone when there is no Result, or it starts with a table or a code fence; a subheading under it is passed over; `e.g.`, `i.e.`, `etc.` and `vs.` do not end the sentence). With `--pr`, a `refs #n` that is a pull request or cannot be read is skipped with a warning. A `gh` failure stops with gh's message, never an empty list. Nothing is written without `--post`: with `--pr`, the pull request body's `## Release notes` section is set (replaced or appended, `gh pr edit`); with a milestone, the notes of the GitHub release tagged with the milestone's title are replaced (`gh release edit`); no such release is refused (creating one would tag a commit). |
 | `saani ui [--open] [--json]` | The local map and kanban page (below): one map for every project in the list below, the one it starts in included. A second `saani ui` finds the running one and opens it. `saani map` and `saani board` are aliases. |
 | `saani projects [list\|add [FOLDER]\|remove OWNER/NAME]` | The projects the map's selector offers, in `~/.saani/projects.toml`. |
@@ -317,13 +317,18 @@ says "all clean" because it could not look). Exit code 0 when every profile is c
 
 Beside the list, `saani doctor` prints a **warning** (text output only; the `--json` list is unchanged) for each open issue an auto run could
 take (`auto.choose`) whose At a glance table has no row Saani reads, has no Auto row, or has an Auto value it cannot read (The issue
-contract, below). Those are the issues in Todo; when the repo has no statuses, `choose` applies no status or milestone filter, so also
-those in Backlog. An issue carrying the `idea`, answer (`help wanted`) or act (`owner-action`) label (the project's own names count) is never warned about (a run leaves it). The warning says what the
-run does: it still takes the issue, flagged "no At a glance", and the release pull request gives it `refs`, not `Closes`; it adds "no Size
+contract, below; an Auto value that names several of ✅ / 🟡 / ⛔, the template's text left as it is, is no fit either; only marks listed as alternatives after a slash count, so "⛔ No: waits for a ✅ from legal" reads as no). Those are, in a repo with
+statuses, the issues in Todo that carry a status; in a repo without statuses (`choose` applies no status or milestone filter), the issues in
+Todo and in Backlog, with no status. Whether the repo has statuses rests on `status.available` and its per-process cache, which the pick
+reads too (one call per run of the command, not one per issue), so a repo with statuses where no issue has one yet gets no warning on its
+Backlog (the pick leaves them: "no status (Backlog)"). If the statuses cannot be read, the command still prints the profile list and says
+"At a glance: not checked" with the reason. An issue carrying the `idea`, answer (`help wanted`) or act (`owner-action`) label (the project's own names count) is never warned about (a run leaves it). The warning says what the
+run does: unless something else holds it back (no Type, a blocker, the owner), it takes the issue, flagged "no At a glance", and the release pull request gives it `refs`, not `Closes`; it adds "no Size
 row: the default models" only when there is no Size row, and "no Blocked by row: only GitHub's own blockers are read" only when there is no such row. A second
 warning names an open issue whose Parent or Blocked by row contradicts GitHub's own parent or open blockers (the Parent row names another
-issue; the Blocked by row names open issues that are not GitHub's blockers); a row or a native link alone is no disagreement. A
-warning is never a refusal and never changes the exit code, which is the profile's.
+issue; the Blocked by row names open issues that are not GitHub's blockers); a row or a native link alone is no disagreement. Last, the
+**releases and milestones** (below, Releases): the drift between them, or "in line". A warning is never a refusal and never changes the
+exit code, which is the profile's.
 
 The map and the kanban draw each such issue at its probable place with a warning badge (a triangle on the map's block, an
 "incorrect profile" badge on the kanban's card); the map's popup and the kanban's card list the contradictions. The map's strip names the
@@ -354,11 +359,15 @@ warning, never a half-written state (the labels are put back when the status is 
 commented once as a `Question` (it carries `Profile question (saani doctor)`): both readings, the owner's latest change and the order of
 trust alone, and a recommendation; so are two manual changes in an unknown order (a status moved by hand has no time) and an issue the plan
 would leave wrong. An `idea` is left alone. Exit code 1 when an issue still has an incorrect profile after the command; a `--dry-run` fixes nothing, so it exits 1 while a profile is incorrect. The question never adds the `answer` label (asking must not change the profile). A `fix` journal line is written only from the run's own folder, like `started`: the owner's attended `saani doctor --fix` does not enter the run's journal.
+Without issue numbers, `--fix` then prints the drift between the releases and the milestones (below, Releases), read-only.
+`saani doctor --fix-milestones [--dry-run]` (the owner's command, no issue numbers; it goes with `--fix` or alone) is the only one that
+changes milestones: it makes the safe moves of the releases' milestones (below, Releases) and lists the rest. Neither changes the exit code.
 
 **An auto run fixes at its start**, once, before the first pick (`saani doctor --fix`, skills/auto/SKILL.md): no step for the owner; each fix is
 journaled (kind `fix`, for any issue, not only those the run started) and the run's report lists them under "Profiles fixed or asked at the
-start". The guard allows `saani doctor` with `--fix`, `--dry-run`, `--json` and `--why` and no issue numbers (The guard, below); the label,
-status and comment writes are done by `saani` itself, so nothing else needs the guard.
+start", and the milestone drift the command prints, which the run reports and never moves. The guard allows `saani doctor` with `--fix`,
+`--dry-run`, `--json` and `--why` and no issue numbers (The guard, below), never `--fix-milestones`; the label, status and comment writes are
+done by `saani` itself, so nothing else needs the guard.
 
 ## The map and the kanban page
 `saani ui` (aliases `saani map`, `saani board`) serves `http://127.0.0.1:<port>/` on this PC only (any other Host is refused), refreshed
@@ -401,6 +410,8 @@ every 5 s, read-only.
   none of them), and **The Granary**, stage Todo (released: status Todo, or In progress / In review with nobody on it; an auto run takes
   it when it is ready). A repo without statuses (or `[status] enabled = "off"`) has the same two zones, filled as `saani status sync`
   would set them: a milestone is Todo, none is Backlog. The server decides it per card (`place`, from the one resolver; `queue` on a Ready card).
+  "A repo with statuses" is the pick's own answer (`status.available`, see "Issue statuses"), not whether a listed issue carries one: with
+  statuses on and none set yet, every issue with no status is in the Tents and The Granary is empty. `statuses` in `/api/state` says it.
   Between the **Proving Ground** (tests running now) and the **Caravan Depot** (on the integration branch), **The Loading Yard**, stage
   Ready to land, holds the work that only waits for `saani land`: a clean worktree, ahead of the integration branch, whose current tree has
   a green landing-tests result in the test queue (the one `saani land` reuses). A new commit changes the tree and sends it back to the
@@ -479,7 +490,7 @@ the workers are covered too); nothing the model can write or the folder it is in
   `saani auto: on <id> folder=<path>`, which the `saani auto on` process prints last, on success only; the marker's id and folder agree
   with `--id` and `--folder` when given; the folder exists inside the worktrees folder of a Saani project. The entry holds the run id, the
   main checkout, the worktrees folder and the settings from the main checkout's `saani.toml` (copied in, so nothing the run edits changes
-  the rules; the reference clones and the names of `[sentinel] scripts` among them), the run's folder, `deploy`, the start time. A session already on is never re-armed.
+  the rules; the reference clones, the names of `[sentinel] scripts` and `[auto] not_secret` among them), the run's folder, `deploy`, the start time. A session already on is never re-armed.
 - **The switch off: the owner's.** Inside an auto run `saani auto on` and `saani auto off` are refused: a run never re-arms, resets or
   ends itself. What ends it is outside the run: the watcher of an away run once its session is gone, the skill after the report of a `here`
   run (that session is not guarded), the owner's `/saani:auto off` or `saani auto off --run <id>` from a terminal, and always when the run
@@ -577,7 +588,12 @@ submodule's `.git/modules/<name>/config`), `.gitconfig` and
 tool outputs `projects/*/<session>/tool-results/`, never another session's, judged after `..` and links are resolved, so neither is a way to
 the rest of `~/.claude/`), PowerShell's history (`PSReadLine/`, `ConsoleHost_history.txt`), anything under `.ssh/`, `.gnupg/`, `.kube/` or
 `/proc/`, and a file with "secret" or "token" in its name (in a shell command, a word with "token" that is not a file, like a branch name,
-is not one). Paths are compared after `..` is resolved, with `/` and `\`, case-insensitively on Windows.
+is not one). That last rule, and no other, skips the files the owner lists in `[auto] not_secret` (docs/CONFIG.md): a file of a worktree,
+the run's folder or a reference clone whose path in that checkout, after links are resolved, matches a pattern there, for Read, Grep and
+the edit tools, and in a shell command for a word that names such an existing file (so a run can stage, commit and test the
+file it edited; `<rev>:<path>`, like `git show HEAD:<file>`, and a pytest node id `<file>::<test>` still judge the name alone: Read the
+file, and run the whole file or `-k`). The list is copied into the run's record when it starts, like the other
+settings. A Grep refused for a secret file in its folder tree names that file, so the search can leave it out. Paths are compared after `..` is resolved, with `/` and `\`, case-insensitively on Windows.
 
 **Paths, one allowlist (Windows).** Every path, in a tool or a command, is first read the way Git Bash reads it: `\` is `/`, `C:/` is `/c/`,
 `..` is folded from the current folder (or `~`) without looking anything up, and it may climb above a drive's root (`/c/..` is `/`). Then
@@ -617,10 +633,10 @@ read, and what a missing one does (never a refusal: the feature is lost, quietly
 | Parent | GitHub's own sub-issue parent, else the row **Parent** (`#n`) | `saani/native.py`, `glance.merge` (GitHub's parent wins, the row is the fallback); nothing acts on the parent yet (the map does not show it) | Nothing changes. The native sub-issue link is also what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`). `saani doctor` warns when the row names another issue than GitHub's parent |
 | The files it touches | paths between backticks anywhere in the body (`saani/core.py`; a folder such as `docs/` does not count) | `auto.issue_paths`, the overlap check of `choose` | An issue that names no path never waits on overlap |
 | The result | section `## Result`, one sentence | `saani/notes.py` (the release notes) | The release notes use the issue's title alone |
-| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md; `saani/review.py` `criteria_of`): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
+| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md); the verdicts are read by the owner and the auto skill (nothing in `saani land` reads them yet): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
 
 The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
-could take (Todo; also Backlog when the repo has no statuses) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
+could take (with statuses: Todo with a status; without: Todo and Backlog) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
 and says what the run does without it; it also warns when a Parent or Blocked by row contradicts GitHub's own link (a different parent; open
 blockers in the row and on GitHub that are not the same issues). GitHub's links are read from the REST listing the pick and the map already
 make (`parent_issue_url`, `issue_dependencies_summary`), so a pick makes no more GitHub calls than before, except one per issue that has a
@@ -804,7 +820,11 @@ Criteria verdicts: the reviewer of an issue's worktree also hands back each acce
 field `Criteria` (`<n> met, <n> not met, <n> uncertain`, or `none` for an issue without acceptance criteria; another value is refused) and
 the text (`--body-file`) with the verdict of each criterion. That comment is the verdict, not the start of a review: it records no
 `Reviewed commit` and no `Diff hash` (the key `Criteria` is read in any case), so the review cache and the review rounds counted per
-issue (`saani kpis`) see one record per review. The boxes in the issue body stay as they are: the comment is the record.
+issue (`saani kpis`) see one record per review. It prints no `reviewer model:` line and makes no `issue_state` read of its own (the status reads of `post`, the machine line and the status advance, are as for every comment). A second `Criteria`
+key (in any case) is refused: the comment records exactly the reviewer's one line. Who reads the verdicts today: the owner, and the auto
+skill, which sends an unmet criterion back to the coder before landing; `saani land` does not read them. `saani/review.py` `criteria_of`
+(the verdict of the latest review only: None when a review started after the last verdict) is there for a later check, wired into nothing.
+The boxes in the issue body stay as they are: the comment is the record.
 
 ### Status comments
 `saani comment <n> <kind>` writes a comment in the shape of `.github/COMMENT_KINDS.md` (heading, `--field KEY=VALUE` as a one-row table,
@@ -841,6 +861,7 @@ closes it (`Closes #n`) or the owner does (`refs`); a closed issue is never reop
 place for what may not be taken yet (an issue in Todo or In progress is taken when it is ready; an open issue still marked Done, Not planned or Duplicate is not). Statuses are matched by the names in `[status] names`, then by category (a renamed status still works). On a repo without
 statuses (`planningStatuses` is null), or with `[status] enabled = "off"`, no status is set: each step prints a one-line `status of #n unchanged (...)` instead, and Saani works from its labels alone.
 `gh` has no status flag yet: Saani reads and sets statuses with `gh api` (GraphQL `setIssueStatus`, the REST `status` field).
+Whether "the repo has statuses" is one answer everywhere (`status.has_statuses`, resting on `status.available` and its per-process cache: one call, never one per issue): the pick, `saani doctor`'s profiles and its warning, the map and the kanban. A repo with statuses turned on where no issue carries one yet has them: an issue with no status is in Backlog on the map and the kanban, whatever its milestone, as `saani auto pick` sees it ("no status (Backlog)"); The Granary stays empty until an issue is moved to Todo. If the statuses cannot be read, the map still serves: it falls back to whether a listed issue carries a status, and `/api/state` says so in `statuses.error`, and both pages show it (the map as a warning strip, the kanban page in the header line). `saani ui` keeps the answer for 5 minutes (turning statuses on shows within that, or at once with the Refresh button), and a failed read for 1 minute (so the 5 s refresh does not ask GitHub every time; the Refresh button clears it). The commands keep it for the one run of the command.
 
 The `--dry-run` of `saani land`, `saani merge` and `saani deploy` (and of `saani comment` and `saani ci merged`) prints the status each
 issue would get (`dry-run: #12 status -> In review`) and sets nothing; the dry run of `merge` also prints which issues GitHub closes at the
@@ -992,7 +1013,8 @@ opens it (title `Release v<version>`) or, when one is open, updates its title an
 per issue: `Closes #n` when nothing is left for the owner (GitHub closes it at the merge): its At a glance Auto row is yes, or it is no and
 Needs the owner is No (made in an attended session, done when it lands); `refs #n` when Auto is partly, Needs the owner is an answer or an
 action, the issue has an open sub-issue (a parent, read once per release pull request), or it has no table (its owner part stays open: the
-owner closes it). The pull request gets the milestone of its issues when they all share one. It refuses,
+owner closes it). With `[release] version_file`, the pull request gets the milestone `v<version>` (Release milestones, below); without
+it, the milestone of its issues when they all share one, and the output says there is no milestone step. It refuses,
 with the next step, unless `[release] version_file` holds a higher version on the integration branch than on production (compared by its
 numbers); a project without `version_file` has no such check, and the output says so. `--dry-run` prints the title, the body and the issues
 and writes nothing. It is the owner's command: the guard does not allow it in an auto run, which ends with its report as before.
@@ -1020,6 +1042,46 @@ exits 1; with `--deploy` the deploy still runs and the `next:` line is printed a
 line that starts with `version` or `__version__` (the key quoted or not, then `=` or `:` and a quoted value: `__version__ = "1.2.0"`,
 `"version": "1.2.0"`), so `python_version`, `target-version` and comments do not count. `saani release create` is that same step by hand,
 for a past version too (`--target` a commit, `--milestone` or `--notes-file` for its notes).
+
+### Release milestones
+The git history and the milestones match: each release `vX.Y.Z` has a **closed milestone of the same name holding exactly the issues it
+closed**, and no open milestone carries the name of a release that exists. The release's version comes from `[release] version_file`, so
+the milestone is named from it, never planned by hand; nothing of this runs in a project without `version_file` (there is no version, so no
+milestone to name), and each command says so. The milestones are read and written through the REST API (`gh api`), so a closed milestone
+can receive an issue (saani/milestones.py).
+- **`saani release pr`** creates the milestone `v<version>` when it is missing (open; a closed one with no release yet is reopened; when
+  the release `v<version>` already exists it refuses: bump the version), sets it on the pull request, and moves into it every issue the
+  pull request closes (a closing keyword in its body or a commit's message, as the merge reads them); an issue listed with `refs #n` (not
+  finished) keeps its milestone. `--dry-run` prints those moves and writes nothing.
+- **`saani merge`**, after it creates the release `v<version>`: every issue the merge closed (`Closes #n`, and with `close_on_release` the
+  issues the release closed) is in the milestone `v<version>`, moved when it is not (one added to the pull request after `release pr`, say;
+  the milestone is made when missing), then the milestone is closed. An open issue still in it is named in a warning (move it to the next
+  milestone); an open "Live checks ..." issue is not, it stays there by design (The Far Outpost), here and in the doctor. An issue number
+  that does not exist for gh (a typo, a deleted or transferred issue) is skipped with a warning, here and in `release create`; any other
+  failure to read it (an outage) fails the step, so a milestone is never closed with issues left out. A failure there never
+  undoes the merge or the release: it prints a `next:` line (`saani release create v<version> --target <merge sha> --from-pr <N>`: on an
+  existing release it only edits the notes, then does this step again) and exits 1, like the release step. Without `version_file`,
+  `saani merge` (and its `--dry-run`) says there is no milestone step.
+- **`saani release create`** does the same for the closed issues of its notes: with `--from-pr`, those the pull request closes or names in
+  its description; with `--milestone` or `--notes-file`, the `- #n` lines of the notes.
+- **The clash**: an open milestone whose title is the tag of a checked release that exists (from `[release] milestones_from`, the doctor's
+  scope; an older release's open milestone blocks nothing) is never reused: `release pr` and `merge` (before the merge; a read that fails,
+  whatever the error, only warns) refuse with the fix: rename it to the next, unreleased version, or move its issues to another
+  milestone and close it.
+- **`saani doctor`** ends its text output with the drift between the releases and the milestones, a warning (never a refusal; `--json` and
+  the exit code are unchanged): a release with no milestone of its name; a closed issue the release X closed whose milestone is not X; a
+  release's milestone still open; an open milestone named after an existing release that holds open issues; a release's closed milestone
+  holding open issues. What X closed is read from git: the commits between its tag and the final release before it (by version, the tags
+  fetched first), a closing keyword in their messages, and the description of each pull request into production that the range's
+  first-parent merge commits name ("Merge pull request #N", so a pull request merged into the integration branch is never read), one REST
+  call per pull request: its `Closes #n`, and with `close_on_release` and no `[deploy] command` also its `refs #n` (the release closes
+  those too, as `saani merge` does). A pull request that cannot be read is skipped and named. Only final releases (a pre-release such as
+  `v1.3.0-rc.1` needs no milestone) from `[release] milestones_from` (a tag like `v1.2.3`, compared by version; empty: every release) are
+  checked, so a project with older history starts the rule at one release. `saani doctor --fix` only reports this (an auto run reports it
+  and never moves a milestone); the owner's **`saani doctor --fix-milestones`** (no issue numbers; `--dry-run` prints the moves and writes
+  nothing) makes the safe moves: the missing milestone renamed from the one open milestone titled like a version (`v1.2.3`; never Later,
+  Next or a sprint name) that holds only issues closed in that release, else created; the issues moved; each release's milestone that
+  holds no open issue closed. The rest (open issues in a release's milestone) is listed for the owner.
 
 ## KPIs
 `saani kpis` counts what the repository and the logs know: issues landed per day (from the `refs #n` of the integration branch's commits),

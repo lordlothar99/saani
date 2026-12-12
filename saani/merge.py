@@ -5,13 +5,16 @@ never deleted: it is the integration branch). GitHub closes the issues the pull 
 it prints which closed and which, `refs`, stay open), then `saani ci merged <PR>` relabels and removes the finished auto runs. With
 `--deploy` it then runs the deployer (`saani.deploy.run`, with `--skip-ci` if given: it skips the deploy's CI gate, never this pull
 request's); without one it stops after the merge and exits 2.
+With `[release] version_file`: an open milestone named after a release that exists refuses the merge (saani/milestones.py); after the
+merge, the release, then its milestone (the issues the merge closed moved into it, then it is closed). A failure after the merge never
+undoes it: a `next:` line says what to run.
 Standard library only; the checks are pure functions (tests/test_merge.py).
 """
 import importlib
 import json
 import re
 
-from . import ci, config, notes
+from . import ci, config, milestones, notes
 
 PASSED_CHECKS = ("success", "neutral", "skipped")      # any other conclusion (failure, cancelled, timed_out, action_required, stale...) refuses
 MAYBE_NOT_RUN = ("failure", "startup_failure", "cancelled")   # the conclusions a run GitHub never started ends with
@@ -143,8 +146,10 @@ def run_command(args):
 def release_step(number, merge_sha, run=None):
     """The GitHub release when the merged pull request changed the version (saani/notes.py): (0, None) when it was made or none was due.
     A failure of any kind never undoes the merge: it prints `next:` with the command for the owner, and gives (1, that line).
-    When a release was made, `run` is given and the project has no deploy, `[release] close_on_release` closes the issues it carries."""
+    When a release was made, `run` is given and the project has no deploy, `[release] close_on_release` closes the issues it carries; then
+    the release's milestone (`milestone_step`)."""
     if not cfg().version_file:
+        print(milestones.NO_VERSION)
         return 0, None
     if not merge_sha:
         print(f"no release made: GitHub names no merge commit for #{number} yet")
@@ -152,10 +157,11 @@ def release_step(number, merge_sha, run=None):
         print(line)
         return 1, line
     version = None
+    closed = []
     try:
         tag = notes.release_after_merge(number, merge_sha)
         if tag and run is not None:
-            ci.close_released(run, number, tag)
+            closed = ci.close_released(run, number, tag) or []
     except BaseException as e:                                   # ReleaseFailed (a SystemExit), OSError, odd gh data...
         if isinstance(e, KeyboardInterrupt):
             raise
@@ -164,7 +170,41 @@ def release_step(number, merge_sha, run=None):
         line = f"next: saani release create {version or '<version>'} --target {merge_sha} --from-pr {number}"
         print(line)
         return 1, line
+    if not tag:
+        return 0, None
+    return milestone_step(number, merge_sha, tag, run if run is not None else ci.Run(False), closed)
+
+
+def milestone_step(number, merge_sha, tag, run, closed=()):
+    """After the release `tag` (saani/milestones.py): every issue the merge closed (`Closes #n` in the pull request's body or commits, and those
+    `[release] close_on_release` just closed, `closed`) in the milestone `tag`, moved when it is not (one added to the pull request after
+    `release pr`, say), then the milestone closed. A failure never undoes the merge or the release: it prints `next:` with the command for
+    the owner (`release create` on an existing release only edits its notes, then does this step again), and gives (1, that line)."""
+    try:
+        pr = run.json("gh", "pr", "view", str(number), "--repo", cfg().repo, "--json", "body,commits") or {}
+        numbers = [n for n in ci.closes_named(pr) if n != number] + list(closed)
+        milestones.after_release(run, tag, numbers)
+    except BaseException as e:                                   # gh refused, odd gh data...
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        print(f"the merge and the release {tag} are done; the milestone step failed: {e}")
+        line = f"next: saani release create {tag} --target {merge_sha} --from-pr {number}"
+        print(line)
+        return 1, line
     return 0, None
+
+
+def milestone_clash(run):
+    """Before the merge, with `[release] version_file`: why the merge is refused for a milestone (an open one named after a release that
+    exists: saani/milestones.py), or None. A read that fails is printed and lets the merge go on: the step after the release reads again."""
+    if not cfg().version_file:
+        return None
+    try:
+        found = milestones.clashes(milestones.read_milestones(run), milestones.read_releases(run), cfg().milestones_from)
+    except (SystemExit, Exception) as e:                         # any read failure (gh's is a SystemExit): never a reason to block the merge
+        print(f"could not check the milestones before the merge ({e}); the milestone step after the release reads them again")
+        return None
+    return milestones.clash_text(found) if found else None
 
 
 def merge_it(args):
@@ -184,7 +224,7 @@ def merge_it(args):
     note = not_run_note(checks, skipped, sha[:7])
     if note:
         print(note)
-    why = refusal(pr, status, checks, skipped)
+    why = refusal(pr, status, checks, skipped) or milestone_clash(gh)
     if why:
         print(f"refused: {why}")
         return 1
@@ -201,6 +241,10 @@ def merge_it(args):
             print(f"dry-run: then, when the pull request changes the version in {c.version_file}, the GitHub release v<version> with the notes of its issues")
             if c.close_on_release and not c.deploy_command:
                 print("dry-run: and, with that release, the open issues it carries (named by the pull request or labelled in-main) are closed as completed")
+            print("dry-run: and, with that release, the milestone v<version>: every issue the merge closes moved into it (made when missing), "
+                  "then it is closed")
+        else:
+            print(f"dry-run: {milestones.NO_VERSION}")
         if args.deploy:
             print("dry-run: then the deploy" + ("" if deployer() else " (not available yet: saani/deploy.py is missing)")
                   + (" without its CI gate (--skip-ci)" if getattr(args, "skip_ci", None) is not None else ""))

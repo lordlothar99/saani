@@ -12,9 +12,12 @@ those into plain words, with the contradictions the owner named:
   - any other signal the place of the issue does not accept (the resolver's own contradiction, said as signal and place).
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
-Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
-has no row Saani reads, no Auto row, or an Auto value it cannot read; and one (`link_conflicts`) for an issue whose Parent or Blocked by row
-contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code.
+Beside the list, a warning (`unreadable`) for each issue an auto run could take (with statuses in the repo: Todo with a status; without: Todo and Backlog)
+whose At a glance table has no row Saani reads, no Auto row, or an Auto value it cannot read (the run takes it unless something else holds
+it back, flagged "no At a glance", and the release pull request gives `refs`); and one (`link_conflicts`) for an issue whose Parent or Blocked by row
+contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code. After them, the drift between the releases
+and the milestones (`releases`, saani/milestones.py), text only; only the owner's `--fix-milestones` makes its safe moves (`--fix`, the
+auto run's step, never changes a milestone).
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
@@ -102,16 +105,19 @@ class Rows(list):
     """The list of `collect`, with the warnings of the same read in `.warnings` (they are not profile problems: they never change the list
     or the exit code)."""
     warnings = ()
+    notes = ()                                            # a check that could not run (text only, like the warnings)
 
 
 def unreadable(board, statuses_on=True, c=None):
     """The warnings for the open issues an auto run could take (`auto.choose`) whose At a glance table has no row Saani reads, no Auto row, or
-    an Auto value it cannot read: [{number, title, warning}] by number. Those are the issues in Todo; when the repo has no statuses
-    (`statuses_on` False) `choose` applies no filter, so also those in Backlog; never an issue labelled idea, answer or act (`choose` leaves
-    them). Saani reads the issue's facts from that table (docs/SAANI.md, "The issue contract"); without the Auto row the issue is still
-    eligible (the move to Todo is the gate), flagged "no At a glance", and the release pull request says `refs`, not `Closes`; the warning adds
-    what else is missing (no Size row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
-    is the board's columns (each card carries `glance`)."""
+    an Auto value it cannot read (also one that names several of the fits: the template's text): [{number, title, warning}] by number.
+    Those are the issues in Todo; `statuses_on` is `status.has_statuses()`, which rests on `status.available` as the pick does: then only an
+    issue in Todo that carries a status (`choose` leaves one with none); when the repo has none `choose` applies no filter, so Todo and
+    Backlog, issues with no status included; never an issue labelled idea, answer or act (`choose` leaves them). Saani reads the issue's facts from that table (docs/SAANI.md,
+    "The issue contract"); the warning says what the run does with the issue: unless something else holds it back (no Type, a blocker, the
+    owner) it takes it, flagged "no At a glance", and the release pull request says `refs`, not `Closes`; it adds what else is missing (no Size
+    row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
+    is the board's columns (each card carries `glance` and its `status`)."""
     lab = {**config.Config().labels, **((c or profile.cfg()).labels or {})}
     skip = {lab["idea"], lab["answer"], lab["act"]}
     places = ("todo",) if statuses_on else ("todo", "backlog")
@@ -120,6 +126,8 @@ def unreadable(board, statuses_on=True, c=None):
         for card in column["cards"]:
             if card.get("place") not in places or card.get("state", "OPEN") != "OPEN" or skip & set(card.get("labels") or []):
                 continue
+            if statuses_on and not card.get("status"):
+                continue                                  # `choose` leaves an issue with no status ("no status (Backlog)"), whatever the map says
             g = card.get("glance") or {}
             if "auto" in g and (g["auto"] or {}).get("fit"):
                 continue
@@ -183,8 +191,15 @@ def read():
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    rows.warnings = sorted(unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", []))) + link_conflicts(got["board"]),
-                           key=lambda w: w["number"])
+    # the pick's own answer to "the repo has statuses" (status.available, read once by the board and used for the profiles too), not a guess
+    found = link_conflicts(got["board"])
+    statuses = got["statuses"]
+    if statuses["error"]:                                 # the statuses could not be read: the profile list stands (placed by the listed statuses), the At a glance check is skipped
+        rows.notes = [f"At a glance: not checked, the repo's statuses could not be read, and the profiles above used the statuses of the listed issues "
+                      f"(saani doctor: {statuses['error']})"]
+    else:
+        found += unreadable(got["board"], statuses["on"])
+    rows.warnings = sorted(found, key=lambda w: w["number"])
     return rows
 
 
@@ -205,28 +220,54 @@ def status_line():
 
 def cmd_doctor(args):
     fix, why, numbers = (getattr(args, k, d) for k, d in (("fix", False), ("why", False), ("numbers", None)))
-    if getattr(args, "dry_run", False) and not fix:
-        raise SystemExit("saani doctor: --dry-run goes with --fix")
-    if args.json and (fix or why or numbers):
-        raise SystemExit("saani doctor: --json lists the issues; it does not go with --fix, --why or issue numbers")
+    fix_milestones, dry = bool(getattr(args, "fix_milestones", False)), bool(getattr(args, "dry_run", False))
+    if dry and not (fix or fix_milestones):
+        raise SystemExit("saani doctor: --dry-run goes with --fix or --fix-milestones")
+    if args.json and (fix or why or numbers or fix_milestones):
+        raise SystemExit("saani doctor: --json lists the issues; it does not go with --fix, --fix-milestones, --why or issue numbers")
+    if fix_milestones and numbers:
+        raise SystemExit("saani doctor: --fix-milestones works on the releases' milestones, not on issue numbers")
     if fix or why or numbers:                                 # the history of each issue, and with --fix its fix (saani/history.py)
         from . import history
-        return history.run(args)
+        code = history.run(args)
+        if not numbers:                                       # the releases' milestones: reported; moved only with --fix-milestones
+            releases(fix=fix_milestones, dry=dry)
+        return code
     rows = collect()
     print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else render(rows))
     if not args.json and getattr(rows, "warnings", None):      # after the list; the exit code stays the profile's
         print("\n" + render_warnings(rows.warnings))
+    if not args.json and getattr(rows, "notes", None):
+        print("\n" + "\n".join(rows.notes))
+    if not args.json:
+        releases(fix=fix_milestones, dry=dry)
     return 1 if rows else 0
 
 
+def releases(fix=False, dry=False):
+    """The drift between the releases and the milestones (saani/milestones.py `doctor`): text only, a warning, never a refusal; it never
+    changes the list or the exit code, and an error of its own only says it could not check."""
+    from . import milestones
+    try:
+        milestones.doctor(fix=fix, dry=dry)
+    except Exception as e:                                    # odd gh data: the profile's list stands
+        print(f"\nreleases and milestones: not checked ({type(e).__name__}: {e})")
+
+
 def add_parsers(sub):
-    p = sub.add_parser("doctor", help="list the issues whose profile is incorrect (read-only unless --fix): the issue, its probable place and each contradiction; "
-                                      "exit code 1 when one is not correct. With issue numbers or --why: where each one's path went wrong, from its "
-                                      "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
+    text = ("list the issues whose profile is incorrect (read-only unless --fix): the issue, its probable place and each contradiction; "
+            "exit code 1 when one is not correct. After the list, warnings that never change the exit code: an issue an auto "
+            "run could take whose At a glance table Saani cannot read, an At a glance link that contradicts GitHub's own, "
+            "and the drift between releases and milestones. With issue numbers or --why: where each one's path went wrong, from its "
+            "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
+    p = sub.add_parser("doctor", help=text, description=text)
     p.add_argument("numbers", nargs="*", type=int, metavar="N", help="only these issues (default: every issue with an incorrect profile)")
     p.add_argument("--json", action="store_true", help="print the list as JSON")
     p.add_argument("--why", action="store_true", help="say where each issue's path went wrong (its timeline, comments and git)")
     p.add_argument("--fix", action="store_true", help="set the labels and the status of each issue right, and comment what was changed and "
-                                                      "how to undo it (never reopens, closes or moves a milestone)")
-    p.add_argument("--dry-run", action="store_true", help="with --fix: print the commands and the comment, write nothing")
+                                                      "how to undo it (never reopens or closes an issue, never changes a milestone)")
+    p.add_argument("--fix-milestones", action="store_true", help="the owner's: align the releases' milestones with the releases (make or "
+                                                                 "rename the missing one, move the issues each release closed into it, close "
+                                                                 "it; the rest is listed); no issue numbers")
+    p.add_argument("--dry-run", action="store_true", help="with --fix or --fix-milestones: print the changes, write nothing")
     p.set_defaults(run=cmd_doctor)

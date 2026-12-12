@@ -190,6 +190,67 @@ def test_the_latest_review_with_criteria_counts():
     assert review.criteria_of([plain, "### ▶ Started"]) is None
 
 
+def test_two_criteria_keys_are_refused_whatever_the_case():
+    for fields in ({"criteria": "1 met, 0 not met, 0 uncertain", "Criteria": "garbage"},
+                   {"Criteria": "garbage", "criteria": "1 met, 0 not met, 0 uncertain"},
+                   {"Criteria": "none", "CRITERIA": "none"}):
+        with pytest.raises(SystemExit, match="more than one"):
+            comments.review_fields(fields, 5, None)
+
+
+@pytest.mark.parametrize("pairs", [["Criteria=garbage", "Criteria=1 met, 0 not met, 0 uncertain"],
+                                   ["Criteria=none", "criteria=none"]])
+def test_a_repeated_criteria_key_is_refused_through_the_command(pairs, monkeypatch):
+    posted = []
+    monkeypatch.setattr(comments, "post", lambda *a, **k: posted.append(a))
+    args = SimpleNamespace(issue=5, kind="review", field=pairs, text="", worktree=None, dry_run=True)
+    with pytest.raises(SystemExit, match="more than one"):
+        comments.cmd_comment(args)
+    assert posted == []
+
+
+def test_a_newer_review_without_a_verdict_gives_no_verdict():
+    start = comments.render("review", {review.COMMIT: "0123456789ab", review.DIGEST: "0123456789abcdef"})
+    verdict = comments.render("review", {review.CRITERIA: "3 met, 0 not met, 0 uncertain"})
+    assert review.criteria_of([start, verdict]) == {"met": 3, "not met": 0, "uncertain": 0}
+    assert review.criteria_of([start, verdict, start]) is None          # the second review has no verdict yet
+    assert review.criteria_of([start, verdict, start, verdict]) == {"met": 3, "not met": 0, "uncertain": 0}
+
+
+def test_the_cli_path_posts_the_reviewers_line_without_a_record(branch, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    writes, reads = [], []
+
+    class Fake:
+        def __init__(self, dry=False):
+            self.dry = True
+
+        def read(self, *cmd):
+            reads.append(cmd)
+            return ""
+
+        def json(self, *cmd):
+            reads.append(cmd)
+            return None
+
+        def write(self, *cmd):
+            writes.append(cmd)
+
+    monkeypatch.setattr(comments, "Direct", Fake)
+    monkeypatch.setattr(comments, "machine_line", lambda *a, **k: "")
+    monkeypatch.setattr(comments.status, "advance", lambda *a, **k: None)
+    body_file = tmp_path / "criteria.md"
+    body_file.write_text("1. met (a.py:1)\n", encoding="utf-8")
+    args = SimpleNamespace(issue=5, kind="review", field=["Criteria=1 met, 0 not met, 0 uncertain"], text=None, body_file=str(body_file),
+                           worktree=str(branch), dry_run=True)
+    assert comments.cmd_comment(args) == 0
+    body = writes[0][writes[0].index("--body") + 1]
+    assert "Criteria" in body and "1 met, 0 not met, 0 uncertain" in body and "1. met (a.py:1)" in body
+    assert "Reviewed commit" not in body and "Diff hash" not in body
+    assert "reviewer model" not in capsys.readouterr().out
+    assert reads == []
+
+
 def test_review_diff_refuses_when_the_issue_has_no_worktree(branch):
     with pytest.raises(SystemExit, match="no worktree"):
         review.cmd_review_diff(SimpleNamespace(issue=6, worktree=None, base="dev"))

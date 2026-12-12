@@ -70,6 +70,13 @@ def available(io=None, strict=False):
     return _cache[repo]
 
 
+def has_statuses(io=None, strict=False):
+    """True when the repo has statuses and Saani uses them (`available` is not None): `saani doctor`'s answer to "the repo has statuses". The pick
+    (`auto.pick_statuses`, `available(strict=True)`) and this rest on the same `available` and its per-process cache: one call per process,
+    never one per issue."""
+    return available(io, strict) is not None
+
+
 def resolve(step, statuses):
     """The status {id, name, category} for a step: the configured name (any case), else the category's status (review: the last of the
     `started` ones, the others: the first), else None."""

@@ -6,6 +6,7 @@ ROWS = {"auto": "auto", "long run": "auto",       # "Long run" is the old name o
         "deploy": "deploy", "needs the owner": "needs_owner", "blocked by": "blocked_by", "parent": "parent",
         "size": "size"}
 SIZE = re.compile(r"^([SML])\b(?!.*/\s*[SML]\b)", re.I)       # a value that names another size after a slash is the template left as it is
+TEMPLATE_FIT = re.compile(r"/\s*[✅🟡⛔]")                       # "✅ Yes / 🟡 Partly: ... / ⛔ No: ...": the marks are alternatives
 FITS = (("✅", "yes"), ("🟡", "partly"), ("⛔", "no"))
 NONE = {"", "-", "—", "–", "none", "no", "n/a"}
 
@@ -42,14 +43,19 @@ def issue_numbers(text):
 
 def parse(body):
     """What the table of an issue body says. Keys that are not in the table are absent:
-    auto {fit: yes|partly|no, why}, deploy (text or None), needs_owner {kind: answer|act|none, what}, blocked_by {issues, date, text},
+    auto {fit: yes|partly|no (None when the value is unreadable, or lists the marks as alternatives after a slash: the template's text), why}, deploy (text or None), needs_owner {kind: answer|act|none, what}, blocked_by {issues, date, text},
     parent (issue number or None), size (S, M, L or None)."""
     rows = {ROWS[k]: v for k, v in table(body).items() if k in ROWS}
     out = {}
     if "auto" in rows:
         v = rows["auto"]
-        fit = next((name for mark, name in FITS if mark in v), None) or next(
-            (name for word, name in (("yes", "yes"), ("partly", "partly"), ("no", "no")) if v.lower().startswith(word)), None)
+        marks = sorted((v.index(mark), name) for mark, name in FITS if mark in v)
+        if TEMPLATE_FIT.search(v):                     # marks as alternatives after a slash: the template left as it is, no fit (like SIZE)
+            fit = None
+        elif marks:
+            fit = marks[0][1]                          # the leading mark; a mark in the free text after it is only text
+        else:
+            fit = next((name for word, name in (("yes", "yes"), ("partly", "partly"), ("no", "no")) if v.lower().startswith(word)), None)
         out["auto"] = {"fit": fit, "why": v.split(":", 1)[1].strip() if ":" in v else re.sub(r"^[✅🟡⛔]\s*(yes|partly|no)?\s*", "", v, flags=re.I).strip(" ():")}
     if "deploy" in rows:
         out["deploy"] = None if rows["deploy"].lower().startswith("none") or rows["deploy"].lower() in NONE else rows["deploy"]

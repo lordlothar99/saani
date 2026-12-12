@@ -10,8 +10,16 @@ import urllib.request
 import pytest
 
 from saani import board_server as fp
+from saani import status as issue_status
+
+FLAT = [{"id": "1", "name": "Backlog", "category": "backlog"}, {"id": "2", "name": "Todo", "category": "planned"},
+        {"id": "3", "name": "In progress", "category": "started"}, {"id": "4", "name": "Done", "category": "completed"}]
 
 
+@pytest.fixture
+def with_statuses():
+    """The invented repo has GitHub statuses (`status.available`, which the pick reads too), whether or not an issue carries one."""
+    issue_status._cache["acme/webshop"] = FLAT
 
 
 def test_an_agent_is_working_idle_or_asleep_by_its_last_write():
@@ -423,6 +431,7 @@ def test_one_board_shows_the_listed_projects_and_the_selector_picks_one(monkeypa
     assert fp.cfg() is home                                   # the settings are put back after every request
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_a_ready_issue_with_no_agent_waits_in_the_tents_or_the_granary_not_the_workshops():
     """A Ready card waits in the Wayfarers' Tents or the Granary until an agent works on it, then it is in the Workshops (still in the Ready
     column: no worktree yet). The server's resolver says so (`place`); the map draws the place it gets, with no rule of its own (#123)."""
@@ -771,6 +780,7 @@ def listed(number, status=None, milestone=None, labels=()):
 TODO, BACKLOG = ("Todo", "planned"), ("Backlog", "backlog")
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_with_statuses_a_ready_card_waits_by_its_github_status():
     assert ready([listed(1, TODO), listed(2, BACKLOG), listed(3)]) == {1: "todo", 2: "backlog", 3: "backlog"}
     assert ready([listed(1, ("In progress", "started")), listed(2, ("In review", "started")), listed(3, TODO)]) == {1: "todo", 2: "todo", 3: "todo"}
@@ -779,6 +789,7 @@ def test_with_statuses_a_ready_card_waits_by_its_github_status():
                   listed(4, TODO)]) == {1: "backlog", 2: "backlog", 3: "backlog", 4: "todo"}
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_with_statuses_the_milestone_does_not_decide():
     assert ready([listed(1, BACKLOG, "v1.0.0"), listed(2, TODO), listed(3, None, "v1.0.0"), listed(4, TODO, "v1.0.0")]) == {
         1: "backlog", 2: "todo", 3: "backlog", 4: "todo"}
@@ -788,6 +799,7 @@ def test_without_statuses_the_milestone_decides_as_status_sync_does():
     assert ready([listed(1, None, "v1.0.0"), listed(2), listed(3, None, "Later")]) == {1: "todo", 2: "backlog", 3: "todo"}
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_a_repo_with_statuses_off_in_saani_toml_is_read_as_without(monkeypatch, cfg):
     issues = [listed(1, BACKLOG, "v1.0.0"), listed(2, TODO)]
     assert ready(issues) == {1: "backlog", 2: "todo"}
@@ -795,10 +807,83 @@ def test_a_repo_with_statuses_off_in_saani_toml_is_read_as_without(monkeypatch, 
     assert ready(issues) == {1: "todo", 2: "backlog"}
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_a_renamed_status_is_still_read_by_its_category():
     assert ready([listed(1, ("Icebox", "backlog")), listed(2, ("Ready to go", "planned"))]) == {1: "backlog", 2: "todo"}
 
 
+@pytest.mark.usefixtures("with_statuses")
+def test_statuses_on_and_no_issue_carrying_one_an_issue_with_a_milestone_is_in_backlog_as_the_pick_sees_it():
+    """#196: the repo has statuses (`status.available`), though no listed issue carries one yet: no status is Backlog, never Todo."""
+    issues = [listed(1, None, "v1.0.0"), listed(2)]
+    assert ready(issues) == {1: "backlog", 2: "backlog"}
+    board = fp.build_board(issues, [], set(), [], [])
+    assert all(c["place"] == "backlog" and c["problems"] == [] for col in board for c in col["cards"])      # the doctor's profile agrees
+    cols = {c["id"]: c for c in fp.build_kanban(board)["columns"]}
+    assert cols["todo"]["cards"] == [] and [c["number"] for c in cols["backlog"]["cards"]] == [1, 2]
+    assert fp.repo_statuses(issues) == (True, None)
+
+
+def test_without_statuses_in_the_repo_a_listed_status_does_not_turn_them_on():
+    assert fp.repo_statuses([listed(1, TODO)]) == (False, None)                 # conftest: the repo has none
+    assert ready([listed(1, None, "v1.0.0"), listed(2)]) == {1: "todo", 2: "backlog"}
+
+
+def test_a_failed_statuses_read_still_serves_the_map_and_says_so(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAANI_HOME", str(tmp_path / "home"))
+    issue_status._cache.clear()                                                 # not read yet: the read fails
+    calls = []
+    def refuse(*a, **k):
+        calls.append(1)
+        raise SystemExit("gh failed: boom")
+    monkeypatch.setattr(issue_status, "graphql", refuse)
+    listing = {"board": [listed(1, TODO)], "open": [listed(1, TODO)], "closed": []}
+    monkeypatch.setattr(fp, "cached", lambda key, seconds, fn: listing if key == "issues" else fn())
+    monkeypatch.setattr(fp, "tasks", lambda: [])
+    monkeypatch.setattr(fp, "landing", lambda: None)
+    monkeypatch.setattr(fp, "agents", lambda: [])
+    monkeypatch.setattr(fp, "tests", lambda: {"runs": [], "tier1": []})
+    assert fp.repo_statuses(listing["board"]) == (True, "could not read the repo's issue statuses: gh failed: boom")   # a listed status stands in
+    state = fp.state()
+    assert state["statuses"] == {"on": True, "error": "could not read the repo's issue statuses: gh failed: boom"}
+    assert [c["number"] for c in state["kanban"]["columns"][1]["cards"]] == [1]       # still served
+    assert "acme/webshop" not in issue_status._cache                                   # the CLI's cache keeps no failure
+    assert fp.state()["statuses"]["error"] and len(calls) == 1                         # two states within the window: one gh call
+    fp.forget_statuses()                                                               # the Refresh button
+    fp.state()
+    assert len(calls) == 2
+    monkeypatch.setattr(fp.time, "time", lambda t=fp.time.time(): t + fp.FAILED_SECONDS + 1)
+    fp.state()
+    assert len(calls) == 3                                                             # the window passed: asked again
+
+
+def test_a_malformed_statuses_answer_degrades_to_the_fallback(monkeypatch):
+    issue_status._cache.clear()
+    monkeypatch.setattr(issue_status, "graphql", lambda *a, **k: {"repository": {"planningStatuses": {"nodes": [{"name": "no id"}]}}})
+    assert fp.repo_statuses([listed(1, TODO)]) == (True, "'id'")
+
+
+def test_the_server_keeps_the_statuses_for_five_minutes_and_the_refresh_button_reads_them_again(monkeypatch):
+    reads = []
+    def graphql(*a, **k):
+        reads.append(1)
+        return {"repository": {"planningStatuses": {"nodes": [{"id": "1", "name": "Todo", "category": {"key": "planned"}}]}}}
+    monkeypatch.setattr(issue_status, "graphql", graphql)
+    issue_status._cache.clear()
+    assert fp.repo_statuses() == (True, None) and fp.repo_statuses() == (True, None) and len(reads) == 1
+    now = fp.time.time()
+    monkeypatch.setattr(fp.time, "time", lambda: now + fp.STATUSES_SECONDS + 1)
+    assert fp.repo_statuses() == (True, None) and len(reads) == 2                       # expired: read again
+    fp.forget_statuses()
+    assert fp.repo_statuses() == (True, None) and len(reads) == 3                       # the Refresh button
+
+
+def test_the_pages_show_the_statuses_that_could_not_be_read():
+    assert "DATA.statuses" in fp.MAP_FILE.read_text(encoding="utf-8")
+    assert "s.statuses" in fp.PAGE_FILE.read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("with_statuses")
 def test_only_cards_without_a_place_on_this_pc_carry_a_queue():
     issues = [listed(1, TODO), listed(2, ("In review", "started"), labels=["in-dev"]), listed(3, TODO, labels=["help wanted"])]
     board = {c["id"]: c for c in fp.build_board(issues, [], set(), [], [])}
@@ -953,6 +1038,7 @@ def test_the_kanban_puts_the_live_checks_in_the_far_outpost_column(cfg):
     assert got["outpost"] == [(9, None)] and got["citadel"] == [(1, None)] and got["todo"] == []
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_each_status_puts_its_issue_in_its_place():
     _, got = kanban([listed(1, BACKLOG), listed(2), listed(3, TODO), listed(4, ("Done", "completed"))])
     assert got["backlog"] == [(1, None), (2, None), (4, None)] and got["todo"] == [(3, None)]     # an open issue marked Done is not taken: Backlog
@@ -1006,6 +1092,7 @@ def test_landing_green_reads_the_queue_result_of_the_worktree_tree(monkeypatch, 
     assert fp.landing_green("C:/wt/1-x") is False                                # no landing tests set: nothing to know
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_dev_and_production_have_their_own_places_and_prompts():
     on_dev = listed(1, REVIEW, labels=["in-dev"])
     # the status lags behind the label: the status is trusted before the labels by default (#123, the owner's decision of 2026-11-28),
@@ -1044,6 +1131,7 @@ def test_an_open_release_pull_request_with_no_card_still_shows_in_the_refinery()
     assert cols["tower"]["pr"]["number"] == 7 and cols["tower"]["cards"] == [] and [c["number"] for c in cols["depot"]["cards"]] == [1]
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_closed_issues_are_in_the_citadel_and_not_planned_ones_are_apart():
     built, got = kanban([listed(1, TODO)], closed=[closed_issue(2, DONE_ST), closed_issue(3, ("Not planned", "not_planned")),
                                                    closed_issue(4, ("Duplicate", "duplicate")), closed_issue(5, None)])
@@ -1059,6 +1147,7 @@ def test_the_citadel_leaves_out_the_done_issues_of_closed_milestones_as_the_map_
     assert [n for n, _ in kanban([listed(1, TODO)], closed=done)[1]["citadel"]] == [2, 3, 4]
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_waiting_for_you_is_a_pinned_row_and_the_card_stays_in_its_place():
     issues = [listed(1, TODO, labels=["help wanted"]), listed(2, BACKLOG, labels=["owner-action"]), listed(3, REVIEW, labels=["in-dev", "help wanted"]),
               listed(4, TODO)]
@@ -1075,6 +1164,7 @@ def test_a_closed_issue_with_a_leftover_label_is_not_pinned():
     assert [c["number"] for c in built["pinned"]] == [1] and got["citadel"] == [(9, None)]
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_a_backlog_card_is_prompted_to_get_ready_not_to_start():
     built, _ = kanban([listed(1, BACKLOG), listed(2, TODO), listed(3, BACKLOG, labels=["help wanted"])])
     prompts = {c["number"]: c["prompt"] for col in built["columns"] for c in col["cards"]}
@@ -1086,6 +1176,7 @@ def glance_body(**rows):
     return {"glance": rows}
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_a_todo_card_says_why_a_run_would_not_take_it():
     typed = {"type": "Task"}
     cards = [{**listed(1, TODO), "type": "Task", "glance": {"auto": {"fit": "no", "why": "x"}}},
@@ -1121,6 +1212,7 @@ def test_without_statuses_the_kanban_still_has_the_places():
     assert [c["id"] for c in board] == [k for k, _, _ in fp.COLUMNS]
 
 
+@pytest.mark.usefixtures("with_statuses")
 def test_the_state_carries_the_kanban_beside_the_board(monkeypatch, tmp_path):
     monkeypatch.setenv("SAANI_HOME", str(tmp_path / "home"))
     listing = {"board": [listed(1, TODO)], "open": [listed(1, TODO)], "closed": []}

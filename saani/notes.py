@@ -14,7 +14,7 @@ import tempfile
 
 import argparse
 
-from . import comments, config, glance, kpis
+from . import comments, config, glance, kpis, milestones
 
 VERSION = re.compile(r"""^\s*["']?(?:__version__|version)["']?\s*[:=]\s*["']([^"']+)["']""", re.I | re.M)
 GH_TIMEOUT = 60
@@ -54,6 +54,20 @@ def gh_json(*args):
         return json.loads(out or "null")
     except json.JSONDecodeError:
         raise SystemExit(f"saani release notes: gh {' '.join(args[:2])} gave an answer that is not JSON")
+
+
+class GhIo:
+    """The milestone step's io (saani/milestones.py) over `gh` above: each command starts with "gh"; a failure stops with gh's message."""
+    dry = False
+
+    def read(self, *cmd):
+        return gh(*cmd[1:]).strip()
+
+    def json(self, *cmd):
+        return gh_json(*cmd[1:])
+
+    def write(self, *cmd):
+        return self.read(*cmd)
 
 
 # ---------------------------------------------------------------- pure functions (tested)
@@ -493,7 +507,33 @@ def cmd_create(args):
         heading, issues, _ = collect(argparse.Namespace(pr=None, milestone=args.milestone, short=False))
         text = render(heading, issues, list(cfg().types)) if issues else f"## {heading}\n\nNo closed or in-main issue in this milestone.\n"
     print(create_release(args.version, args.target, text))
+    release_milestone(args, text)
     return 0
+
+
+def created_issues(args, text):
+    """The issues of a release made by hand that go into its milestone (only the closed ones move: milestones.after_release): with
+    `--from-pr`, those the pull request closes (`Closes #n`, ci.closes_named) or names in its description (`refs #n`); else the `- #n` lines
+    of its notes."""
+    from . import ci
+    if args.from_pr is not None:
+        pr = gh_json("pr", "view", str(args.from_pr), "--repo", cfg().repo, "--json", "body,commits") or {}
+        return sorted((set(ci.closes_named(pr)) | set(ci.issues_named({"body": pr.get("body")}))) - {args.from_pr})
+    return sorted({int(n) for n in re.findall(r"^\s*- #(\d+)\b", text or "", re.M)})
+
+
+def release_milestone(args, text):
+    """`saani release create`'s milestone step: the closed issues of its notes into the milestone `v<version>`, then it is closed. Without
+    `[release] version_file` nothing (and it says so); a failure leaves the release as it is and says to run the command again."""
+    if not cfg().version_file:
+        print(milestones.NO_VERSION)
+        return
+    tag = tag_of(args.version)
+    try:
+        milestones.after_release(GhIo(), tag, created_issues(args, text), only_closed=True)
+    except SystemExit as e:
+        raise SystemExit(f"saani release create: the release {tag} is done; its milestone step failed: {e.code or e}. "
+                         f"next: run this command again (the release exists, so only its notes are edited)")
 
 
 # ---------------------------------------------------------------- the release pull request (integration -> production)
@@ -579,6 +619,14 @@ def shared_milestone(rows):
     return titles.pop() if len(titles) == 1 and "" not in titles else None
 
 
+def closing_numbers(body, commits, rows):
+    """The issues of `rows` GitHub closes at the merge: a closing keyword (`Closes #n`) in the pull request's body or in a commit's message
+    (ci.closes_named, as `saani merge` reads them)."""
+    from . import ci
+    pr = {"body": body, "commits": [{"oid": cm["sha"], "messageHeadline": cm["subject"], "messageBody": cm["message"]} for cm in commits]}
+    return set(ci.closes_named(pr)) & {r["number"] for r in rows}
+
+
 def release_body(rows, issues):
     """The pull request body: the release notes of its issues, then the Closes / refs lines."""
     section = with_section("", render("Release notes", issues, list(cfg().types))) if issues else f"{SECTION}\n\nNo open issue is named by the commits.\n"
@@ -601,15 +649,32 @@ def cmd_pr(args):
                "commits": commit_lines(r, commits)} for r in rows]
     title = f"Release v{version}" if version else f"Release: {c.integration} to {c.production}"
     body = release_body(rows, issues)
-    milestone = shared_milestone(rows) if rows else None
+    io, known, planned = GhIo(), None, []
+    if version:                                                      # the milestone v<version> (saani/milestones.py)
+        milestone = tag_of(version)
+        try:
+            known = milestones.check(io, milestone)
+        except GhFailed:
+            raise
+        except SystemExit as e:
+            raise SystemExit(f"saani release pr: {e.code}")
+        planned = milestones.moves(rows, closing_numbers(body, commits, rows), milestone)
+    else:
+        milestone = shared_milestone(rows) if rows else None
     existing = gh_json("pr", "list", "--repo", c.repo, "--base", c.production, "--head", c.integration, "--state", "open",
                        "--json", "number,url") or []
     print(message)
+    if not version:
+        print(milestones.NO_VERSION + "; the pull request gets the milestone its issues share")
     if args.dry_run:
         print(f"dry run: nothing is written. {'Would update pull request #' + str(existing[0]['number']) if existing else 'Would open a pull request'}")
         print(f"title: {title}\nmilestone: {milestone or 'none'}\nissues: " + (", ".join(f"#{r['number']}" for r in rows) or "none"))
+        if version:
+            milestones.for_pull_request(io, known, milestone, planned, dry=True)
         print("body:\n" + body, end="")
         return 0
+    if version:
+        milestones.for_pull_request(io, known, milestone, planned)
     path = via_file(body, ".md")
     try:
         if existing:
@@ -631,7 +696,8 @@ def add_parsers(sub):
     p = sub.add_parser("release", help="release notes from the GitHub issues (`release notes`), the GitHub releases (`release create`) "
                                        "and the release pull request (`release pr`)")
     rs = p.add_subparsers(dest="what", required=True)
-    r = rs.add_parser("pr", help="open or update the one integration -> production pull request: notes, Closes / refs lines, the version bump required")
+    r = rs.add_parser("pr", help="open or update the one integration -> production pull request: notes, Closes / refs lines, the version bump "
+                                 "required, the milestone v<version> (the issues it closes moved into it)")
     r.add_argument("--dry-run", action="store_true", help="print the title, the body and the issues; write nothing")
     r.set_defaults(run=cmd_pr)
     n = rs.add_parser("notes", help="the notes of a milestone's issues, or of a pull request's (`--pr N`)")
@@ -642,7 +708,8 @@ def add_parsers(sub):
                    help="write the notes to GitHub: with --pr, the pull request body's `## Release notes` section; with a milestone, the notes "
                         "of the release tagged with its title (must exist). Without it nothing is written")
     n.set_defaults(run=cmd_notes)
-    c = rs.add_parser("create", help="create the GitHub release v<version> (or edit its notes when it exists; its tag is never moved)")
+    c = rs.add_parser("create", help="create the GitHub release v<version> (or edit its notes when it exists; its tag is never moved), then "
+                                     "the closed issues of its notes into the milestone v<version>, closed")
     c.add_argument("version", help="1.2.3 or v1.2.3: the tag is v1.2.3")
     c.add_argument("--target", help="the commit to tag (default: the head of the production branch, resolved to its SHA and printed); "
                                     "an existing tag is never moved: at another commit, it is refused")

@@ -111,7 +111,9 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
 0b. **Fix the issues' profiles, once, before the first pick.** Run `saani doctor --fix` (alone; no numbers). For each issue with an incorrect
    profile Saani reads its history (timeline, comments, git), then sets its labels and status right (the owner's latest manual change wins,
    the rest follows the order of trust), or, when that cannot settle it, leaves it and comments a question with both readings. It never
-   reopens, closes or moves a milestone. Each fix is journaled and the report lists them. If the guard refuses the command, or it fails, say
+   reopens or closes an issue and never changes a milestone. Its output ends with the releases and milestones (with `[release]
+   version_file`): put those warnings in the report, as they are, for the owner (who runs `saani doctor --fix-milestones`); never move a
+   milestone yourself, never run `--fix-milestones` (the guard refuses it). Each profile fix is journaled and the report lists them. If the guard refuses the command, or it fails, say
    so in the report and go on with the pick: a profile left wrong never stops the run.
 1. **The pipeline, several issues at once.** You are Claude Code, the main session: you brief, decide and land; the coder and the reviewer do the reading
    and the writing (docs/PLUGIN.md, "The pipeline from an issue to dev"). Loop:
@@ -149,7 +151,8 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    - **Criteria.** The reviewer also hands back each acceptance criterion of the issue as met, not met or uncertain. Record them when it is
      back: `saani comment <n> review --worktree <worktree> --field Criteria="<n> met, <n> not met, <n> uncertain" --body-file <worktree>/build/criteria-<n>.md`
      (the verdict of each criterion, written with the Write tool; it records no reviewed commit, so the review rounds stay one per review)
-     (`none` for an issue without criteria; no new flag). A criterion **not met** is a finding like a defect: it goes back to the same
+     (`none` for an issue without criteria, as the reviewer's closing line says; post exactly that one line, once, one `Criteria` key; the
+     verdict comment prints no `reviewer model:` line; no new flag). A criterion **not met** is a finding like a defect: it goes back to the same
      coder and the issue does not land (`saani land`) until a re-review finds it met. One **uncertain** is said in the hand-back and the
      run's report (what would settle it); it does not stop the landing. You never tick the boxes of the issue body (the guard refuses it).
    - Then `saani land --worktree <path>` (posts On dev). Landings are one at a time, the lock does it. A conflict at landing goes back to
