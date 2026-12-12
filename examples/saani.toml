@@ -74,7 +74,8 @@ paths = []                       # path prefixes the project deploys (the map: a
 # redact_extra = ["ORD-[0-9]{6}"]   # the project's own patterns (customer and order ids, personal names...)
 
 [release]
-version_file = ""                # the file holding the version (`version = "1.2.0"`): when a merged dev -> main pull request changes it, `saani merge` creates the GitHub release v<version>; empty: no release
+version_file = ""                # the file holding the version (`version = "1.2.0"`): when a merged dev -> main pull request changes it, `saani merge` creates the GitHub release v<version> and closes its milestone v<version>; empty: no release
+# milestones_from = "v1.2.0"     # saani doctor checks the milestones of the releases from this tag on (older history stays as it is); empty: every release
 
 [board]
 folders = { work = ".", deploy = "../webshop-main", auto = "../webshop-auto" }   # absolute, ~/... or relative to this file's folder

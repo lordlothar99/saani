@@ -13,8 +13,12 @@ argument-hint: "[--json] [--why] [--fix [--dry-run]] [issue numbers]"
    git, each change attributed to Saani or to the owner).
 2. Show the list, then say for each issue what the owner would change (the label to remove, the status to set) to make its profile correct.
    Run `saani doctor --fix --dry-run [numbers]` to show what Saani would write; run `--fix` itself only when the owner asks. It sets labels
-   and status only (never reopens, closes or moves a milestone) and comments the diagnosis, the change and how to undo it; an issue the
+   and status only (never reopens or closes an issue) and comments the diagnosis, the change and how to undo it; an issue the
    order of trust cannot settle is left, with a question on it.
+3. The text output ends with the releases and milestones (with `[release] version_file`; from `[release] milestones_from`): each release
+   should have a closed milestone of its name holding exactly the issues it closed. Show those warnings; they never change the exit code.
+   `--fix` without issue numbers makes the safe moves (the milestone made or renamed, the issues moved, the milestone closed) and lists
+   the rest for the owner (open issues in a release's milestone).
 
 ## Running saani
 Run `saani` with the Bash tool: the plugin's `bin/` puts it on that shell's PATH. If it is not found, run

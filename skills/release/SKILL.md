@@ -16,6 +16,11 @@ argument-hint: "notes <milestone> | notes --pr <N> [--short] [--post] | pr [--dr
    unless the version in `[release] version_file` is higher than production's. Its lines: `Closes #n` when nothing is left for the
    owner (At a glance Auto yes, or Auto no with Needs the owner No), `refs #n` when Auto is partly, Needs the owner is an answer or an
    action, the issue has an open sub-issue, or it has no At a glance.
+   **Milestones (with `[release] version_file`; without it nothing of this runs, and the output says so):** `pr` creates the milestone
+   `v<version>` when it is missing, sets it on the pull request and moves into it each issue the pull request closes (`Closes #n`); a
+   `refs #n` issue keeps its milestone. `create` moves the closed issues of its notes into `v<version>` and closes it. Both refuse while an
+   open milestone carries the name of a release that exists: show the refusal and its fix (rename it to the next version, or move its
+   issues and close it); never rename or move it yourself unless the owner asks.
    **Release check (`pr` without `--dry-run`, after the pull request is opened or updated):** start the `saani:reviewer` subagent in
    its release mode (model opus) with the pull request's number. It checks each issue listed with `Closes #n` against its acceptance
    criteria on the PR's head. Post its summary (the issues checked, met or not, each with its link) on the PR with `gh pr comment <n>
@@ -23,7 +28,7 @@ argument-hint: "notes <milestone> | notes --pr <N> [--short] [--post] | pr [--dr
    "<what dev has, and the recommendation: finish it, or refs instead of Closes>"`. When every criterion is met, ask the owner nothing.
    With `--dry-run` there is no pull request and no review. Never change the pull request's lines.
 2. Show the output as it is. For notes, say which issues have no `## Result` (their line is the title alone). For `create`, say what it
-   did: created, or only edited the notes.
+   did: created, or only edited the notes, and the milestone's moves and close. For `pr`, say which issues moved into the milestone.
 
 ## Running saani
 Run `saani` with the Bash tool: the plugin's `bin/` puts it on that shell's PATH. If it is not found, run
