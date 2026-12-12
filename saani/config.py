@@ -67,7 +67,7 @@ class Config:
     model: str = ""                              # an away run's main session: sonnet, opus, haiku or a full id `claude-...`; empty = no --model (the machine's default)
     reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
     not_secret: tuple = ()                       # an auto run: path patterns (relative to a checkout) the guard's "secret"/"token" name rule skips (#189)
-    reference_clone_problems: dict =dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
+    reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
     ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
     ci_workflow: str = "ci.yml"
     ci_free_minutes: int = 2000
@@ -274,8 +274,8 @@ def from_toml(data, root, base=None):
     for p in listed:
         if guard.not_secret_rx(p) is None:
             raise SystemExit(f"{FILE}: [auto] not_secret {p!r} is not a file pattern relative to the checkout: `/` between parts, `*` and "
-                             "`?` in a part, `**` as a whole part; no absolute path, `..`, `:`, brackets or braces; it names files, so "
-                             "its last part is not only `*` or `**`")
+                             "`?` in a part, `**` as a whole part; no absolute path, `..`, `.`, empty part, `:`, brackets or braces; "
+                             "it names files, so its last part holds a character other than `*` and `?`")
     flat["not_secret"] = tuple(listed)
     if not isinstance(flat.get("deploy_folder", ""), str):
         raise SystemExit(f"{FILE}: [deploy] folder must be a path (a string)")

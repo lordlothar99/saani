@@ -6,7 +6,7 @@ import pathlib
 import pytest
 
 from saani import config, guard
-from guard_helpers import AUTO_ON, fake_repo, hook, marker, post, ran, run_folder, tool
+from guard_helpers import AUTO_ON, fake_repo, hook, marker, post, ran, run_folder, sh, tool
 
 pytestmark = pytest.mark.usefixtures("home")                                             # never the machine's real ~/.saani
 
@@ -123,6 +123,47 @@ def test_a_link_with_a_listed_name_is_judged_where_it_leads(ctx, tmp_path):
         pytest.skip("this machine cannot make a symbolic link")
     assert not c.listed(str(link))
     assert tool(c, "Read", file_path="{work}/tests/test_first_token.py")[2] == "secret"
+
+
+def test_a_folder_link_below_a_worktree_is_judged_where_it_leads_by_read_and_by_grep_s_walk(ctx, tmp_path):
+    """A junction (no privilege needed on Windows) or a folder symlink: the file below it has a listed path in the worktree, but it lives
+    outside every checkout, so the name rule holds."""
+    c = with_list(ctx)
+    put(tmp_path / "elsewhere", "test_first_token.py")
+    src = pathlib.Path(ctx.places["work"]) / "tests" / "linked"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(src))
+        else:
+            os.symlink(tmp_path / "elsewhere", src, target_is_directory=True)
+    except (OSError, NotImplementedError, ImportError, AttributeError):
+        pytest.skip("no folder link can be made here")
+    assert not c.listed(str(src / "test_first_token.py"))
+    assert tool(c, "Read", file_path="{work}/tests/linked/test_first_token.py")[2] == "secret"
+    out = tool(c, "Grep", pattern="x", path="{work}", glob="*.py")
+    assert out[2] == "secret" and "test_first_token.py" in out[1]
+
+
+def test_a_stream_of_a_listed_file_is_not_listed(ctx):
+    c = with_list(ctx)
+    put(ctx.places["work"], "tests/test_first_token.py")
+    assert not c.listed(os.path.join(ctx.places["work"], "tests", "test_first_token.py:hidden"))
+    assert tool(c, "Read", file_path="{work}/tests/test_first_token.py:hidden")[0] == "deny"
+
+
+def test_a_listed_file_can_be_staged_committed_and_tested_in_a_shell_command(ctx):
+    c = with_list(ctx)
+    put(ctx.places["work"], "tests/test_first_token.py")
+    put(ctx.places["work"], "src/api_token.py")
+    for command in ("git add tests/test_first_token.py", "git -C {work} add tests/test_first_token.py",
+                    "git diff -- tests/test_first_token.py", "rm tests/test_first_token.py",
+                    "saani test --worktree {work} -- python -m pytest -q tests/test_first_token.py"):
+        assert sh(c, command)[0] == "allow", command
+        assert sh(ctx, command)[2] == "secret", command                                  # no list: refused as before
+    assert sh(c, "git add src/api_token.py")[2] == "secret"                              # not listed
+    assert sh(c, "git add tests/test_other_token.py")[2] == "secret"                     # listed by name, but no such file
 
 
 def test_no_list_changes_nothing(ctx):

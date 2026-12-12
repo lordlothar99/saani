@@ -768,8 +768,8 @@ def grep_tool(inp, ctx):
         if found:
             what = found if found == TOO_MANY else os.path.relpath(found, root).replace("\\", "/")
             return deny("secret", f"Grep in a folder tree that holds a secret file or a .git folder the search could read ({what[:160]})",
-                        how="give Grep a glob of plain names that leaves it out (*.py), or a deeper path; a file that is no secret but "
-                            "has \"secret\" or \"token\" in its name: the owner lists it in [auto] not_secret of saani.toml")
+                        how="give Grep a deeper path, or a glob of plain names that does not match that file's name; a file that is "
+                            "no secret but has \"secret\" or \"token\" in its name: the owner lists it in [auto] not_secret of saani.toml")
     return allow("Grep inside the run's folders")
 
 
@@ -1040,14 +1040,17 @@ def pieces(word):
 def secret_word(ctx, word, cwd):
     """True when a word of a command names a secret: the word and its pieces around :, = and @ (an unquoted glob never gets here:
     command() refuses it). A network path is refused (by ctx.path) before any lookup; the //host/... piece of a URL (https://...) is
-    judged by its name only, never looked up."""
+    judged by its name only, never looked up. An existing file the owner listed in [auto] not_secret (#189) is held only by the other
+    rules, so a listed file a run edits can be staged, committed and tested."""
     url = re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", word)
     for piece in {word, *pieces(word)}:
         if url and network(piece) and not network(word):
             if secret_name(piece, strict=False):
                 return True
-        elif piece and secret_name(piece, ctx.path(piece, cwd), strict=False, session=ctx.session):
-            return True
+        elif piece:
+            full = ctx.path(piece, cwd)
+            if secret_name(piece, full, strict=False, session=ctx.session, listed=os.path.isfile(full) and ctx.listed(full)):
+                return True
     return False
 
 
@@ -1628,7 +1631,7 @@ def git_paths_writable(paths, ctx, gcwd, sub):
         target = ctx.path(p, gcwd)
         if p in (".", "..") or p.endswith(("/", "\\")) or os.path.isdir(target):
             return deny("pathspec", f"git {sub} of a folder (it would take every file in it)", "git", how="name each file")
-        if secret_name(p, target, strict=False):
+        if secret_name(p, target, strict=False, listed=os.path.isfile(target) and ctx.listed(target)):
             return deny("secret", f"git {sub} of a secret file", "git", how=SECRETS_HOW)
         if not ctx.writable(target) or protected(target, ctx):
             return deny("write outside the worktrees", f"git {sub} of a path outside the worktree or protected", "git")
@@ -2059,7 +2062,7 @@ def rm_command(args, ctx, cwd):
         return deny("not on the list", "rm without a path", "rm")
     for w in paths:
         p = ctx.path(w, cwd)
-        if secret_name(w, p, strict=False):
+        if secret_name(w, p, strict=False, listed=os.path.isfile(p) and ctx.listed(p)):
             return deny("secret", "rm of a secret file", "rm", how=SECRETS_HOW)
         if ctx.wt_dir and (p == ctx.wt_dir or os.path.dirname(p) == ctx.wt_dir) or p == ctx.folder:
             return deny("rm a worktree", "rm of a worktree or of the worktrees folder", "rm", how="saani prune removes finished worktrees")

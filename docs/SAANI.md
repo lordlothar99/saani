@@ -477,7 +477,7 @@ the workers are covered too); nothing the model can write or the folder it is in
   `saani auto: on <id> folder=<path>`, which the `saani auto on` process prints last, on success only; the marker's id and folder agree
   with `--id` and `--folder` when given; the folder exists inside the worktrees folder of a Saani project. The entry holds the run id, the
   main checkout, the worktrees folder and the settings from the main checkout's `saani.toml` (copied in, so nothing the run edits changes
-  the rules; the reference clones and the names of `[sentinel] scripts` among them), the run's folder, `deploy`, the start time. A session already on is never re-armed.
+  the rules; the reference clones, the names of `[sentinel] scripts` and `[auto] not_secret` among them), the run's folder, `deploy`, the start time. A session already on is never re-armed.
 - **The switch off: the owner's.** Inside an auto run `saani auto on` and `saani auto off` are refused: a run never re-arms, resets or
   ends itself. What ends it is outside the run: the watcher of an away run once its session is gone, the skill after the report of a `here`
   run (that session is not guarded), the owner's `/saani:auto off` or `saani auto off --run <id>` from a terminal, and always when the run
@@ -577,7 +577,8 @@ the rest of `~/.claude/`), PowerShell's history (`PSReadLine/`, `ConsoleHost_his
 `/proc/`, and a file with "secret" or "token" in its name (in a shell command, a word with "token" that is not a file, like a branch name,
 is not one). That last rule, and no other, skips the files the owner lists in `[auto] not_secret` (docs/CONFIG.md): a file of a worktree,
 the run's folder or a reference clone whose path in that checkout, after links are resolved, matches a pattern there, for Read, Grep and
-the edit tools (a shell command still judges the name alone). The list is copied into the run's record when it starts, like the other
+the edit tools, and in a shell command for a word that names such an existing file (so a run can stage, commit and test the
+file it edited). The list is copied into the run's record when it starts, like the other
 settings. A Grep refused for a secret file in its folder tree names that file, so the search can leave it out. Paths are compared after `..` is resolved, with `/` and `\`, case-insensitively on Windows.
 
 **Paths, one allowlist (Windows).** Every path, in a tool or a command, is first read the way Git Bash reads it: `\` is `/`, `C:/` is `/c/`,
