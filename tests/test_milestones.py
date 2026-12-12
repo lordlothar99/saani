@@ -54,6 +54,8 @@ class Io:
 
     def json(self, *cmd):
         if cmd[:3] == ("gh", "issue", "view"):
+            if int(cmd[3]) not in self.issues:
+                raise SystemExit(f"failed: gh issue view {cmd[3]}\nGraphQL: Could not resolve to an issue or pull request with the number of {cmd[3]}.")
             state, title = self.issues[int(cmd[3])]
             kind = "pull" if int(cmd[3]) >= 100 else "issues"
             return {"state": state, "milestone": {"title": title} if title else None, "url": f"https://github.com/acme/webshop/{kind}/{cmd[3]}"}
@@ -93,10 +95,18 @@ def test_a_clash_is_an_open_milestone_named_after_a_release_that_exists():
     assert "carry" in milestones.clash_text(ms((1, "v1", "open"), (2, "v2", "open")))
 
 
-def test_the_checked_releases_start_at_milestones_from_by_version():
-    tags = ["v1.10.0", "v1.4.3", "v1.4.4", "v1.9.0", "nightly"]
+def test_the_checked_releases_start_at_milestones_from_by_version_and_a_pre_release_is_never_one():
+    tags = ["v1.10.0", "v1.4.3", "v1.4.4", "v1.9.0", "nightly", "v1.11.0-rc.1", "v1.9.0b2"]
     assert milestones.checked_tags(tags, "v1.4.4") == ["v1.4.4", "v1.9.0", "v1.10.0"]
-    assert milestones.checked_tags(tags) == ["nightly", "v1.4.3", "v1.4.4", "v1.9.0", "v1.10.0"]
+    assert milestones.checked_tags(tags) == ["v1.4.3", "v1.4.4", "v1.9.0", "v1.10.0"]
+
+
+def test_the_clash_has_the_doctor_s_scope():
+    """An open milestone named after an older, unchecked release (before milestones_from) or a pre-release blocks nothing."""
+    known = ms((1, "v1.2.0", "open"), (2, "v1.5.0", "open"), (3, "v1.6.0-rc.1", "open"))
+    tags = ["v1.2.0", "v1.5.0", "v1.6.0-rc.1"]
+    assert [m["title"] for m in milestones.clashes(known, tags, "v1.4.4")] == ["v1.5.0"]
+    assert [m["title"] for m in milestones.clashes(known, tags)] == ["v1.2.0", "v1.5.0"]
 
 
 def test_a_release_closed_the_keywords_of_its_commits_and_of_its_pull_requests_into_production():
@@ -107,6 +117,8 @@ def test_a_release_closed_the_keywords_of_its_commits_and_of_its_pull_requests_i
     bodies = {20: {"body": "Notes: closes the door\n\nCloses #1\nCloses #2\nrefs #4", "base": "main"},
               21: {"body": "Closes #9", "base": "dev"}}                                  # into dev: GitHub closes nothing at its merge
     assert milestones.release_issues(messages, bodies, "main") == {1, 2, 8}
+    # close_on_release without a deploy: the release closes what the description names with refs too, as `saani merge` does
+    assert milestones.release_issues(messages, bodies, "main", refs_close=True) == {1, 2, 4, 8}
 
 
 def test_an_issue_landed_in_the_last_release_that_closed_it():
@@ -127,7 +139,7 @@ def test_drift_finds_each_case():
     texts = [f["text"] for f in found]
     assert [f["fix"] for f in found] == [("create", "v1.4.0"), ("move", 10, "v1.1.0"), ("close", "v1.1.0"), None, None]
     assert texts[0] == "the release v1.4.0 has no milestone v1.4.0"
-    assert texts[1] == "#10 was closed in v1.1.0 (its `Closes` landed there), yet its milestone is Later"
+    assert texts[1] == "#10 was closed by the release v1.1.0, yet its milestone is Later"
     assert texts[2] == "the milestone v1.1.0 is still open, yet its release exists"
     assert "the open milestone v1.2.0 is named after the release v1.2.0 and holds open issues (#12)" in texts[3]
     assert "the closed milestone v1.3.0 holds open issues (#13)" in texts[4]
@@ -151,6 +163,13 @@ def test_a_planned_milestone_that_shipped_under_another_version_is_renamed():
     assert [f["fix"] for f in found] == [("rename", 1, "v1.5.1", "v1.6.0"), ("move", 3, "v1.6.0")]
     issues[5] = {"state": "open", "milestone": "v1.5.1"}                      # unreleased work in it: no rename, a new milestone
     assert [f["fix"] for f in milestones.drift(["v1.6.0"], known, issues, {1: "v1.6.0", 2: "v1.6.0", 3: "v1.6.0"})][0] == ("create", "v1.6.0")
+
+
+@pytest.mark.parametrize("title", ["Later", "Next", "Sprint 12", "v1.6", "2026-12"])
+def test_only_a_milestone_titled_like_a_version_is_ever_renamed(title):
+    issues = {1: {"state": "closed", "milestone": title}}
+    found = milestones.drift(["v1.6.0"], ms((1, title, "open")), issues, {1: "v1.6.0"})
+    assert [f["fix"] for f in found] == [("create", "v1.6.0"), ("move", 1, "v1.6.0")]
 
 
 def test_render_says_in_line_or_lists_the_warnings():
@@ -193,6 +212,14 @@ def test_after_release_moves_only_closed_issues_with_only_closed_and_never_a_pul
     assert io.issues[3][1] == "v1.0.0" and io.issues[4][1] == "Later" and io.milestones[1]["state"] == "closed"
     out = capsys.readouterr().out
     assert "moved #3 into the milestone v1.0.0 (from Later)" in out and "#100" not in out and "#5 into" not in out
+
+
+def test_an_issue_number_that_cannot_be_read_is_skipped_with_a_warning(released, capsys):
+    io = Io(ms((1, "v1.0.0", "open")), issues={3: ("CLOSED", None)})
+    assert milestones.after_release(io, "v1.0.0", [3, 9999]) == []
+    out = capsys.readouterr().out
+    assert "warning: #9999 skipped, it cannot be read (GraphQL: Could not resolve to an issue" in out
+    assert io.issues[3][1] == "v1.0.0" and io.milestones[0]["state"] == "closed"
 
 
 def release_gh(io, pr_body="Closes #3\nrefs #4"):
@@ -241,6 +268,16 @@ def test_release_create_puts_the_closed_issues_of_a_pull_request_into_the_milest
     assert "created the milestone v1.1.0" in capsys.readouterr().out
 
 
+def test_release_create_skips_an_issue_number_that_cannot_be_read(released, monkeypatch, tmp_path, capsys):
+    io = Io(ms((1, "v1.0.0", "open")), issues={3: ("CLOSED", None)})
+    monkeypatch.setattr(notes, "gh", release_gh(io))
+    text = tmp_path / "n.md"
+    text.write_text("- #3 T\n- #9999 a typo\n", encoding="utf-8")
+    assert create("1.0.0", "--notes-file", str(text)) == 0
+    assert io.issues[3][1] == "v1.0.0" and io.milestones[0]["state"] == "closed"
+    assert "#9999 skipped" in capsys.readouterr().out
+
+
 def test_release_create_without_a_version_file_says_there_is_no_milestone_step(monkeypatch, tmp_path, capsys):
     io = Io()
     monkeypatch.setattr(notes, "gh", release_gh(io))
@@ -264,19 +301,27 @@ def test_a_failing_milestone_step_of_release_create_says_the_release_is_done(rel
 # ---------------------------------------------------------------- saani doctor
 
 def git_with(ranges, seen=None):
-    """git over named ranges: `log --format=... refs/tags/<tag> [^refs/tags/<prev>]` gives the commit messages of `ranges[tag]`."""
+    """git over named ranges of (message, on the first-parent line) commits: `log --format=%B%x1e <span>` gives every message; `log
+    --first-parent --merges --format=%s <span>` the subjects of the first-parent merges."""
     def git(*a):
         if seen is not None:
             seen.append(a)
         if a[0] == "fetch":
             return ""
-        tag = a[2].removeprefix("refs/tags/")
-        return "".join(f"{m.splitlines()[0]}\x1f{m}\x1e\n" for m in ranges[tag]) if tag in ranges else None
+        tag = next(x for x in a if x.startswith("refs/tags/")).removeprefix("refs/tags/")
+        if tag not in ranges:
+            return None
+        if "--first-parent" in a:
+            return "\n".join(m.splitlines()[0] for m, fp in ranges[tag] if fp and m.startswith("Merge "))
+        return "".join(f"{m}\x1e\n" for m, _ in ranges[tag])
     return git
 
 
-RANGES = {"v1.0.0": [], "v1.1.0": ["Merge pull request #50 from acme/dev\n\nRelease v1.1.0", "Cart (refs #1)\n\nrefs #1"],
-          "v1.2.0": ["Merge pull request #51 from acme/dev\n\nRelease v1.2.0"]}
+RANGES = {"v1.0.0": [],
+          "v1.1.0": [("Merge pull request #50 from acme/dev\n\nRelease v1.1.0", True),
+                     ("Merge pull request #60 from acme/feat-2\n\nCart, into dev", False),          # into dev: never read
+                     ("Cart (refs #1)\n\nrefs #1", False)],
+          "v1.2.0": [("Merge pull request #51 from acme/dev\n\nRelease v1.2.0", True)]}
 
 
 def drifted():
@@ -290,8 +335,9 @@ def test_the_doctor_reads_each_release_range_from_git_and_only_its_pull_requests
     io, seen = drifted(), []
     milestones.doctor(io=io, git=git_with(RANGES, seen))
     logs = [a for a in seen if a[0] == "log"]
-    assert [a[2:] for a in logs] == [("refs/tags/v1.1.0", "^refs/tags/v1.0.0"), ("refs/tags/v1.2.0", "^refs/tags/v1.1.0")]
-    assert io.pr_reads == [50, 51]                                       # one REST read per release pull request, nothing else
+    assert [a[-2:] for a in logs] == [("refs/tags/v1.1.0", "^refs/tags/v1.0.0")] * 2 + [("refs/tags/v1.2.0", "^refs/tags/v1.1.0")] * 2
+    assert all("--first-parent" in a and "--merges" in a for a in logs[1::2])
+    assert io.pr_reads == [50, 51]                                       # one REST read per release pull request; #60 (into dev) never
 
 
 def test_the_doctor_reports_the_drift_as_a_warning(released, capsys):
@@ -300,8 +346,23 @@ def test_the_doctor_reports_the_drift_as_a_warning(released, capsys):
     milestones.doctor(io=io, git=git_with(RANGES))
     out = capsys.readouterr().out
     assert "releases and milestones (the releases from v1.1.0): 4 warnings" in out
-    assert "the release v1.2.0 has no milestone v1.2.0" in out and "#2 was closed in v1.1.0" in out and "#3 was closed in v1.2.0" in out
+    assert "the release v1.2.0 has no milestone v1.2.0" in out and "#2 was closed by the release v1.1.0" in out
+    assert "#3 was closed by the release v1.2.0" in out and "saani doctor --fix-milestones` makes the safe moves" in out
     assert "the milestone v1.1.0 is still open, yet its release exists" in out and io.written == []
+
+
+def test_with_close_on_release_and_no_deploy_a_refs_issue_counts_as_closed_by_the_release(released, capsys):
+    """`saani merge` closes the issues the release pull request names with refs (close_on_release): the doctor agrees."""
+    io = drifted()
+    io.issues[4] = ("CLOSED", "Later")                                  # PR #51 names it with refs; the release closed it
+    milestones.doctor(io=io, git=git_with(RANGES))
+    assert "#4 was closed" not in capsys.readouterr().out
+    released.close_on_release = True
+    milestones.doctor(io=io, git=git_with(RANGES))
+    assert "#4 was closed by the release v1.2.0, yet its milestone is Later" in capsys.readouterr().out
+    released.deploy_command = ["deploy.sh"]                              # with a deploy the release closes nothing itself
+    milestones.doctor(io=io, git=git_with(RANGES))
+    assert "#4 was closed" not in capsys.readouterr().out
 
 
 def test_the_doctor_fix_makes_the_safe_moves_and_a_dry_run_only_prints_them(released, capsys):
@@ -323,12 +384,13 @@ def test_a_tag_git_cannot_read_is_said_and_its_issues_are_not_checked(released, 
     assert "git could not read the release v1.2.0" in out and "#3 was closed" not in out
 
 
-def test_a_release_pull_request_that_cannot_be_read_says_not_checked_and_why(released, capsys):
+def test_a_release_pull_request_that_cannot_be_read_is_skipped_and_named_and_the_check_goes_on(released, capsys):
     io = drifted()
     del io.prs[51]
     milestones.doctor(io=io, git=git_with(RANGES))
     out = capsys.readouterr().out
-    assert "releases and milestones: not checked, GitHub or git could not be read: failed: gh api repos/acme/webshop/pulls/51" in out
+    assert "the pull request #51 could not be read: the issues its description closed are not checked" in out
+    assert "#2 was closed by the release v1.1.0" in out and "#3 was closed" not in out and "not checked, GitHub" not in out
 
 
 def test_without_a_version_file_the_doctor_says_it_checks_nothing(capsys):
@@ -354,15 +416,34 @@ def test_the_doctor_command_prints_the_section_after_the_list_and_keeps_its_exit
     assert "releases and milestones: not checked (KeyError" in capsys.readouterr().out
 
 
-def test_the_doctor_fix_without_numbers_aligns_the_milestones_after_the_profiles(monkeypatch):
+def doctor_args(*argv):
+    p = argparse.ArgumentParser()
+    doctor.add_parsers(p.add_subparsers(dest="cmd"))
+    return p.parse_args(["doctor", *argv])
+
+
+def test_fix_only_reports_the_milestones_and_fix_milestones_moves_them(monkeypatch):
+    """The auto run's `--fix` never writes a milestone; the owner's `--fix-milestones` is the only flag that does."""
     from saani import history
     seen = []
     monkeypatch.setattr(history, "run", lambda args: seen.append("profiles") or 1)
     monkeypatch.setattr(milestones, "doctor", lambda fix=False, dry=False: seen.append(("milestones", fix, dry)))
-    a = argparse.Namespace(json=False, fix=True, why=False, numbers=[], dry_run=True)
-    assert doctor.cmd_doctor(a) == 1 and seen == ["profiles", ("milestones", True, True)]
+    assert doctor.cmd_doctor(doctor_args("--fix", "--dry-run")) == 1 and seen == ["profiles", ("milestones", False, True)]
     seen.clear()
-    assert doctor.cmd_doctor(argparse.Namespace(json=False, fix=True, why=False, numbers=[4], dry_run=False)) == 1 and seen == ["profiles"]
+    assert doctor.cmd_doctor(doctor_args("--fix")) == 1 and seen == ["profiles", ("milestones", False, False)]
+    seen.clear()
+    assert doctor.cmd_doctor(doctor_args("--fix", "4")) == 1 and seen == ["profiles"]
+    seen.clear()
+    assert doctor.cmd_doctor(doctor_args("--fix-milestones", "--dry-run")) == 0 and seen == [("milestones", True, True)]   # the list is clean
+    seen.clear()
+    assert doctor.cmd_doctor(doctor_args("--fix", "--fix-milestones")) == 1 and seen == ["profiles", ("milestones", True, False)]
+
+
+@pytest.mark.parametrize("argv, words", [(("--fix-milestones", "4"), "not on issue numbers"), (("--dry-run",), "--dry-run goes with"),
+                                         (("--json", "--fix-milestones"), "--json lists the issues")])
+def test_fix_milestones_refusals(argv, words):
+    with pytest.raises(SystemExit, match=words):
+        doctor.cmd_doctor(doctor_args(*argv))
 
 
 # ---------------------------------------------------------------- the setting
@@ -371,6 +452,7 @@ def test_milestones_from_is_read_and_must_be_a_tag():
     assert config.Config().milestones_from == ""
     assert config.from_toml({"release": {"milestones_from": "v1.4.4"}}, ".").milestones_from == "v1.4.4"
     assert config.from_toml({"release": {"milestones_from": ""}}, ".").milestones_from == ""
-    for bad in ("latest", 144, "v1.4.4; rm"):
+    assert config.from_toml({"release": {"milestones_from": "1.2.3"}}, ".").milestones_from == "1.2.3"
+    for bad in ("latest", 144, "v1.4.4; rm", "v1.4", "v1.3.0-rc.1", "v1.3.0+build"):
         with pytest.raises(SystemExit, match="milestones_from must be a release tag"):
             config.from_toml({"release": {"milestones_from": bad}}, ".")

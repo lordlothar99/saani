@@ -477,11 +477,32 @@ def test_an_open_milestone_named_after_a_release_that_exists_refuses_the_merge_w
     assert released.gh.written == [] and released.merged == []
 
 
-def test_without_a_version_file_the_milestones_are_not_read(world, monkeypatch):
+def test_without_a_version_file_the_milestones_are_not_read_and_the_merge_says_so(world, monkeypatch, capsys):
     monkeypatch.setattr(world.gh, "read", lambda *cmd: pytest.fail("read"))
     world.gh.pr["body"] = "Closes #4"
+    world.gh.issues = {4: ("OPEN", None)}
     assert merge.run_command(args()) == 0
     assert world.gh.written == [("gh", "pr", "merge", "7", "--repo", "acme/webshop", "--merge", "--match-head-commit", SHA)]
+    assert "no milestone step: [release] version_file is not set (no version, no milestone to name)" in capsys.readouterr().out
+    assert merge.run_command(args(dry=True)) == 0
+    assert "dry-run: no milestone step: [release] version_file is not set" in capsys.readouterr().out
+
+
+def test_an_open_milestone_of_an_older_unchecked_release_does_not_block(released, cfg):
+    released.gh.releases = ["v1.1.0", "v1.3.0"]
+    cfg.milestones_from = "v1.4.0"                                      # v1.3.0 is before the checked releases
+    assert merge.run_command(args()) == 0
+
+
+@pytest.mark.parametrize("error", [KeyError("number"), TypeError("odd"), RuntimeError("gh")])
+def test_any_error_reading_the_milestones_before_the_merge_never_blocks_it(released, monkeypatch, capsys, error):
+    def boom(*cmd):
+        raise error
+    monkeypatch.setattr(merge.milestones, "read_milestones", boom)
+    assert merge.run_command(args()) == 1                               # merged; the milestone step after it fails the same way
+    out = capsys.readouterr().out
+    assert "could not check the milestones before the merge" in out and released.gh.written[0][:3] == ("gh", "pr", "merge")
+    assert out.strip().splitlines()[-1].startswith("next: saani release create v1.2.0")
 
 
 def test_a_dry_run_mentions_the_milestone_and_writes_nothing(released, capsys):

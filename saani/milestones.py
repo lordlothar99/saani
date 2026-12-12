@@ -5,7 +5,8 @@ name holding exactly the issues it closed, and no open milestone carries the nam
     request, and each issue the pull request closes moved into it (`for_pull_request`); an issue listed with `refs #n` keeps its milestone.
   - `saani merge` (the clash check before the merge; after the release `after_release`) and `saani release create` (`after_release`): the
     issues the release closed moved into the milestone, then the milestone closed. An open issue left in it is named in a warning.
-  - `saani doctor`: the drift between the releases and the milestones (`drift`, pure), and with `--fix` the safe moves (`apply`).
+  - `saani doctor`: the drift between the releases and the milestones (`drift`, pure), and with `--fix-milestones` (the owner's; an auto
+    run's `--fix` never moves a milestone) the safe moves (`apply`).
 Nothing of it runs without `[release] version_file`; only the releases from `[release] milestones_from` are checked by the doctor.
 
 `io` is an object with `read(*cmd)` (stdout; a failure raises SystemExit), `json(*cmd)` and `write(*cmd)`, each command starting with "gh"
@@ -94,9 +95,10 @@ def find(milestones, title):
     return next((m for m in milestones or [] if m.get("title") == title), None)
 
 
-def clashes(milestones, tags):
-    """The open milestones whose title is the tag of a release that exists: never reused."""
-    tags = set(tags)
+def clashes(milestones, tags, since=""):
+    """The open milestones whose title is the tag of a release that exists and is checked (`checked_tags`: a final version, from
+    `[release] milestones_from` on): never reused. An older, unchecked release's open milestone blocks nothing."""
+    tags = set(checked_tags(tags, since))
     return [m for m in milestones or [] if m.get("state") == "open" and m.get("title") in tags]
 
 
@@ -110,13 +112,23 @@ def clash_text(found, tag=None):
             f"another milestone and close {'it' if one else 'them'}; then run this again")
 
 
+FINAL = re.compile(r"v?\d+(\.\d+)*")                # a final version's tag: a pre-release (v1.3.0-rc.1) needs no milestone
+VERSION_TITLE = re.compile(r"v?\d+\.\d+\.\d+")      # a milestone the doctor may rename: a planned version, never Later, Next or a sprint
+
+
+def release_tags(tags):
+    """The tags of final releases (no pre-release), in version order."""
+    return sorted({t for t in tags if FINAL.fullmatch(t or "")}, key=version_key)
+
+
 def checked_tags(tags, since=""):
-    """The release tags the doctor checks, in version order: all, or those from `since` on ([release] milestones_from)."""
-    order = sorted(set(tags), key=version_key)
+    """The release tags the doctor (and the clash check) checks, in version order: the final releases, all of them or those from `since` on
+    ([release] milestones_from)."""
+    order = release_tags(tags)
     if not since:
         return order
     low = version_key(since)
-    return [t for t in order if version_key(t) and version_key(t) >= low]
+    return [t for t in order if version_key(t) >= low]
 
 
 MERGED_PR = re.compile(r"^Merge pull request #(\d+)\b")
@@ -127,15 +139,18 @@ def merged_prs(subjects):
     return sorted({int(m.group(1)) for s in subjects for m in [MERGED_PR.match(s or "")] if m})
 
 
-def release_issues(messages, bodies, production):
+def release_issues(messages, bodies, production, refs_close=False):
     """The issues a release closed: a closing keyword (`Closes #n`, ci.CLOSING_KEYWORD) in one of its commits' messages (GitHub closes those
-    when the commit reaches the default branch), or in the description of a pull request into `production` that its merge commits name.
-    `bodies`: {N: {body, base}}; a pull request into another branch closes nothing at its merge."""
+    when the commit reaches the default branch), or in the description of a pull request into `production` that its merge commits name;
+    with `refs_close` (`[release] close_on_release` and no `[deploy] command`: the release closes them, `saani merge`'s close step), also
+    the issues that description names with `refs` (ci.issues_named). `bodies`: {N: {body, base}}; another base closes nothing."""
     from . import ci
     found = {int(n) for text in messages for n in ci.CLOSING_KEYWORD.findall(text or "")}
     for n, pr in bodies.items():
         if (pr or {}).get("base") == production:
             found |= {int(x) for x in ci.CLOSING_KEYWORD.findall(pr.get("body") or "")}
+            if refs_close:
+                found |= set(ci.issues_named({"body": pr.get("body")}))
     return found - set(bodies)
 
 
@@ -151,9 +166,11 @@ def landings(found):
 
 def drift(tags, milestones, issues, landed, since=""):
     """The drift between the releases and the milestones, as findings [{text, fix}] (`fix` None: listed, for the owner):
-      - a release with no milestone of its name: fix ("rename", number, old, tag) when exactly one open milestone, not named after a release,
-        holds only issues closed in that release; else ("create", tag); then it is closed;
-      - a closed issue whose `Closes` landed in release X (`landed`) whose milestone is not X: ("move", n, X);
+      - a release with no milestone of its name: fix ("rename", number, old, tag) when exactly one open milestone titled like a version
+        (v1.2.3; never Later, Next or a sprint), not named after a release, holds only issues closed in that release; else ("create", tag);
+        then it is closed;
+      - a closed issue the release X closed (`landed`: `Closes`, and `refs` where the release closes them) whose milestone is not X:
+        ("move", n, X);
       - a release's milestone still open: ("close", tag) when it holds no open issue; else listed (an open milestone named after a release that
         exists, holding unreleased work: rename it or move them);
       - a release's closed milestone holding open issues: listed.
@@ -168,7 +185,7 @@ def drift(tags, milestones, issues, landed, since=""):
         fits = []
         for m in milestones or []:
             members = [n for n, i in issues.items() if i.get("milestone") == m.get("title")]
-            if (m.get("state") == "open" and m.get("title") not in every and members
+            if (m.get("state") == "open" and m.get("title") not in every and VERSION_TITLE.fullmatch(m.get("title") or "") and members
                     and all(issues[n].get("state") == "closed" and landed.get(n) == tag for n in members)):
                 fits.append(m)
         if len(fits) == 1 and fits[0]["title"] not in renamed:
@@ -181,7 +198,7 @@ def drift(tags, milestones, issues, landed, since=""):
         tag, issue = landed[n], issues.get(n) or {}
         now = issue.get("milestone")
         if tag in checked and issue.get("state") == "closed" and renamed.get(now, now) != tag:
-            out.append({"text": f"#{n} was closed in {tag} (its `Closes` landed there), yet its milestone is {now or 'none'}", "fix": ("move", n, tag)})
+            out.append({"text": f"#{n} was closed by the release {tag}, yet its milestone is {now or 'none'}", "fix": ("move", n, tag)})
     for tag in checked:
         m = find(milestones, tag)
         if not m:
@@ -199,15 +216,19 @@ def drift(tags, milestones, issues, landed, since=""):
     return out
 
 
-def render(findings, since="", unread=()):
-    """The doctor's section (text only)."""
+def render(findings, since="", unread=(), skipped=()):
+    """The doctor's section (text only). `unread`: the release tags git could not read; `skipped`: the release pull requests GitHub could
+    not give (their descriptions are not counted)."""
     where = f" (the releases from {since})" if since else ""
     head = f"releases and milestones{where}: "
     extra = [f"  - git could not read the release{'s' if len(unread) > 1 else ''} {', '.join(unread)}: the issues closed in "
              f"{'them' if len(unread) > 1 else 'it'} are not checked (git fetch --tags)"] if unread else []
+    extra += [f"  - the pull request{'s' if len(skipped) > 1 else ''} {', '.join(f'#{n}' for n in skipped)} could not be read: the issues "
+              f"{'their descriptions' if len(skipped) > 1 else 'its description'} closed are not checked"] if skipped else []
     if not findings:
         return head + "in line" + ("\n" + "\n".join(extra) if extra else "")
-    out = [head + f"{len(findings)} warning{'s' if len(findings) != 1 else ''} (not a profile problem; `saani doctor --fix` makes the safe moves):"]
+    out = [head + f"{len(findings)} warning{'s' if len(findings) != 1 else ''} (not a profile problem; the owner's `saani doctor "
+                  f"--fix-milestones` makes the safe moves):"]
     out += [f"  - {f['text']}" for f in findings] + extra
     return "\n".join(out)
 
@@ -262,9 +283,15 @@ def apply(io, findings, milestones, dry=False):
 # ---------------------------------------------------------------- the steps
 
 def check(io, tag=None):
-    """The milestones as they are; a SystemExit with the fix when an open one is named after a release that exists (`clash_text`)."""
+    """`saani release pr`: the milestones as they are; a SystemExit with the fix when an open one is named after a checked release that
+    exists (`clashes`, `clash_text`), or when the release `tag` itself exists (its milestone is never reopened or reused)."""
+    c = cfg()
     known = read_milestones(io)
-    found = clashes(known, read_releases(io))
+    tags = read_releases(io)
+    if tag and tag in tags:
+        raise SystemExit(f"the release {tag} already exists, so its milestone is never reopened or reused. next: bump the version in "
+                         f"{c.version_file} on {c.integration} (an issue, landed with saani land), then run this again")
+    found = clashes(known, tags, c.milestones_from)
     if found:
         raise SystemExit(clash_text(found, tag))
     return known
@@ -278,7 +305,8 @@ def moves(rows, closing, tag):
 
 
 def for_pull_request(io, known, tag, planned, dry=False):
-    """`saani release pr`: the milestone `tag` made ready (created when missing, reopened when closed: no release has it yet), then the issues
+    """`saani release pr`: the milestone `tag` made ready (created when missing, reopened when closed: `check` made sure no release has it),
+    then the issues
     of `planned` (`moves`) moved into it. Prints each step; a dry run writes nothing. A gh failure raises SystemExit."""
     m = find(known, tag)
     if m is None:
@@ -298,8 +326,9 @@ def for_pull_request(io, known, tag, planned, dry=False):
 
 def after_release(io, tag, numbers, only_closed=False, dry=False):
     """After the release `tag` (`saani merge`, `saani release create`): each issue of `numbers` in the milestone `tag` (created when missing;
-    a pull request is passed over; with `only_closed`, an open issue too), then the milestone closed. Prints what it does; a gh failure
-    raises SystemExit (the caller says what is done and what is left). Returns the open issues left in the milestone, named in a warning."""
+    a pull request is passed over; with `only_closed`, an open issue too; a number gh cannot read, a typo or a deleted issue, is skipped with a
+    warning), then the milestone closed. Prints what it does; any other gh failure raises SystemExit (the caller says what is done and what
+    is left). Returns the open issues left in the milestone, named in a warning."""
     c = cfg()
     m = find(read_milestones(io), tag)
     if m is None:
@@ -307,7 +336,11 @@ def after_release(io, tag, numbers, only_closed=False, dry=False):
         print(f"{'would create' if dry else 'created'} the milestone {tag}")
     numbers = sorted(set(numbers))
     for n in numbers:
-        info = io.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "state,milestone,url") or {}
+        try:
+            info = io.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "state,milestone,url") or {}
+        except (SystemExit, ValueError) as e:
+            print(f"warning: #{n} skipped, it cannot be read ({str(e).strip().splitlines()[-1] if str(e).strip() else type(e).__name__})")
+            continue
         now = (info.get("milestone") or {}).get("title")
         if "/pull/" in (info.get("url") or "") or (only_closed and info.get("state") != "CLOSED") or now == tag:
             continue
@@ -332,26 +365,34 @@ def read_pr(io, number):
 
 
 def release_contents(io, tags, since, git):
-    """([(tag, {issues it closed})] for the checked releases in version order; [the tags git could not read]). What git already knows: the
-    commits between each release's tag and the tag before it (by version), their messages, and the pull requests their merge commits name,
-    whose descriptions only are read from GitHub (`read_pr`). `git(*args)` gives the output or None; the tags are fetched first. A
-    pull request that cannot be read stops the check (SystemExit)."""
+    """([(tag, {issues it closed})] for the checked releases in version order, [the tags git could not read], [the pull requests that could
+    not be read]). What git already knows: the commits between each release's tag and the final release before it (by version) and their
+    messages; the first-parent merge commits of that range (the production branch's own line, so a pull request merged into the integration
+    branch is never read) name the release pull requests, whose descriptions only are read from GitHub (`read_pr`, one REST call each).
+    `git(*args)` gives the output or None; the tags are fetched first. A pull request that cannot be read is skipped and listed."""
     c = cfg()
-    order = sorted(set(tags), key=version_key)
+    order = release_tags(tags)
     checked = set(checked_tags(tags, since))
+    refs_close = bool(c.close_on_release and not c.deploy_command)
     git("fetch", "--quiet", "--tags", "origin")
-    found, unread = [], []
+    found, unread, skipped = [], [], []
     for i, tag in enumerate(order):
         if tag not in checked:
             continue
-        out = git("log", "--format=%s%x1f%B%x1e", f"refs/tags/{tag}", *([f"^refs/tags/{order[i - 1]}"] if i else []))
-        if out is None:
+        span = [f"refs/tags/{tag}", *([f"^refs/tags/{order[i - 1]}"] if i else [])]
+        out = git("log", "--format=%B%x1e", *span)
+        line = git("log", "--first-parent", "--merges", "--format=%s", *span) if out is not None else None
+        if out is None or line is None:
             unread.append(tag)
             continue
-        commits = [r.strip("\n").split("\x1f", 1) for r in out.split("\x1e") if r.strip()]
-        bodies = {n: read_pr(io, n) for n in merged_prs(s for s, *_ in commits)}
-        found.append((tag, release_issues([m[-1] for m in commits], bodies, c.production)))
-    return found, unread
+        bodies = {}
+        for n in merged_prs(line.splitlines()):
+            try:
+                bodies[n] = read_pr(io, n)
+            except (SystemExit, ValueError):
+                skipped.append(n)
+        found.append((tag, release_issues([m for m in out.split("\x1e") if m.strip()], bodies, c.production, refs_close) - set(skipped)))
+    return found, unread, skipped
 
 
 def read_drift(io, git=None):
@@ -364,13 +405,14 @@ def read_drift(io, git=None):
     raw = io.read("gh", "api", "--paginate", f"repos/{c.repo}/issues?state=all&per_page=100", "--jq",
                   ".[] | select(.pull_request | not) | {number, state, title, milestone: .milestone.title}")
     issues = {i["number"]: {"state": i.get("state"), "milestone": i.get("milestone"), "title": i.get("title")} for i in lines(raw)}
-    found, unread = release_contents(io, tags, c.milestones_from, git or notes.git)
-    return drift(tags, known, issues, landings(found), c.milestones_from), known, unread
+    found, unread, skipped = release_contents(io, tags, c.milestones_from, git or notes.git)
+    return drift(tags, known, issues, landings(found), c.milestones_from), known, unread, skipped
 
 
 def doctor(fix=False, dry=False, io=None, git=None):
     """`saani doctor`'s section on the releases and the milestones (a warning: it never changes the doctor's list or exit code); with `fix`
-    the safe moves (`apply`), a dry run printing them. A read that fails says so and checks nothing."""
+    (`--fix-milestones`, the owner's: never an auto run's) the safe moves (`apply`), a dry run printing them. A read that fails says so and
+    checks nothing."""
     c = cfg()
     if not c.version_file:
         print(f"\nreleases and milestones: not checked, {NO_VERSION.split(': ', 1)[1]}")
@@ -378,11 +420,11 @@ def doctor(fix=False, dry=False, io=None, git=None):
     from . import comments
     io = io or comments.Direct(dry)
     try:
-        findings, known, unread = read_drift(io, git)
+        findings, known, unread, skipped = read_drift(io, git)
     except (SystemExit, OSError, ValueError) as e:
         print(f"\nreleases and milestones: not checked, GitHub or git could not be read: {e}")
         return
-    print("\n" + render(findings, c.milestones_from, unread))
+    print("\n" + render(findings, c.milestones_from, unread, skipped))
     if not fix or not findings:
         return
     done, left = apply(io, findings, known, dry)

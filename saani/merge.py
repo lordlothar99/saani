@@ -149,6 +149,7 @@ def release_step(number, merge_sha, run=None):
     When a release was made, `run` is given and the project has no deploy, `[release] close_on_release` closes the issues it carries; then
     the release's milestone (`milestone_step`)."""
     if not cfg().version_file:
+        print(milestones.NO_VERSION)
         return 0, None
     if not merge_sha:
         print(f"no release made: GitHub names no merge commit for #{number} yet")
@@ -199,8 +200,8 @@ def milestone_clash(run):
     if not cfg().version_file:
         return None
     try:
-        found = milestones.clashes(milestones.read_milestones(run), milestones.read_releases(run))
-    except (SystemExit, OSError, ValueError) as e:
+        found = milestones.clashes(milestones.read_milestones(run), milestones.read_releases(run), cfg().milestones_from)
+    except Exception as e:                                       # any read failure: never a reason to block the merge
         print(f"could not check the milestones before the merge ({e}); the milestone step after the release reads them again")
         return None
     return milestones.clash_text(found) if found else None
@@ -242,6 +243,8 @@ def merge_it(args):
                 print("dry-run: and, with that release, the open issues it carries (named by the pull request or labelled in-main) are closed as completed")
             print("dry-run: and, with that release, the milestone v<version>: every issue the merge closes moved into it (made when missing), "
                   "then it is closed")
+        else:
+            print(f"dry-run: {milestones.NO_VERSION}")
         if args.deploy:
             print("dry-run: then the deploy" + ("" if deployer() else " (not available yet: saani/deploy.py is missing)")
                   + (" without its CI gate (--skip-ci)" if getattr(args, "skip_ci", None) is not None else ""))

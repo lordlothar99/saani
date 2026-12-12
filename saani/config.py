@@ -257,8 +257,8 @@ def from_toml(data, root, base=None):
     if not isinstance(flat.get("close_on_release", False), bool):
         raise SystemExit(f"{FILE}: [release] close_on_release must be true or false")
     since = flat.get("milestones_from", "")
-    if not isinstance(since, str) or (since and not re.fullmatch(r"v?\d+(\.\d+)*([-+.]?[0-9A-Za-z.+-]*)?", since)):
-        raise SystemExit(f'{FILE}: [release] milestones_from must be a release tag, e.g. "v1.4.4", or empty (every release)')
+    if not isinstance(since, str) or (since and not re.fullmatch(r"v?\d+\.\d+\.\d+", since)):
+        raise SystemExit(f'{FILE}: [release] milestones_from must be a release tag like "v1.2.3" (no pre-release), or empty (every release)')
     att = flat.get("ci_attempts", 3)
     if not isinstance(att, int) or isinstance(att, bool) or att < 1:
         raise SystemExit(f"{FILE}: [auto] ci_attempts must be a whole number, 1 or more")

@@ -15,7 +15,8 @@ probable place with a warning badge; this command and `saani status` read the sa
 Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
 has no row Saani reads, no Auto row, or an Auto value it cannot read; and one (`link_conflicts`) for an issue whose Parent or Blocked by row
 contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code. After them, the drift between the releases
-and the milestones (`releases`, saani/milestones.py), text only; `--fix` without issue numbers also makes its safe moves.
+and the milestones (`releases`, saani/milestones.py), text only; only the owner's `--fix-milestones` makes its safe moves (`--fix`, the
+auto run's step, never changes a milestone).
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
@@ -206,22 +207,25 @@ def status_line():
 
 def cmd_doctor(args):
     fix, why, numbers = (getattr(args, k, d) for k, d in (("fix", False), ("why", False), ("numbers", None)))
-    if getattr(args, "dry_run", False) and not fix:
-        raise SystemExit("saani doctor: --dry-run goes with --fix")
-    if args.json and (fix or why or numbers):
-        raise SystemExit("saani doctor: --json lists the issues; it does not go with --fix, --why or issue numbers")
+    fix_milestones, dry = bool(getattr(args, "fix_milestones", False)), bool(getattr(args, "dry_run", False))
+    if dry and not (fix or fix_milestones):
+        raise SystemExit("saani doctor: --dry-run goes with --fix or --fix-milestones")
+    if args.json and (fix or why or numbers or fix_milestones):
+        raise SystemExit("saani doctor: --json lists the issues; it does not go with --fix, --fix-milestones, --why or issue numbers")
+    if fix_milestones and numbers:
+        raise SystemExit("saani doctor: --fix-milestones works on the releases' milestones, not on issue numbers")
     if fix or why or numbers:                                 # the history of each issue, and with --fix its fix (saani/history.py)
         from . import history
         code = history.run(args)
-        if fix and not numbers:                               # the releases' milestones: the safe moves (the exit code stays the profile's)
-            releases(fix=True, dry=bool(getattr(args, "dry_run", False)))
+        if not numbers:                                       # the releases' milestones: reported; moved only with --fix-milestones
+            releases(fix=fix_milestones, dry=dry)
         return code
     rows = collect()
     print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else render(rows))
     if not args.json and getattr(rows, "warnings", None):      # after the list; the exit code stays the profile's
         print("\n" + render_warnings(rows.warnings))
     if not args.json:
-        releases()
+        releases(fix=fix_milestones, dry=dry)
     return 1 if rows else 0
 
 
@@ -243,7 +247,9 @@ def add_parsers(sub):
     p.add_argument("--json", action="store_true", help="print the list as JSON")
     p.add_argument("--why", action="store_true", help="say where each issue's path went wrong (its timeline, comments and git)")
     p.add_argument("--fix", action="store_true", help="set the labels and the status of each issue right, and comment what was changed and "
-                                                      "how to undo it (never reopens or closes an issue); without issue numbers, also align "
-                                                      "the releases' milestones (make, rename, move into, close; the rest is listed)")
-    p.add_argument("--dry-run", action="store_true", help="with --fix: print the commands and the comment, write nothing")
+                                                      "how to undo it (never reopens or closes an issue, never changes a milestone)")
+    p.add_argument("--fix-milestones", action="store_true", help="the owner's: align the releases' milestones with the releases (make or "
+                                                                 "rename the missing one, move the issues each release closed into it, close "
+                                                                 "it; the rest is listed); no issue numbers")
+    p.add_argument("--dry-run", action="store_true", help="with --fix or --fix-milestones: print the changes, write nothing")
     p.set_defaults(run=cmd_doctor)

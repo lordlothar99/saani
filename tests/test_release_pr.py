@@ -243,6 +243,21 @@ def test_an_open_milestone_named_after_a_release_that_exists_is_refused_with_the
     assert fake.writes() == []
 
 
+@pytest.mark.parametrize("state", ["closed", "open"])
+def test_the_milestone_of_a_version_already_released_is_never_reopened_or_reused(world, state):
+    fake = world(known=[{"number": 4, "title": "v1.3.0", "state": state}], releases=["v1.3.0"])
+    with pytest.raises(SystemExit) as e:
+        run()
+    assert "the release v1.3.0 already exists" in str(e.value) and "next: bump the version" in str(e.value)
+    assert fake.writes() == [] and fake.known[0]["state"] == state
+
+
+def test_an_open_milestone_of_an_older_unchecked_release_does_not_block(world):
+    fake = world(known=[{"number": 2, "title": "v1.0.0", "state": "open"}], releases=["v1.0.0"])
+    config.use(dataclasses.replace(config.current(), milestones_from="v1.2.0"))
+    assert run() == 0 and fake.moved == {1: 3}
+
+
 def test_a_closed_milestone_of_a_release_is_no_clash(world):
     fake = world(known=[{"number": 2, "title": "v1.2.0", "state": "closed"}], releases=["v1.2.0"])
     assert run() == 0 and fake.moved == {1: 3}
