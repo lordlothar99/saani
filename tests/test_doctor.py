@@ -317,6 +317,17 @@ def test_read_decides_the_statuses_as_the_pick_does_not_from_the_listed_issues(m
     assert [w["number"] for w in doctor.read().warnings] == [9]
 
 
+def test_the_profiles_place_an_issue_with_no_status_in_backlog_when_the_repo_has_statuses(monkeypatch):
+    """#196: the repo has statuses, no issue carries one yet: the doctor's profiles say Backlog (as the pick does), whatever the milestone."""
+    from saani import board_server, status
+    status._cache["acme/webshop"] = [{"id": "1", "name": "Todo", "category": "planned"}]
+    plain = {**issue(4), "milestone": "v1.0.0", "status": None}
+    board = board_server.build_board([plain], [], set(), [], [])
+    assert [(c["number"], c["place"], c["problems"]) for col in board for c in col["cards"]] == [(4, "backlog", [])]
+    assert doctor.scan(board) == []
+    assert board_server.repo_statuses([plain]) == (True, None)
+
+
 def test_the_warnings_follow_a_non_empty_profile_list_and_the_exit_code_is_the_profile_s(monkeypatch, capsys):
     rows = doctor.Rows([{"number": 7, "title": "t", "place": "citadel", "name": "The Citadel", "confidence": "probable", "problems": ["p"]}])
     rows.warnings = doctor.unreadable([{"id": "ready", "cards": [card(3)]}])

@@ -410,6 +410,8 @@ every 5 s, read-only.
   none of them), and **The Granary**, stage Todo (released: status Todo, or In progress / In review with nobody on it; an auto run takes
   it when it is ready). A repo without statuses (or `[status] enabled = "off"`) has the same two zones, filled as `saani status sync`
   would set them: a milestone is Todo, none is Backlog. The server decides it per card (`place`, from the one resolver; `queue` on a Ready card).
+  "A repo with statuses" is the pick's own answer (`status.available`, see "Issue statuses"), not whether a listed issue carries one: with
+  statuses on and none set yet, every issue with no status is in the Tents and The Granary is empty. `statuses` in `/api/state` says it.
   Between the **Proving Ground** (tests running now) and the **Caravan Depot** (on the integration branch), **The Loading Yard**, stage
   Ready to land, holds the work that only waits for `saani land`: a clean worktree, ahead of the integration branch, whose current tree has
   a green landing-tests result in the test queue (the one `saani land` reuses). A new commit changes the tree and sends it back to the
@@ -859,6 +861,7 @@ closes it (`Closes #n`) or the owner does (`refs`); a closed issue is never reop
 place for what may not be taken yet (an issue in Todo or In progress is taken when it is ready; an open issue still marked Done, Not planned or Duplicate is not). Statuses are matched by the names in `[status] names`, then by category (a renamed status still works). On a repo without
 statuses (`planningStatuses` is null), or with `[status] enabled = "off"`, no status is set: each step prints a one-line `status of #n unchanged (...)` instead, and Saani works from its labels alone.
 `gh` has no status flag yet: Saani reads and sets statuses with `gh api` (GraphQL `setIssueStatus`, the REST `status` field).
+Whether "the repo has statuses" is one answer everywhere (`status.has_statuses`, resting on `status.available` and its per-process cache: one call, never one per issue): the pick, `saani doctor`'s profiles and its warning, the map and the kanban. A repo with statuses turned on where no issue carries one yet has them: an issue with no status is in Backlog on the map and the kanban, whatever its milestone, as `saani auto pick` sees it ("no status (Backlog)"); The Granary stays empty until an issue is moved to Todo. If the statuses cannot be read, the map still serves: it falls back to whether a listed issue carries a status, and `/api/state` says so in `statuses.error` (not cached: the next refresh asks again).
 
 The `--dry-run` of `saani land`, `saani merge` and `saani deploy` (and of `saani comment` and `saani ci merged`) prints the status each
 issue would get (`dry-run: #12 status -> In review`) and sets nothing; the dry run of `merge` also prints which issues GitHub closes at the

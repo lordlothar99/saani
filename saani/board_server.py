@@ -483,10 +483,17 @@ def lifecycle(issue, open_numbers, today=None):
     return out
 
 
-def has_statuses(issues):
-    """True when the repo has GitHub issue statuses and Saani uses them: any listed issue carries one (the REST listing gives none on a repo
-    without), and `[status] enabled` is not off."""
-    return issue_status.enabled() and any(i.get("status") for i in issues)
+def repo_statuses(issues=()):
+    """(statuses_on, error): whether the repo has GitHub issue statuses and Saani uses them, the one answer of `status.has_statuses` (rests on
+    `status.available` and its per-process cache, as `saani auto pick` and `saani doctor` do): a repo with statuses where no issue carries one
+    yet has them on, so an issue with no status is in Backlog, as the pick sees it. No GitHub call per issue. When the statuses cannot be read,
+    the map still serves: the answer falls back to whether a listed issue carries a status, and `error` says why (None otherwise)."""
+    if not issue_status.enabled():
+        return False, None
+    try:
+        return issue_status.has_statuses(strict=True), None
+    except SystemExit as e:
+        return any(i.get("status") for i in issues), str(e)
 
 
 def queue_for(issue, statuses_on):
@@ -591,11 +598,12 @@ def build_kanban(board, landing=None, closed_milestones=(), releases=()):
     return {"columns": out, "pinned": sorted(pinned.values(), key=order)}
 
 
-def build_board(issues, worktrees, testing, sessions, runs, pr=None, settled=(), landed=(), on_main=None):
+def build_board(issues, worktrees, testing, sessions, runs, pr=None, settled=(), landed=(), on_main=None, statuses_on=None):
     """Columns of cards: each issue once, with its worktree, its agents, its test runs, what it needs from the owner and the prompt, and
     its place from the resolver (`place`, `confidence`, `agree`, `contradict`: saani/profile.py). `settled`: closed issues that are not
     placed, only counted for the release of their milestone (see `released_milestones`); `landed`: the issues commits `refs #n` name
-    between production and the integration branch (the git signal); `on_main`: the issues commits on production name (None: not read)."""
+    between production and the integration branch (the git signal); `on_main`: the issues commits on production name (None: not read);
+    `statuses_on`: the repo has statuses (None: `repo_statuses` answers)."""
     by_number = {}
     for i in issues:
         by_number.setdefault(i["number"], i)
@@ -609,7 +617,8 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, settled=(),
         if n:
             crew.setdefault(n, []).append(s)
     columns = {key: [] for key, _, _ in COLUMNS}
-    statuses_on = has_statuses(issues)
+    if statuses_on is None:
+        statuses_on = repo_statuses(issues)[0]
     on_dev = {cfg().labels["in_dev"], cfg().labels["in_main"]}      # a blocker that reached dev no longer blocks: its code is there
     open_numbers = {n for n, i in by_number.items() if i.get("state", "OPEN") == "OPEN" and not on_dev & set(i.get("labels") or [])}
     released = released_milestones(list(by_number.values()) + [i for i in settled if i["number"] not in by_number])
@@ -635,10 +644,11 @@ def build_board(issues, worktrees, testing, sessions, runs, pr=None, settled=(),
             for key, title, hint in COLUMNS]
 
 
-def off_map_problems(issues):
+def off_map_problems(issues, statuses_on=None):
     """The entries (as `doctor.scan` reads them) for the issues the map leaves out (an `idea` with no worktree) that still have a problem
-    of their profile, such as an `idea` carrying a stage label."""
-    statuses_on = has_statuses(issues)
+    of their profile, such as an `idea` carrying a stage label. `statuses_on`: as for `build_board`."""
+    if statuses_on is None:
+        statuses_on = repo_statuses(issues)[0]
     out = []
     for issue in issues:
         signals, found = place_of(issue, statuses_on=statuses_on)
@@ -1249,20 +1259,23 @@ def read_board(strict=False):
     closing = safe(lambda: cached("closing", 300, lambda: closing_issues(in_main)), default=set())
     closing = closing if isinstance(closing, set) else set()
     strips = {**strips, "hygiene": hygiene(iss.get("open", []), cfg().labels, closing)}
+    statuses_on, statuses_error = repo_statuses(iss.get("board", []))        # once for the board, the problems and the profile
     board = build_board(iss.get("board", []), trees, testing, crew, tst["runs"], (pr or {}).get("open"), iss.get("settled", []),
-                        None if strips.get("landed") is None else set(strips["landed"]), None if strips.get("on_main") is None else set(strips["on_main"]))
-    return {"board": board, "off": off_map_problems(iss.get("board", [])), "iss": iss, "strips": strips, "trees": trees, "land": land,
-            "crew": crew, "tst": tst, "m": m}
+                        None if strips.get("landed") is None else set(strips["landed"]), None if strips.get("on_main") is None else set(strips["on_main"]),
+                        statuses_on)
+    return {"board": board, "off": off_map_problems(iss.get("board", []), statuses_on), "iss": iss, "strips": strips, "trees": trees, "land": land,
+            "crew": crew, "tst": tst, "m": m, "statuses": {"on": bool(statuses_on), "error": statuses_error}}
 
 
 def state():
     got = read_board()
-    board, off, iss, strips, land, crew, tst, m = (got[k] for k in ("board", "off", "iss", "strips", "land", "crew", "tst", "m"))
+    board, off, iss, strips, land, crew, tst, m, statuses = (got[k] for k in ("board", "off", "iss", "strips", "land", "crew", "tst", "m", "statuses"))
     problems = doctor.scan(board, off)
     record = safe(releases, default=[])
     record = record if isinstance(record, list) else []
     return {"time": datetime.datetime.now().strftime("%H:%M:%S"), "project": safe(project_info, default={}),
-            "profile": safe(lambda: profile.describe(cfg(), has_statuses(iss.get("board", []))), default=None),
+            "profile": safe(lambda: profile.describe(cfg(), statuses["on"]), default=None),
+            "statuses": statuses,
             "projects": [{"repo": c.repo, "name": c.name, "slug": slug(c.repo), "waiting": safe(lambda c=c: waiting(c), default=0)}
                          for c in projects()],
             "milestones": strips.get("milestones", []), "closed_milestones": strips.get("closed_milestones", []),
