@@ -1046,7 +1046,8 @@ can receive an issue (saani/milestones.py).
   issues the release closed) is in the milestone `v<version>`, moved when it is not (one added to the pull request after `release pr`, say;
   the milestone is made when missing), then the milestone is closed. An open issue still in it is named in a warning (move it to the next
   milestone); an open "Live checks ..." issue is not, it stays there by design (The Far Outpost), here and in the doctor. An issue number
-  gh cannot read (a typo, a deleted or transferred issue) is skipped with a warning, here and in `release create`. A failure there never
+  that does not exist for gh (a typo, a deleted or transferred issue) is skipped with a warning, here and in `release create`; any other
+  failure to read it (an outage) fails the step, so a milestone is never closed with issues left out. A failure there never
   undoes the merge or the release: it prints a `next:` line (`saani release create v<version> --target <merge sha> --from-pr <N>`: on an
   existing release it only edits the notes, then does this step again) and exits 1, like the release step. Without `version_file`,
   `saani merge` (and its `--dry-run`) says there is no milestone step.

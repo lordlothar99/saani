@@ -201,7 +201,7 @@ def milestone_clash(run):
         return None
     try:
         found = milestones.clashes(milestones.read_milestones(run), milestones.read_releases(run), cfg().milestones_from)
-    except Exception as e:                                       # any read failure: never a reason to block the merge
+    except (SystemExit, Exception) as e:                         # any read failure (gh's is a SystemExit): never a reason to block the merge
         print(f"could not check the milestones before the merge ({e}); the milestone step after the release reads them again")
         return None
     return milestones.clash_text(found) if found else None

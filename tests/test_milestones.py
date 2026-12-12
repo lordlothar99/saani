@@ -456,3 +456,18 @@ def test_milestones_from_is_read_and_must_be_a_tag():
     for bad in ("latest", 144, "v1.4.4; rm", "v1.4", "v1.3.0-rc.1", "v1.3.0+build"):
         with pytest.raises(SystemExit, match="milestones_from must be a release tag"):
             config.from_toml({"release": {"milestones_from": bad}}, ".")
+
+
+def test_an_outage_while_moving_an_issue_fails_the_step_instead_of_skipping_it(monkeypatch):
+    class Down:
+        def json(self, *cmd):
+            if cmd[:3] == ("gh", "issue", "view"):
+                raise SystemExit(f"failed: gh issue view {cmd[3]}\nHTTP 502: Bad Gateway")
+            return []
+        def read(self, *cmd):
+            return ""
+        def write(self, *cmd):
+            raise AssertionError("nothing is written during an outage")
+    monkeypatch.setattr(milestones, "read_milestones", lambda io: [{"number": 7, "title": "v1.0.0", "state": "open"}])
+    with pytest.raises(SystemExit, match="502"):
+        milestones.after_release(Down(), "v1.0.0", [3])

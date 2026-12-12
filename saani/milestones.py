@@ -41,6 +41,9 @@ def lines(out):
 
 # ---------------------------------------------------------------- reading and writing GitHub
 
+MISSING = re.compile(r"could not resolve to an issue|not found|HTTP 404", re.I)   # gh's words for an issue that does not exist
+
+
 def read_milestones(io):
     """[{number, title, state}] of every milestone, open and closed."""
     return lines(io.read("gh", "api", "--paginate", f"repos/{cfg().repo}/milestones?state=all&per_page=100", "--jq",
@@ -339,6 +342,8 @@ def after_release(io, tag, numbers, only_closed=False, dry=False):
         try:
             info = io.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "state,milestone,url") or {}
         except (SystemExit, ValueError) as e:
+            if isinstance(e, SystemExit) and not MISSING.search(str(e)):
+                raise                                                   # an outage is not a missing issue: the step fails, its `next:` line says how to retry
             print(f"warning: #{n} skipped, it cannot be read ({str(e).strip().splitlines()[-1] if str(e).strip() else type(e).__name__})")
             continue
         now = (info.get("milestone") or {}).get("title")

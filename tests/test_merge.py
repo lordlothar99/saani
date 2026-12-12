@@ -494,7 +494,7 @@ def test_an_open_milestone_of_an_older_unchecked_release_does_not_block(released
     assert merge.run_command(args()) == 0
 
 
-@pytest.mark.parametrize("error", [KeyError("number"), TypeError("odd"), RuntimeError("gh")])
+@pytest.mark.parametrize("error", [KeyError("number"), TypeError("odd"), RuntimeError("gh"), SystemExit("failed: gh api repos/acme/webshop/milestones\nHTTP 502")])
 def test_any_error_reading_the_milestones_before_the_merge_never_blocks_it(released, monkeypatch, capsys, error):
     def boom(*cmd):
         raise error
