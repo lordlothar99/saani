@@ -240,7 +240,7 @@ def merge_it(args):
         if c.version_file:
             print(f"dry-run: then, when the pull request changes the version in {c.version_file}, the GitHub release v<version> with the notes of its issues")
             if c.close_on_release and not c.deploy_command:
-                print("dry-run: and, with that release, the open issues it carries (named by the pull request or labelled in-main) are closed as completed")
+                print("dry-run: and, with that release, the open issues it carries (named by the pull request or labelled in-main) are closed as completed, except a refs issue with work left (it stays open, no milestone)")
             print("dry-run: and, with that release, the milestone v<version>: every issue the merge closes moved into it (made when missing), "
                   "then it is closed")
         else:

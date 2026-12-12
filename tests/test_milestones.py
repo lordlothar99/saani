@@ -365,6 +365,16 @@ def test_with_close_on_release_and_no_deploy_a_refs_issue_counts_as_closed_by_th
     assert "#4 was closed" not in capsys.readouterr().out
 
 
+def test_with_close_on_release_a_refs_issue_left_open_with_work_left_is_not_expected_in_the_release_milestone(released, capsys):
+    """The merge leaves a refs issue with work left open and out of the milestone: the doctor says nothing of it."""
+    released.close_on_release = True
+    io = drifted()
+    io.issues[4] = ("OPEN", "Later")
+    milestones.doctor(io=io, git=git_with(RANGES))
+    out = capsys.readouterr().out
+    assert "#4" not in out.replace("#40", "")
+
+
 def test_the_doctor_fix_makes_the_safe_moves_and_a_dry_run_only_prints_them(released, capsys):
     io = drifted()
     git = git_with(RANGES)

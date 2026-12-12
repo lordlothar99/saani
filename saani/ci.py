@@ -609,8 +609,8 @@ def cmd_merged(run, number, cmd="ci merged"):
     if pr.get("state") != "MERGED":
         print(f"pull request #{number} is not merged: nothing to relabel")
         return 1
-    print_closing(pr, number)
-    relabel = c.ci_jobs.get("relabel", {})
+    print_closing(pr, number, run=run)
+    relabel =c.ci_jobs.get("relabel", {})
     states = {w["name"]: w["state"] for w in run.json("gh", "workflow", "list", "--repo", c.repo, "--all", "--json", "name,state") or []}
     if relabel.get("workflow") and states.get(relabel["workflow"]) == "active":
         ok = relabel_run_after_merge(run, relabel["workflow"], pr.get("mergedAt"))
@@ -727,9 +727,31 @@ def closing_summary(pr, number):
     return [n for n in named if n in closes], [n for n in named if n not in closes]
 
 
-def print_closing(pr, number, dry=False):
+def left_for_owner(run, n):
+    """True when issue `n` has work left (what `notes.closes` calls refs: no Auto yes, an owner part, an open sub-issue, no At a glance)."""
+    from . import notes
+    body = (run.json("gh", "issue", "view", str(n), "--repo", cfg().repo, "--json", "body") or {}).get("body")
+    summary = run.json("gh", "api", f"repos/{cfg().repo}/issues/{n}", "--jq", ".sub_issues_summary") or {}
+    open_sub = (summary.get("total") or 0) > (summary.get("completed") or 0)
+    return not notes.closes(body, open_sub)
+
+
+def released_split(run, kept):
+    """(closed by the release, left open) among the `refs` issues `kept`, for a project where `[release] close_on_release` is on and there is
+    no `[deploy] command`: the release closes the ones with nothing left (`notes.closes`) and leaves the others open. Otherwise ([], kept)."""
+    c = cfg()
+    if run is None or not kept or not c.close_on_release or c.deploy_command:
+        return [], list(kept)
+    stays = [n for n in kept if left_for_owner(run, n)]
+    return [n for n in kept if n not in stays], stays
+
+
+def print_closing(pr, number, dry=False, run=None):
     closed, kept = closing_summary(pr, number)
+    released, kept = released_split(run, kept)
     prefix = "dry-run: " if dry else ""
+    if released:
+        print(f"{prefix}closed by the release (refs, nothing left, close_on_release): " + ", ".join(f"#{n}" for n in released))
     if closed:
         print(f"{prefix}closed by GitHub at the merge (Closes): " + ", ".join(f"#{n}" for n in closed) + "; Saani does not close them by hand")
     described = {int(n) for n in CLOSING_KEYWORD.findall(pr.get("body") or "")}
@@ -823,9 +845,21 @@ def close_released(run, number, tag):
     dev, main = c.labels["in_dev"], c.labels["in_main"]
     pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "title,body,commits") or {}
     carried = set(issues_named(pr))
+    staying = set()
+    for n in sorted(carried - set(closes_named(pr)) - {number}):       # a refs issue with work left stays open (its in-dev goes, as for any released issue)
+        if left_for_owner(run, n):
+            staying.add(n)
     listed = run.json("gh", "issue", "list", "--repo", c.repo, "--state", "open", "--label", main, "--json", "number", "--limit", "200") or []
     carried |= {i["number"] for i in listed}
-    carried.discard(number)
+    carried -= staying | {number}
+    for n in sorted(staying):
+        info = run.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "labels,state") or {}
+        gone = [label for label in (dev, main) if label in [x["name"] for x in info.get("labels", [])]]
+        if info.get("state") == "OPEN" and gone:          # in-main too: it is what a later release would close the issue by
+            try:
+                run.write("gh", "issue", "edit", str(n), "--repo", c.repo, *[x for label in gone for x in ("--remove-label", label)])
+            except SystemExit as e:
+                print(e)
     for n in sorted(carried):
         info = run.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "labels,state") or {}
         have = [x["name"] for x in info.get("labels", [])]
@@ -849,7 +883,7 @@ def preview_status(run, number):
     each one that stays open would get (a closed issue is Done: GitHub sets it)."""
     c = cfg()
     pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "title,body,commits") or {}
-    print_closing(pr, number, dry=True)
+    print_closing(pr, number, dry=True, run=run)
     closes = set(closes_named(pr))
     dev, main = c.labels["in_dev"], c.labels["in_main"]
     for n in issues_named(pr):

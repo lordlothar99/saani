@@ -326,15 +326,22 @@ class CloseGh(FakeGh):
     """FakeGh that also answers what ci.close_released reads: the open in-main issues and each issue's labels and state."""
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self.labels = {5: ["in-main", "infra"], 6: ["in-dev"], 8: ["infra"], 9: ["in-main"]}
+        self.labels = {5: ["in-main", "infra"], 6: ["in-dev"], 8: ["in-dev"], 9: ["in-main"]}
         self.states = {5: "OPEN", 6: "OPEN", 8: "OPEN", 9: "CLOSED"}
+        glance = "## At a glance\n| Field | Value |\n|---|---|\n| Auto | {} |\n"
+        self.bodies = {6: glance.format("✅ Yes"), 8: glance.format("🟡 Partly") + "| Needs the owner | Yes |\n"}   # #8: work left
+        self.subs = {}                                                   # n -> sub_issues_summary
         self.pr["body"] = "Notes\n\nrefs #6, #8\n"
 
     def json(self, *cmd):
         if cmd[:3] == ("gh", "issue", "list"):
             return [{"number": 5}]
+        if cmd[:2] == ("gh", "api") and "/issues/" in cmd[2]:
+            return self.subs.get(int(cmd[2].rsplit("/", 1)[1]))
         if cmd[:3] == ("gh", "issue", "view"):
             n = int(cmd[3])
+            if cmd[-1] == "body":
+                return {"body": self.bodies.get(n)}
             return {"labels": [{"name": x} for x in self.labels[n]], "state": self.states[n]}
         return super().json(*cmd)
 
@@ -354,12 +361,48 @@ def closed(world):
 
 def test_a_release_closes_the_open_issues_it_carries(closing, capsys):
     assert merge.run_command(args()) == 0
-    assert closed(closing) == [5, 6]                                  # in-main (#5) and named by refs with a stage label (#6); #8 has none, #9 is closed
+    assert closed(closing) == [5, 6]                                  # in-main (#5) and named by refs, Auto yes (#6); #8 has work left, #9 is closed
     written = closing.gh.written
     assert ("gh", "issue", "close", "6", "--repo", "acme/webshop", "--reason", "completed") in written
     assert ("gh", "issue", "edit", "5", "--repo", "acme/webshop", "--remove-label", "in-main") in written
     assert any(c[:4] == ("gh", "issue", "comment", "5") and "v1.2.0" in c[-1] for c in written)
-    assert "#6: closed as completed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "#6: closed as completed" in out
+    assert ("gh", "issue", "edit", "8", "--repo", "acme/webshop", "--remove-label", "in-dev") in written     # released: in-dev off, no close
+    assert not any(c[:4] == ("gh", "issue", "comment", "8") for c in written)
+
+
+def test_a_refs_issue_with_an_open_sub_issue_stays_open_even_with_auto_yes(closing):
+    closing.gh.subs = {6: {"total": 2, "completed": 1}}
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == [5]
+
+
+def test_a_left_open_issue_is_not_moved_into_the_milestone(closing):
+    assert merge.run_command(args()) == 0
+    moved = sorted(int(c[4].rsplit("/", 1)[1]) for c in closing.gh.written if c[:4] == ("gh", "api", "-X", "PATCH") and "/issues/" in c[4])
+    assert 8 not in moved
+
+
+def test_a_dry_run_prints_the_same_split_before_the_merge(closing, capsys):
+    assert merge.run_command(args(dry=True)) == 0
+    out = capsys.readouterr().out
+    assert "dry-run: closed by the release (refs, nothing left, close_on_release): #6" in out
+    assert "dry-run: stay open for the owner (refs): #8" in out
+
+
+def test_after_the_merge_the_summary_is_the_same_split(closing, capsys):
+    ci.print_closing({"body": "refs #6, #8"}, 7, run=closing.gh)
+    out = capsys.readouterr().out
+    assert "closed by the release (refs, nothing left, close_on_release): #6" in out
+    assert "stay open for the owner (refs): #8" in out and "(refs): #6" not in out
+
+
+def test_without_the_setting_every_refs_issue_stays_open_as_before(closing, cfg, capsys):
+    cfg.close_on_release = False
+    assert merge.run_command(args(dry=True)) == 0
+    out = capsys.readouterr().out
+    assert "stay open for the owner (refs): #6, #8" in out and "closed by the release" not in out
 
 
 @pytest.mark.parametrize("setup", ["off", "deploy", "no release"])
