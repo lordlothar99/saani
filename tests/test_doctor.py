@@ -254,7 +254,29 @@ def test_an_auto_row_left_as_the_templates_text_is_no_fit_and_is_warned_about():
     assert parsed["auto"]["fit"] is None
     got = doctor.unreadable([{"id": "ready", "cards": [card(1, glance=parsed)]}])
     assert "Auto value cannot be read" in got[0]["warning"]
-    assert glance.parse(body.replace("✅ Yes / 🟡 Partly: ... / ⛔ No: ...", "🟡 Partly: x"))["auto"]["fit"] == "partly"
+    fit = lambda v: glance.parse(body.replace("✅ Yes / 🟡 Partly: ... / ⛔ No: ...", v))["auto"]["fit"]      # noqa: E731
+    assert fit("🟡 Partly: x") == "partly"
+    assert fit("⛔ No: waits for a ✅ from legal") == "no"          # a mark in the free text is only text: the owner's exclusion stands
+    assert fit("✅ Yes (not ⛔)") == "yes"
+    assert fit("🟡 Partly: the ⛔ part is X") == "partly"
+    assert fit("✅ Yes / 🟡 Partly: ... / ⛔ No: ...") is None
+
+
+def test_statuses_that_cannot_be_read_keep_the_profile_list_and_say_the_check_was_skipped(monkeypatch, capsys):
+    from saani import board_server, status
+    monkeypatch.setattr(doctor, "probe", lambda repo: None)
+    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": []})
+
+    def refuse(*a, **k):
+        raise SystemExit("could not read the repo's issue statuses: boom")
+    monkeypatch.setattr(status, "has_statuses", refuse)
+    rows = doctor.read()
+    assert list(rows) == [] and rows.warnings == [] and "At a glance: not checked, the repo's statuses could not be read" in rows.notes[0]
+    monkeypatch.setattr(doctor, "collect", lambda: rows)
+    monkeypatch.setattr(doctor, "releases", lambda **k: None)
+    assert doctor.cmd_doctor(type("A", (), {"json": False})()) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("every issue's profile is correct") and "At a glance: not checked" in out and "boom" in out
 
 
 def test_the_pick_and_the_doctor_share_the_answer_to_the_repo_has_statuses(monkeypatch):
@@ -311,5 +333,8 @@ def test_the_help_and_the_texts_about_the_doctor_say_it_prints_warnings():
     assert "warnings" in sub.choices["doctor"].format_help().replace("\n", " ")
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
-    for rel in ("docs/USAGE.md", "skills/doctor/SKILL.md"):
-        assert "warning" in (root / rel).read_text(encoding="utf-8")
+    usage = next(l for l in (root / "docs/USAGE.md").read_text(encoding="utf-8").splitlines() if l.startswith("| `saani doctor"))
+    assert "After the list it prints warnings" in usage and "At a glance" in usage
+    skill = (root / "skills/doctor/SKILL.md").read_text(encoding="utf-8")
+    assert "After the list the text output prints warnings" in skill and "At a glance" in skill
+    assert "At a glance" in sub.choices["doctor"].format_help().replace("\n", " ")

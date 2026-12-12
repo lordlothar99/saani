@@ -12,7 +12,7 @@ those into plain words, with the contradictions the owner named:
   - any other signal the place of the issue does not accept (the resolver's own contradiction, said as signal and place).
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
-Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo with a status; without statuses in the repo also Backlog)
+Beside the list, a warning (`unreadable`) for each issue an auto run could take (with statuses in the repo: Todo with a status; without: Todo and Backlog)
 whose At a glance table has no row Saani reads, no Auto row, or an Auto value it cannot read (the run takes it unless something else holds
 it back, flagged "no At a glance", and the release pull request gives `refs`); and one (`link_conflicts`) for an issue whose Parent or Blocked by row
 contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code. After them, the drift between the releases
@@ -105,14 +105,15 @@ class Rows(list):
     """The list of `collect`, with the warnings of the same read in `.warnings` (they are not profile problems: they never change the list
     or the exit code)."""
     warnings = ()
+    notes = ()                                            # a check that could not run (text only, like the warnings)
 
 
 def unreadable(board, statuses_on=True, c=None):
     """The warnings for the open issues an auto run could take (`auto.choose`) whose At a glance table has no row Saani reads, no Auto row, or
     an Auto value it cannot read (also one that names several of the fits: the template's text): [{number, title, warning}] by number.
-    Those are the issues in Todo; `statuses_on` is `status.has_statuses()`, the pick's own answer to "the repo has statuses": then only an
-    issue that carries a status (`choose` leaves one with none), when the repo has none `choose` applies no filter, so also those in
-    Backlog; never an issue labelled idea, answer or act (`choose` leaves them). Saani reads the issue's facts from that table (docs/SAANI.md,
+    Those are the issues in Todo; `statuses_on` is `status.has_statuses()`, which rests on `status.available` as the pick does: then only an
+    issue in Todo that carries a status (`choose` leaves one with none); when the repo has none `choose` applies no filter, so Todo and
+    Backlog, issues with no status included; never an issue labelled idea, answer or act (`choose` leaves them). Saani reads the issue's facts from that table (docs/SAANI.md,
     "The issue contract"); the warning says what the run does with the issue: unless something else holds it back (no Type, a blocker, the
     owner) it takes it, flagged "no At a glance", and the release pull request says `refs`, not `Closes`; it adds what else is missing (no Size
     row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
@@ -191,8 +192,12 @@ def read():
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
     # the pick's own answer to "the repo has statuses" (status.available, read once), not a guess from the listed issues
-    rows.warnings = sorted(unreadable(got["board"], status.has_statuses(strict=True)) + link_conflicts(got["board"]),
-                           key=lambda w: w["number"])
+    found = link_conflicts(got["board"])
+    try:
+        found += unreadable(got["board"], status.has_statuses(strict=True))
+    except SystemExit as e:                               # the statuses could not be read: the profile list stands, the At a glance check is skipped
+        rows.notes = [f"At a glance: not checked, the repo's statuses could not be read (saani doctor: {e})"]
+    rows.warnings = sorted(found, key=lambda w: w["number"])
     return rows
 
 
@@ -230,6 +235,8 @@ def cmd_doctor(args):
     print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else render(rows))
     if not args.json and getattr(rows, "warnings", None):      # after the list; the exit code stays the profile's
         print("\n" + render_warnings(rows.warnings))
+    if not args.json and getattr(rows, "notes", None):
+        print("\n" + "\n".join(rows.notes))
     if not args.json:
         releases(fix=fix_milestones, dry=dry)
     return 1 if rows else 0

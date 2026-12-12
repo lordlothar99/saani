@@ -71,8 +71,9 @@ def available(io=None, strict=False):
 
 
 def has_statuses(io=None, strict=False):
-    """True when the repo has statuses and Saani uses them (`available` is not None): the one answer to "the repo has statuses" that the pick
-    (`auto.choose`, which gets `available(strict=True)`) and `saani doctor` share. One call per process, never one per issue."""
+    """True when the repo has statuses and Saani uses them (`available` is not None): `saani doctor`'s answer to "the repo has statuses". The pick
+    (`auto.pick_statuses`, `available(strict=True)`) and this rest on the same `available` and its per-process cache: one call per process,
+    never one per issue."""
     return available(io, strict) is not None
 
 

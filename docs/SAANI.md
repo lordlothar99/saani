@@ -317,10 +317,12 @@ says "all clean" because it could not look). Exit code 0 when every profile is c
 
 Beside the list, `saani doctor` prints a **warning** (text output only; the `--json` list is unchanged) for each open issue an auto run could
 take (`auto.choose`) whose At a glance table has no row Saani reads, has no Auto row, or has an Auto value it cannot read (The issue
-contract, below; an Auto value that names several of ✅ / 🟡 / ⛔, the template's text left as it is, is no fit either). Those are the
-issues in Todo that carry a status; whether the repo has statuses is decided as the pick decides it (`status.has_statuses`, one call per run
-of the command, not one per issue), so a repo with statuses where no issue has one yet gets no warning on its Backlog (the pick leaves them:
-"no status (Backlog)"). When the repo has no statuses, `choose` applies no status or milestone filter, so also those in Backlog. An issue carrying the `idea`, answer (`help wanted`) or act (`owner-action`) label (the project's own names count) is never warned about (a run leaves it). The warning says what the
+contract, below; an Auto value that names several of ✅ / 🟡 / ⛔, the template's text left as it is, is no fit either; only marks listed as alternatives after a slash count, so "⛔ No: waits for a ✅ from legal" reads as no). Those are, in a repo with
+statuses, the issues in Todo that carry a status; in a repo without statuses (`choose` applies no status or milestone filter), the issues in
+Todo and in Backlog, with no status. Whether the repo has statuses rests on `status.available` and its per-process cache, which the pick
+reads too (one call per run of the command, not one per issue), so a repo with statuses where no issue has one yet gets no warning on its
+Backlog (the pick leaves them: "no status (Backlog)"). If the statuses cannot be read, the command still prints the profile list and says
+"At a glance: not checked" with the reason. An issue carrying the `idea`, answer (`help wanted`) or act (`owner-action`) label (the project's own names count) is never warned about (a run leaves it). The warning says what the
 run does: unless something else holds it back (no Type, a blocker, the owner), it takes the issue, flagged "no At a glance", and the release pull request gives it `refs`, not `Closes`; it adds "no Size
 row: the default models" only when there is no Size row, and "no Blocked by row: only GitHub's own blockers are read" only when there is no such row. A second
 warning names an open issue whose Parent or Blocked by row contradicts GitHub's own parent or open blockers (the Parent row names another
@@ -632,7 +634,7 @@ read, and what a missing one does (never a refusal: the feature is lost, quietly
 | The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md; `saani/review.py` `criteria_of`): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
 
 The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
-could take (Todo with a status; also Backlog when the repo has no statuses) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
+could take (with statuses: Todo with a status; without: Todo and Backlog) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
 and says what the run does without it; it also warns when a Parent or Blocked by row contradicts GitHub's own link (a different parent; open
 blockers in the row and on GitHub that are not the same issues). GitHub's links are read from the REST listing the pick and the map already
 make (`parent_issue_url`, `issue_dependencies_summary`), so a pick makes no more GitHub calls than before, except one per issue that has a

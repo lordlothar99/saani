@@ -15,8 +15,8 @@ argument-hint: "[--json] [--why] [--fix] [--fix-milestones] [--dry-run] [issue n
    Run `saani doctor --fix --dry-run [numbers]` to show what Saani would write; run `--fix` itself only when the owner asks. It sets labels
    and status only (never reopens or closes an issue, never changes a milestone) and comments the diagnosis, the change and how to undo
    it; an issue the order of trust cannot settle is left, with a question on it.
-3. After the list the text output prints warnings (they never change the exit code): an issue an auto run could take (Todo, with a
-   status) whose At a glance table Saani cannot read (no table, no Auto row, an unreadable Auto value; the run takes it unless something
+3. After the list the text output prints warnings (they never change the exit code): an issue an auto run could take (in a repo with
+   statuses: in Todo and carrying a status; without statuses: in Todo or Backlog) whose At a glance table Saani cannot read (no table, no Auto row, an unreadable Auto value; the run takes it unless something
    else holds it back, flagged "no At a glance", and the release pull request gives `refs`), and an At a glance Parent or Blocked by row that
    contradicts GitHub's own links. Show them with the list.
 4. The text output ends with the releases and milestones (with `[release] version_file`; from `[release] milestones_from`): each release
