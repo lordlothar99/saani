@@ -765,16 +765,18 @@ def release_due(pr):
 def released_split(run, kept, pr):
     """(closed by the release, left open) among the `refs` issues `kept`, when the release will close them (`release_due`): it closes the ones
     with nothing left (`work_left`) and leaves the others open; a number gh cannot find is dropped (warned), one it cannot read stays open.
-    Otherwise ([], kept)."""
+    Otherwise ([], kept). The third value is each issue's verdict ({} when no release is due), so a caller reads each issue once."""
     if run is None or not kept or not release_due(pr):
-        return [], list(kept)
+        return [], list(kept), {}
     state = {n: work_left(run, n) for n in kept}
-    return [n for n in kept if state[n] == "done"], [n for n in kept if state[n] in ("left", "unreadable")]
+    return [n for n in kept if state[n] == "done"], [n for n in kept if state[n] in ("left", "unreadable")], state
 
 
 def print_closing(pr, number, dry=False, run=None):
+    """Prints what the merge closes and what stays open; returns the verdict of each refs issue the release decides on (`released_split`).
+    After a merge of a version that already has a release (`ci merged` by hand), the summary is stale: no release is due."""
     closed, kept = closing_summary(pr, number)
-    released, kept = released_split(run, kept, pr)
+    released, kept, verdicts = released_split(run, kept, pr)
     prefix = "dry-run: " if dry else ""
     if released:
         print(f"{prefix}closed by the release (refs, nothing left, close_on_release): " + ", ".join(f"#{n}" for n in released))
@@ -787,6 +789,7 @@ def print_closing(pr, number, dry=False, run=None):
               + ", ".join(f"#{n} ({sha})" for n, sha in sorted(by_commit.items())) + "; check the commit means it")
     if kept:
         print(f"{prefix}stay open for the owner (refs): " + ", ".join(f"#{n}" for n in kept))
+    return verdicts
 
 
 def comment_in_pr(run, number, url=None):
@@ -863,7 +866,8 @@ def close_released(run, number, tag):
     open issues it carries with nothing left for the owner are finished. The candidates are the open issues the pull request names (`refs #n`)
     and the open ones labelled in-main (left by an earlier merge), each still carrying a stage label. One with nothing left (`work_left`) is
     closed as completed, loses in-dev and in-main, and gets a comment with the version; one with work left (Auto Partly, an owner part, an
-    open sub-issue) stays open, loses its stage labels (a later release would close it by in-main) and gets a stage comment. A number gh
+    open sub-issue) stays open and loses in-dev only: it keeps in-main (its profile is the Launch Pad), and a later release checks it
+    again and closes it once its work is done. A number gh
     cannot find, or one it cannot read, is warned and left alone. One whose write fails is printed and skipped: the merge and the release
     stand. Returns the numbers it closed (they go into the release's milestone, saani/milestones.py)."""
     c = cfg()
@@ -890,14 +894,13 @@ def close_released(run, number, tag):
         if info.get("state") != "OPEN" or not {dev, main} & set(have):
             continue
         gone = [label for label in (dev, main) if label in have]
-        if verdict == "left":                                 # work left for the owner: it stays open; in-main too, what a later release would close it by
-            print(f"#{n}: {', '.join(gone)} removed, left open (work left for the owner)")
-            try:
-                run.write("gh", "issue", "edit", str(n), "--repo", c.repo, *[x for label in gone for x in ("--remove-label", label)])
-                comments.try_post(n, "stage", {"From": "Launch Pad", "To": "Council Rock", "Why": f"released in {tag}, work left for the owner"},
-                                  io=run, labels=False, stage={"from": "pad", "to": "you", "labels": stagelog.signed(None, gone)}, cmd="merge")
-            except SystemExit as e:
-                print(e)
+        if verdict == "left":                                 # work left for the owner: it stays open, on main, not deployed: in-main stays (Launch Pad)
+            print(f"#{n}: left open (work left for the owner)" + (f", {dev} removed" if dev in have else "") + (f", stays {main}" if main in have else ""))
+            if dev in have:
+                try:
+                    run.write("gh", "issue", "edit", str(n), "--repo", c.repo, "--remove-label", dev)
+                except SystemExit as e:
+                    print(e)
             continue
         print(f"#{n}: closed as completed, {', '.join(gone)} removed (released in {tag}, nothing to deploy)")
         try:
@@ -916,12 +919,14 @@ def preview_status(run, number):
     each one that stays open would get (a closed issue is Done: GitHub sets it)."""
     c = cfg()
     pr = run.json("gh", "pr", "view", str(number), "--repo", c.repo, "--json", "title,body,commits") or {}
-    print_closing(pr, number, dry=True, run=run)
+    verdicts = print_closing(pr, number, dry=True, run=run) or {}          # each refs issue's verdict, read once
     closes = set(closes_named(pr))
-    kept_open = {n: True for n in released_split(run, closing_summary(pr, number)[1], pr)[1]} if release_due(pr) else {}
     dev, main = c.labels["in_dev"], c.labels["in_main"]
     for n in issues_named(pr):
         if n == number:
+            continue
+        if verdicts.get(n) == "unreadable":                         # warned once by print_closing
+            print(f"dry-run: #{n}: could not read, left as is")
             continue
         info = run.json("gh", "issue", "view", str(n), "--repo", c.repo, "--json", "labels") or {}
         have = {x["name"] for x in info.get("labels", [])}
@@ -933,8 +938,8 @@ def preview_status(run, number):
         else:
             if dev in have:
                 print(f"dry-run: #{n}: {dev} -> {main}")
-            if kept_open.get(n) and have & {dev, main}:
-                print(f"dry-run: #{n}: {main} removed, left open (work left for the owner)")
+            if verdicts.get(n) == "left" and have & {dev, main}:
+                print(f"dry-run: #{n}: left open (work left for the owner), stays {main}")
             status.advance(n, "review", run)
         mark = comments.machine_line("on-main", merge_stage(n, pr), "merge", n, run)
         if mark:

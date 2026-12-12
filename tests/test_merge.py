@@ -379,24 +379,38 @@ def test_a_release_closes_the_open_issues_it_carries(closing, capsys):
     out = capsys.readouterr().out
     assert "#6: closed as completed" in out
     assert ("gh", "issue", "edit", "8", "--repo", "acme/webshop", "--remove-label", "in-dev") in written     # released: in-dev off, no close
-    assert "#8: in-dev removed, left open (work left for the owner)" in out
-    stage = [c for c in written if c[:4] == ("gh", "issue", "comment", "8")]
-    assert len(stage) == 1 and "saani:stage" in stage[0][-1] and "labels=-in-dev" in stage[0][-1]       # the label change is recorded
+    assert "#8: left open (work left for the owner), in-dev removed" in out
+    assert not any(c[:4] == ("gh", "issue", "comment", "8") for c in written)         # no stage change is posted for it
 
 
-def test_a_left_open_issue_that_already_carried_in_main_loses_it_too(closing, capsys):
+def test_a_left_open_issue_that_already_carried_in_main_keeps_it(closing, capsys):
     closing.gh.labels[8] = ["in-main"]                                # the relabel after the merge had swapped in-dev for in-main
     assert merge.run_command(args()) == 0
-    assert ("gh", "issue", "edit", "8", "--repo", "acme/webshop", "--remove-label", "in-main") in closing.gh.written
+    assert not any(c[:3] == ("gh", "issue", "edit") and c[3] == "8" for c in closing.gh.written)     # nothing to change
     assert 8 not in closed(closing)
-    assert "#8: in-main removed, left open" in capsys.readouterr().out
+    assert "#8: left open (work left for the owner), stays in-main" in capsys.readouterr().out
 
 
-def test_an_in_main_issue_with_work_left_is_not_closed_either(closing):
+def test_an_in_main_issue_with_work_left_is_not_closed_either_and_keeps_in_main(closing):
     closing.gh.bodies[5] = closing.gh.glance.format("🟡 Partly")
     assert merge.run_command(args()) == 0
     assert closed(closing) == [6]
-    assert ("gh", "issue", "edit", "5", "--repo", "acme/webshop", "--remove-label", "in-main") in closing.gh.written
+    assert not any(c[:3] == ("gh", "issue", "edit") and c[3] == "5" for c in closing.gh.written)
+
+
+def test_a_later_release_closes_the_kept_in_main_issue_once_its_work_is_done(closing):
+    closing.gh.bodies[5] = closing.gh.glance.format("✅ Yes")           # the owner finished it
+    assert merge.run_command(args()) == 0
+    assert 5 in closed(closing)
+
+
+def test_a_left_open_issue_resolves_to_the_launch_pad_without_a_contradiction(cfg):
+    """Open, in-main, git on production, no worktree, status In review: the place the merge leaves it in."""
+    from saani import profile
+    signals = {"state": "open", "worktree": "none", "checks": "no", "need": "no", "status": "review", "git": "production",
+               "labels": "in_main", "pr": "not", "milestone": "no"}
+    got = profile.resolve(signals)
+    assert got.place == "pad" and got.contradict == ()
 
 
 def test_a_number_gh_cannot_find_is_skipped_and_the_others_still_close(closing, capsys):
@@ -432,7 +446,7 @@ def test_a_dry_run_prints_the_same_split_before_the_merge(closing, capsys):
     out = capsys.readouterr().out
     assert "dry-run: closed by the release (refs, nothing left, close_on_release): #6" in out
     assert "dry-run: stay open for the owner (refs): #8" in out
-    assert "dry-run: #8: in-main removed, left open (work left for the owner)" in out
+    assert "dry-run: #8: left open (work left for the owner), stays in-main" in out
 
 
 def test_after_the_merge_the_summary_is_the_same_split(closing, capsys):
@@ -466,6 +480,27 @@ def test_a_release_is_due_when_the_version_changes_and_has_no_release_yet(cfg, m
     assert merge.notes.release_due("dev", "dev") is False                 # the version does not change
     versions["dev"] = '__version__ = "9.9.9"'
     assert merge.notes.release_due("main", "dev") is False                # that release exists already
+
+
+def test_release_due_of_a_merged_pull_request_compares_the_merge_commit_with_its_parent(cfg, monkeypatch):
+    cfg.version_file, cfg.close_on_release = "pkg/__init__.py", True
+    asked = []
+    monkeypatch.setattr(merge.notes, "gh", lambda *a: asked.append(a) or "parent123\n")
+    monkeypatch.setattr(merge.notes, "release_due", lambda before, after: asked.append((before, after)) or True)
+    assert ci.release_due({"mergeCommit": {"oid": "m" * 40}}) is True
+    assert asked[0][:2] == ("api", "repos/acme/webshop/commits/" + "m" * 40) and asked[1] == ("parent123", "m" * 40)
+
+
+def test_the_dry_run_reads_each_issue_once_and_names_an_unreadable_one_left_as_is(closing, capsys):
+    closing.gh.fails[6] = "failed: gh issue view 6\nHTTP 502: Bad Gateway"
+    reads = []
+    real = closing.gh.json
+    closing.gh.json = lambda *cmd: reads.append(cmd) or real(*cmd)
+    assert merge.run_command(args(dry=True)) == 0
+    out = capsys.readouterr().out
+    assert out.count("warning: could not read #6") == 1
+    assert sum(1 for c in reads if c[:3] == ("gh", "api", "repos/acme/webshop/issues/8")) == 1
+    assert "dry-run: #6: could not read, left as is" in out
 
 
 def test_a_missing_number_is_skipped_and_an_outage_counts_as_staying_open_in_the_summary(closing, capsys):

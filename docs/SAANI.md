@@ -1041,11 +1041,13 @@ release: it prints "no release: v<x> already exists". With `[release] close_on_r
 deploy), a release the merge just made also closes the issues it carries: the open ones the pull request names with `refs #n` and the open ones
 labelled `in-main` (left by an earlier merge), each as completed, without `in-dev` and `in-main`, with a comment naming the version. A `refs`
 issue with work left (the rule of `Closes` / `refs` in the release pull request: Auto Partly, an owner part, an open sub-issue, no At a
-glance) is left open: no close, no milestone, its stage labels removed (a line and a stage comment say so). The merge (and `--dry-run`)
+glance) is left open: no close, no milestone, `in-dev` removed and `in-main` kept (it stays at the Launch Pad; a later release checks it again and
+closes it once its work is done); the merge prints a line for it, and posts no stage change. The merge (and `--dry-run`)
 prints one line for the refs issues the release closes (only when it will make a release: `version_file` set and its version changed) and
 one for those that stay open; a number gh cannot find is skipped with a warning, an issue it cannot read stays open (warned), and neither
 stops the other closes or the later steps. The `in-main` issues get the same check. The doctor does not expect an open issue, nor one the
-release did not close, in the release's milestone. No release, no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
+release did not close, in the release's milestone. `saani ci merged` run by hand after the release exists prints the unchanged summary (no
+release is due any more). No release, no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
 stays done: `saani merge` prints a `next:` line with the `saani release create <version> --target <sha> --from-pr <N>` to run by hand, and
 exits 1; with `--deploy` the deploy still runs and the `next:` line is printed again as the last line. The version is read from the first
 line that starts with `version` or `__version__` (the key quoted or not, then `=` or `:` and a quoted value: `__version__ = "1.2.0"`,
