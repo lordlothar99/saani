@@ -631,7 +631,7 @@ read, and what a missing one does (never a refusal: the feature is lost, quietly
 | Parent | GitHub's own sub-issue parent, else the row **Parent** (`#n`) | `saani/native.py`, `glance.merge` (GitHub's parent wins, the row is the fallback); nothing acts on the parent yet (the map does not show it) | Nothing changes. The native sub-issue link is also what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`). `saani doctor` warns when the row names another issue than GitHub's parent |
 | The files it touches | paths between backticks anywhere in the body (`saani/core.py`; a folder such as `docs/` does not count) | `auto.issue_paths`, the overlap check of `choose` | An issue that names no path never waits on overlap |
 | The result | section `## Result`, one sentence | `saani/notes.py` (the release notes) | The release notes use the issue's title alone |
-| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md; `saani/review.py` `criteria_of`): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
+| The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md); the verdicts are read by the owner and the auto skill (nothing in `saani land` reads them yet): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
 
 The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
 could take (with statuses: Todo with a status; without: Todo and Backlog) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
@@ -818,7 +818,11 @@ Criteria verdicts: the reviewer of an issue's worktree also hands back each acce
 field `Criteria` (`<n> met, <n> not met, <n> uncertain`, or `none` for an issue without acceptance criteria; another value is refused) and
 the text (`--body-file`) with the verdict of each criterion. That comment is the verdict, not the start of a review: it records no
 `Reviewed commit` and no `Diff hash` (the key `Criteria` is read in any case), so the review cache and the review rounds counted per
-issue (`saani kpis`) see one record per review. The boxes in the issue body stay as they are: the comment is the record.
+issue (`saani kpis`) see one record per review. It prints no `reviewer model:` line and makes no `issue_state` read of its own (the status reads of `post`, the machine line and the status advance, are as for every comment). A second `Criteria`
+key (in any case) is refused: the comment records exactly the reviewer's one line. Who reads the verdicts today: the owner, and the auto
+skill, which sends an unmet criterion back to the coder before landing; `saani land` does not read them. `saani/review.py` `criteria_of`
+(the verdict of the latest review only: None when a review started after the last verdict) is there for a later check, wired into nothing.
+The boxes in the issue body stay as they are: the comment is the record.
 
 ### Status comments
 `saani comment <n> <kind>` writes a comment in the shape of `.github/COMMENT_KINDS.md` (heading, `--field KEY=VALUE` as a one-row table,

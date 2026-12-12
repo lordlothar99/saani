@@ -40,7 +40,8 @@ boxes say) and hand back each one, as written, with a verdict: **met** (where: f
 is missing) or **uncertain** (it cannot be judged from the diff: a live check, a decision, a state outside the code; say what would settle
 it). Judge the code, tests and documents as they are in the worktree, not the coder's word. Close with the counts in one line, `Criteria:
 <n> met, <n> not met, <n> uncertain`, which the main session records on the issue. An issue with no acceptance criteria: say "no
-acceptance criteria" and go on with the findings. A re-review judges every criterion again, not only those the new commits touch. An
+acceptance criteria", close with the line `Criteria: none` (never `0 met, 0 not met, 0 uncertain`) and go on with the findings.
+Give that one line only once, as the last line of your report. A re-review judges every criterion again, not only those the new commits touch. An
 unmet criterion is a finding like a defect: it goes back to the coder.
 
 ## Release mode
