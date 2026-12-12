@@ -126,7 +126,7 @@ def unreadable(board, statuses_on=True, c=None):
                    else "its Auto value cannot be read")
             more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: no blockers read")) if row not in g]
             out.append({"number": card["number"], "title": card.get("title", ""),
-                        "warning": f"{why}: an auto run still takes it, flagged \"no At a glance\", and the release pull request gives it `refs`, "
+                        "warning": f"{why}: unless something else holds it back (no Type, a blocker, the owner), an auto run takes it, flagged \"no At a glance\", and the release pull request gives it `refs`, "
                                    f"not `Closes`" + "".join(f"; {t}" for t in more)})
     return sorted(out, key=lambda w: w["number"])
 

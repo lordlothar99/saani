@@ -57,10 +57,10 @@ not trusted yet). `saani status` warns, with the exact line, when the worktrees 
 name the worktree (`git -C`, `saani test --worktree`, `saani land --worktree`).
 
 **6. Your issues.** Saani reads a small contract from an issue (docs/SAANI.md, "The issue contract": fit for an auto run, blocked by,
-needs the owner, size, parent, the result, the acceptance criteria), and a project writes its issues in its own templates
+needs the owner, size, parent, deploy, the paths named between backticks, the result, the acceptance criteria), and a project writes its issues in its own templates
 (`.github/ISSUE_TEMPLATE/`). Copy Saani's [feature](../.github/ISSUE_TEMPLATE/feature.md), [task](../.github/ISSUE_TEMPLATE/task.md) and
 [bug](../.github/ISSUE_TEMPLATE/bug.md) templates as a start, or keep your own and give them the contract's facts. What is missing
-only costs a feature (no Size: the run's default models; no blockers read), never a refusal; `saani doctor` warns about an issue in Todo
-without the At a glance table or its Auto row.
+only costs a feature (no Size: the run's default models; no blockers read), never a refusal; `saani doctor` warns about an issue in Todo (and in
+Backlog when the repo has no statuses) whose Auto row is missing or cannot be read.
 
 Next: [USAGE.md](USAGE.md), the auto run and the commands.
