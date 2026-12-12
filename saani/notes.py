@@ -14,7 +14,7 @@ import tempfile
 
 import argparse
 
-from . import comments, config, glance, kpis, milestones
+from . import comments, config, core, glance, kpis, milestones
 
 VERSION = re.compile(r"""^\s*["']?(?:__version__|version)["']?\s*[:=]\s*["']([^"']+)["']""", re.I | re.M)
 GH_TIMEOUT = 60
@@ -206,8 +206,10 @@ def is_merge_subject(subject):
 def pr_commits(pr):
     """The non-merge commits of a pull request (`gh pr view --json commits`), oldest first: [{"sha", "subject", "message"}].
     A merge is known by git when the commit is local, else by git's own subject ("Merge ...")."""
-    commits = [{"sha": m.get("oid") or "", "subject": m.get("messageHeadline", ""), "message": f"{m.get('messageHeadline', '')}\n{m.get('messageBody', '')}"}
-               for m in pr.get("commits", [])]
+    commits = []
+    for m in pr.get("commits", []):
+        message = core.commit_message(m)                   # a headline GitHub cut is joined back first (#198)
+        commits.append({"sha": m.get("oid") or "", "subject": message.split("\n", 1)[0], "message": message})
     merges = set()
     shas = [c["sha"] for c in commits if c["sha"]]
     for i in range(0, len(shas), 50):                                # in chunks: a long command line fails on Windows
@@ -285,7 +287,7 @@ def collect(args):
     pr = None
     if args.pr is not None:
         pr = gh_json("pr", "view", str(args.pr), "--repo", c.repo, "--json", "body,commits") or {}
-        text = [pr.get("body") or ""] + [f"{m.get('messageHeadline', '')}\n{m.get('messageBody', '')}" for m in pr.get("commits", [])]
+        text = [pr.get("body") or ""] + [core.commit_message(m) for m in pr.get("commits", [])]
         numbers = sorted({n for t in text for n in kpis.issues_in(t)})
         rows = issue_rows(numbers=numbers, short=short)
         heading = f"Release notes: pull request #{args.pr}"

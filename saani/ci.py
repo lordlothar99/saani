@@ -671,7 +671,7 @@ def issues_named(pr):
     (any case; `refs #12, #13` names both). Free text (release notes, a quoted title or Result) names nothing, even with a `#n` in it."""
     texts = [pr.get("title") or "", pr.get("body") or ""]
     for commit in pr.get("commits") or []:
-        texts += [commit.get("messageHeadline") or "", commit.get("messageBody") or ""]
+        texts.append(core.commit_message(commit))         # a headline GitHub cut is joined back first (#198)
     found = set()
     for group in NAMING_FORM.findall("\n".join(texts)):
         found.update(int(n) for n in re.findall(r"#(\d+)", group))
@@ -686,7 +686,7 @@ def closes_by_commit(pr):
     default branch, even with the keyword and the number on two lines (#182). The first commit that closes an issue is named."""
     found = {}
     for commit in pr.get("commits") or []:
-        text = (commit.get("messageHeadline") or "") + "\n" + (commit.get("messageBody") or "")
+        text = core.commit_message(commit)
         for n in CLOSING_KEYWORD.findall(text):
             found.setdefault(int(n), (commit.get("oid") or "")[:7])
     return found
