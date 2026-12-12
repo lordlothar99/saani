@@ -22,5 +22,8 @@ One sentence the owner can check.
 ## Acceptance criteria
 - [ ] 
 
+## Way
+1. The approach, in steps.
+
 ## Links
 - 

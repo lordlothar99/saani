@@ -83,7 +83,7 @@ PLANNED_ROLES = [
     ("Coder", "Sonnet or Opus", "writes the change for one issue in its own worktree"),
     ("Tester", "Haiku", "runs the tests and says what a failure means"),
     ("Reviewer", "Opus", "reviews the diff with fresh eyes, never the coder's reasoning"),
-    ("Planner", "Sonnet", "writes the plan in GitHub: body, Type, sub-issues, questions"),
+    ("Planner", "Sonnet", "writes the issue as a target state in GitHub, in the project's own template: body, Type, sub-issues, questions"),
     ("Designer", "Sonnet", "keeps the UI and its Design artifact in step"),
     ("Researcher", "Sonnet", "reads docs and code, brings back the answer"),
     ("Sentinel", "Sonnet", "server diagnostics with a read-only key"),

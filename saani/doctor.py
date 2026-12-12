@@ -12,6 +12,8 @@ those into plain words, with the contradictions the owner named:
   - any other signal the place of the issue does not accept (the resolver's own contradiction, said as signal and place).
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
+Beside the list, a warning (`unreadable`) for each issue in Todo whose At a glance table is missing or has no Auto row; it never changes the
+list or the exit code.
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
@@ -95,6 +97,40 @@ def render(rows):
     return "\n".join(lines)
 
 
+class Rows(list):
+    """The list of `collect`, with the warnings of the same read in `.warnings` (they are not profile problems: they never change the list
+    or the exit code)."""
+    warnings = ()
+
+
+def unreadable(board):
+    """The warnings for the open issues of the Todo place (an auto run's next picks; without statuses, the ready ones with a milestone) whose
+    At a glance table is missing, or has no Auto row: [{number, title, warning}] by number. Saani reads the issue's facts from that table
+    (docs/SAANI.md, "The issue contract"); without it, the issue is still eligible for an auto run (the move to Todo is the gate), with the
+    default models and no blockers read. A warning, never a refusal. Pure: `board` is the board's columns (each card carries `glance`)."""
+    out = []
+    for column in board:
+        for card in column["cards"]:
+            if card.get("place") != "todo" or card.get("state", "OPEN") != "OPEN":
+                continue
+            g = card.get("glance") or {}
+            if "auto" in g:
+                continue
+            why = "its At a glance table has no Auto row" if g else "it has no At a glance table"
+            out.append({"number": card["number"], "title": card.get("title", ""),
+                        "warning": f"{why}: an auto run still takes it, with the default models (no Size) and no blockers read"})
+    return sorted(out, key=lambda w: w["number"])
+
+
+def render_warnings(warnings):
+    """The warnings as the command prints them (empty text for none)."""
+    if not warnings:
+        return ""
+    lines = [f"{len(warnings)} warning{'s' if len(warnings) != 1 else ''} (not a profile problem):"]
+    lines += [f"#{w['number']} {w['title']}: {w['warning']}" for w in warnings]
+    return "\n".join(lines)
+
+
 def probe(repo):
     """Stops the command with gh's own message when GitHub cannot be read: the board reads a refused call as no issues, and `saani doctor`
     must never say every profile is correct because it could not look."""
@@ -108,11 +144,19 @@ def probe(repo):
 
 
 def collect():
-    """The issues with an incorrect profile now: the board's issues read once from GitHub, like the map (a gh failure stops the command)."""
+    """The issues with an incorrect profile now (`read`), the warnings of the same read in `.warnings`."""
+    return read()
+
+
+def read():
+    """The board's issues read once from GitHub, like the map (a gh failure stops the command): the issues with an incorrect profile, and
+    the warnings (`unreadable`) of the same read."""
     from . import board_server
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
-    return scan(got["board"], got["off"])
+    rows = Rows(scan(got["board"], got["off"]))
+    rows.warnings = unreadable(got["board"])
+    return rows
 
 
 def summary(rows):
@@ -141,6 +185,8 @@ def cmd_doctor(args):
         return history.run(args)
     rows = collect()
     print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else render(rows))
+    if not args.json and getattr(rows, "warnings", None):      # after the list; the exit code stays the profile's
+        print("\n" + render_warnings(rows.warnings))
     return 1 if rows else 0
 
 
