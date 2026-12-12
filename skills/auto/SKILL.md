@@ -5,7 +5,7 @@ description: Run a Saani auto run (Claude Code works for hours on the open GitHu
 
 # /saani:auto: a Saani auto run
 
-**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--model <model>` if they typed it (`away` only), `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
+**Arguments:** `$ARGUMENTS`. A sub-mode first, then `--keep-on` if the owner typed it, `--model <model>`, `--effort <level>` or `--autocompact <auto|tokens>` if they typed them (`away` only), `--no-review` if they typed it (skips the Backlog review, step 1b of "Before the run"; `--wait` is not an option here: it is refused), then issue numbers (with or without `#`,
 separated by spaces or commas: only those issues; none: a full run). The run is switched off by itself when it is done; `--keep-on` is the
 **keep-on mode** (section "Keep-on mode"): the run stays on and takes new eligible issues when its list is empty (`/saani:auto away --keep-on`,
 `/saani:auto here --keep-on`).
@@ -36,10 +36,10 @@ the owner answers the prompts. Then "The run" in this session; ask whenever an a
 recommendation.
 
 **Away:** "Before the run" steps 0 to 3 here, then start the headless session, alone, from the project's main folder:
-`saani auto away --id <id> --folder <run folder> [--only <issue numbers>] [--deploy] [--keep-on] [--model <model>]` (`--deploy` only if the owner said, in
+`saani auto away --id <id> --folder <run folder> [--only <issue numbers>] [--deploy] [--keep-on] [--model <model>] [--effort <level>] [--autocompact <auto|tokens>]` (`--deploy` only if the owner said, in
 their own words, that the run may deploy; `--keep-on` only if the owner typed it; `--model <model>` only if the owner typed it as
 `/saani:auto away --model <model>`, an alias `sonnet`, `opus`, `haiku` or a full id `claude-...`, passed through as typed: without it the
-run uses `[auto] model` of `saani.toml`, and without that the machine's default, and the lines `saani auto away` prints say which). It starts a small watcher, detached, which runs the
+run uses `[auto] model` of `saani.toml`, and without that the machine's default, and the lines `saani auto away` prints say which; `--effort` and `--autocompact` the same way, only if the owner typed them, over `[auto] effort` and `[auto] autocompact`). It starts a small watcher, detached, which runs the
 headless session and, when the session ends (done, stopped or failed), switches the run off by itself and logs it.
 It prints the id, the log (`build/saani-auto-<id>.log`), how to follow the run and how it ends: give the owner those lines, and stop.
 This session stays in present mode. If it exits 2 (no `claude` on the PATH, or the session could not start), give the owner the command
@@ -126,7 +126,7 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
 
      | Size | Coder | Reviewer |
      |---|---|---|
-     | S | sonnet, effort low | sonnet |
+     | S | haiku, effort low (a trial, docs/SAANI.md "Models and cost") | sonnet |
      | M | sonnet | opus |
      | L (or label `hard`, `security`) | opus | opus, effort high |
      | none (`null`) | sonnet | opus |

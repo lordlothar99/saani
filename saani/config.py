@@ -66,7 +66,9 @@ class Config:
     ci_attempts: int = 3                         # an auto run: the most `saani ci pr` rounds (fix, land, again) before it leaves the pull request open
     keep_on_quiet_minutes: float = 60            # an auto run started with --keep-on: the quiet time (nothing running, nothing eligible) that ends it
     model: str = ""                              # an away run's main session: sonnet, opus, haiku or a full id `claude-...`; empty = no --model (the machine's default)
-    reference_clones: tuple = ()                 # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
+    effort: str = ""                             # an away run's main session: low, medium, high, xhigh or max; empty = no --effort
+    autocompact: str = ""                        # an away run's main session: `auto` or a token count of 100000 or more (as text); empty = no --autocompact
+    reference_clones: tuple = ()               # an auto run reads these clones' code at a tag, never changes them (relative to the main checkout)
     not_secret: tuple = ()                       # an auto run: path patterns (relative to a checkout) the guard's "secret"/"token" name rule skips (#189)
     reference_clone_problems: dict = dataclasses.field(default_factory=dict)   # clone -> why git could not read it (set when read)
     ci_where: str = "cloud"                      # where the CI runs: "cloud" (GitHub, the PC as fallback) or "local" (always the PC)
@@ -150,6 +152,8 @@ FOLDER_KEYS = ("work", "deploy", "auto")                     # [board] folders: 
 RENAMED_FOLDERS = {"longrun": "auto"}                       # old keys, refused with the new name
 RENAMED_TESTS = {"tier1": "landing"}                        # old [tests] keys, still read, with a message naming the new one
 MODEL_ALIASES = ("sonnet", "opus", "haiku")                  # [auto] model / --model: an alias, or a full id starting `claude-`
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")      # [auto] effort / --effort: what `claude --effort` takes
+AUTOCOMPACT_MIN = 100_000                                      # [auto] autocompact / --autocompact: `auto`, or at least this many tokens
 _warned = set()
 
 
@@ -165,6 +169,32 @@ def check_model(value, where):
         return value
     raise SystemExit(f"{where} must be {', '.join(MODEL_ALIASES)} or a full model id starting with `claude-` (not {value!r}); "
                      "empty or missing: no --model, the machine's default")
+
+
+def check_effort(value, where):
+    """The effort of an away run's main session, checked: one of EFFORT_LEVELS, or empty (no --effort)."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return ""
+    if isinstance(value, str) and value in EFFORT_LEVELS:
+        return value
+    raise SystemExit(f"{where} must be {', '.join(EFFORT_LEVELS)} (not {value!r}); empty or missing: no --effort, the machine's default")
+
+
+def check_autocompact(value, where):
+    """The auto-compact window of an away run's main session, checked: `auto`, or a whole number of tokens, at least
+    AUTOCOMPACT_MIN (a number or a string of digits), returned as a string; empty: no --autocompact."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return ""
+    if value == "auto":
+        return "auto"
+    if isinstance(value, bool):
+        pass
+    elif isinstance(value, int) and value >= AUTOCOMPACT_MIN:
+        return str(value)
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value) and int(value) >= AUTOCOMPACT_MIN:
+        return str(int(value))
+    raise SystemExit(f"{where} must be `auto` or a whole number of tokens, {AUTOCOMPACT_MIN} or more (not {value!r}); "
+                     "empty or missing: no --autocompact, the machine's default")
 
 
 def warn(message):
@@ -193,7 +223,7 @@ def from_toml(data, root, base=None):
             ("deploy", "timeout_minutes"): "deploy_timeout_minutes", ("deploy", "environment"): "deploy_environment", ("deploy", "ci_deploy_jobs"): "deploy_ci_jobs", ("deploy", "folder"): "deploy_folder", ("board", "folders"): "folders", ("board", "session_match"): "session_match", ("board", "port"): "board_port",
             ("ci", "where"): "ci_where", ("ci", "workflow"): "ci_workflow", ("ci", "free_minutes"): "ci_free_minutes", ("ci", "reserve_minutes"): "ci_reserve_minutes",
             ("ci", "pace_slack"): "ci_pace_slack", ("ci", "status_context"): "ci_status_context", ("ci", "jobs"): "ci_jobs",
-            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("release", "milestones_from"): "milestones_from",("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "not_secret"): "not_secret", ("auto", "model"): "model", ("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
+            ("release", "version_file"): "version_file", ("release", "close_on_release"): "close_on_release", ("release", "milestones_from"): "milestones_from",("auto", "parallel"): "parallel", ("auto", "ci_attempts"): "ci_attempts", ("auto", "keep_on_quiet_minutes"): "keep_on_quiet_minutes", ("auto", "reference_clones"): "reference_clones", ("auto", "not_secret"): "not_secret", ("auto", "model"): "model", ("auto", "effort"): "effort", ("auto", "autocompact"): "autocompact",("ci", "relabel"): "relabel", ("review", "always_whole"): "review_whole", ("hints",): "hints",
             **{("sentinel", k): f"sentinel_{k}" for k in SENTINEL_KEYS}}
     for table, values in data.items():
         if table == "hints":
@@ -267,6 +297,10 @@ def from_toml(data, root, base=None):
         raise SystemExit(f"{FILE}: [auto] keep_on_quiet_minutes must be a number of minutes, more than 0")
     if "model" in flat:
         flat["model"] = check_model(flat["model"], f"{FILE}: [auto] model")
+    if "effort" in flat:
+        flat["effort"] = check_effort(flat["effort"], f"{FILE}: [auto] effort")
+    if "autocompact" in flat:
+        flat["autocompact"] = check_autocompact(flat["autocompact"], f"{FILE}: [auto] autocompact")
     clones = flat.get("reference_clones", [])
     if not isinstance(clones, list) or not all(isinstance(c, str) and c.strip() for c in clones):
         raise SystemExit(f'{FILE}: [auto] reference_clones must be a list of folders, e.g. ["../upstream-lib"]')

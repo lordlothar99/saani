@@ -989,6 +989,83 @@ def test_the_model_is_one_argv_in_away_watch_and_by_hand_and_none_means_no_flag(
     assert "--model" not in auto.watch_command("r1", "/f")
 
 
+def test_effort_and_autocompact_are_argv_in_away_watch_and_by_hand_and_none_means_no_flag(world, tmp_path, capsys):
+    assert "--effort" not in auto.away_command("r1", "/f") and "--autocompact" not in auto.away_command("r1", "/f")
+    argv = auto.away_command("r1", "/f", model="haiku", effort="low", autocompact="400000")
+    assert argv[3:9] == ["--model", "haiku", "--effort", "low", "--autocompact", "400000"]
+    assert argv[-4:] == ["--permission-mode", "auto", "--permission-prompts", "none"]
+    assert auto.away_command("r1", "/f", effort="max")[3:5] == ["--effort", "max"]
+    hand = auto.by_hand(argv, windows=False, effort="low", autocompact="auto")
+    assert hand.startswith("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 SAANI_AUTO_EFFORT=low SAANI_AUTO_AUTOCOMPACT=auto claude -p")
+    win = auto.by_hand(argv, windows=True, effort="low", autocompact="auto")
+    assert "$env:SAANI_AUTO_EFFORT='low'; $env:SAANI_AUTO_AUTOCOMPACT='auto'; claude" in win
+    assert win.endswith("; Remove-Item Env:SAANI_AUTO_EFFORT; Remove-Item Env:SAANI_AUTO_AUTOCOMPACT")
+    env = auto.away_env({auto.EFFORT_VAR: "x"}, effort="low", autocompact="400000")
+    assert env[auto.EFFORT_VAR] == "low" and env[auto.AUTOCOMPACT_VAR] == "400000"
+    assert auto.EFFORT_VAR not in auto.away_env({auto.EFFORT_VAR: "x"}) and auto.AUTOCOMPACT_VAR not in auto.away_env({auto.AUTOCOMPACT_VAR: "x"})
+    seen = []
+    def popen(a, **kw):
+        seen.append((a, kw))
+        return type("P", (), {"pid": 1})()
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root, effort="medium", autocompact="400000"))
+    auto.cmd_away(args(only=None), which=lambda name: "claude", popen=popen)                      # the settings alone
+    assert seen[0][0][-4:] == ["--effort", "medium", "--autocompact", "400000"]
+    out = capsys.readouterr().out
+    assert "effort: medium" in out and "autocompact: 400000" in out
+    auto.cmd_away(args(only=None, id="r2", effort="high", autocompact="auto"), which=lambda name: "claude", popen=popen)   # the options win
+    assert seen[1][0][-4:] == ["--effort", "high", "--autocompact", "auto"]
+    with pytest.raises(SystemExit, match="--effort must be low, medium, high, xhigh, max"):
+        auto.cmd_away(args(only=None, id="r3", effort="huge"), which=lambda name: "claude", popen=popen)
+    with pytest.raises(SystemExit, match="--autocompact must be `auto` or a whole number of tokens, 100000 or more"):
+        auto.cmd_away(args(only=None, id="r4", autocompact="5000"), which=lambda name: "claude", popen=popen)
+    assert len(seen) == 2
+    config.use(config.Config(repo="acme/webshop", owner="someone", root=world.root))
+    auto.cmd_away(args(only=None, id="r5"), which=lambda name: "claude", popen=popen)
+    assert "--effort" not in seen[2][0] and "--autocompact" not in seen[2][0]
+    assert "effort: the machine's default" in capsys.readouterr().out
+    real = fake_popen(tmp_path)
+    watched = []
+    def wpopen(a, **kw):
+        watched.append((a, kw))
+        return real(a, **kw)
+    auto.cmd_watch(watch_args(effort="low", autocompact="400000"), which=lambda n: "claude", popen=wpopen)
+    assert watched[0][0] == auto.away_command("r1", "/w/auto-r1", [], False, claude="claude", effort="low", autocompact="400000")
+    assert watched[0][1]["env"][auto.EFFORT_VAR] == "low" and watched[0][1]["env"][auto.AUTOCOMPACT_VAR] == "400000"
+    relaunch = auto.watch_command("r1", "/f", only=[3], model="haiku", effort="low", autocompact="400000")
+    assert relaunch[-8:] == ["--model", "haiku", "--effort", "low", "--autocompact", "400000", "--only", "3"][-8:]
+    assert "--effort" not in auto.watch_command("r1", "/f") and "--autocompact" not in auto.watch_command("r1", "/f")
+
+
+def test_the_record_status_and_report_say_effort_and_autocompact(world, monkeypatch):
+    monkeypatch.delenv(auto.EFFORT_VAR, raising=False)
+    monkeypatch.delenv(auto.AUTOCOMPACT_VAR, raising=False)
+    auto.cmd_on(args())
+    rec = auto.read_record()
+    assert rec["effort"] is None and rec["autocompact"] is None
+    assert "effort:  the machine's default" in auto.status_text(rec)
+    (world.git / auto.RECORD).unlink()
+    monkeypatch.setenv(auto.EFFORT_VAR, "low")
+    monkeypatch.setenv(auto.AUTOCOMPACT_VAR, "400000")
+    auto.cmd_on(args())
+    rec = auto.read_record()
+    assert rec["effort"] == "low" and rec["autocompact"] == "400000"
+    status = auto.status_text(rec)
+    assert "effort:  low" in status and "autocompact: 400000" in status
+    text = auto.render_report(rec, auto.utc_now(), [], {}, {}, [], "c")
+    assert "| Effort | low |" in text and "| Autocompact | 400000 |" in text
+    assert "| Effort | unknown |" in auto.render_report({"id": "r1", "started": rec["started"], "mode": "away"}, auto.utc_now(), [], {}, {}, [], "c")
+    assert "| Effort | the owner's session |" in auto.render_report({**rec, "mode": "here"}, auto.utc_now(), [], {}, {}, [], "c")
+    monkeypatch.setenv(auto.EFFORT_VAR, "huge")
+    assert auto.env_effort() is None
+
+
+def test_the_effort_and_autocompact_belong_to_away_and_watch_only(world):
+    for name, value in (("effort", "low"), ("autocompact", "auto")):
+        with pytest.raises(SystemExit, match=f"--{name} belongs to `saani auto away` and `saani auto watch`"):
+            core.cmd_auto(type("A", (), {"action": "status", "folder": None, "id": None, "json": False, "limit": None, "only": None,
+                                        "deploy": False, "check": False, "pr": None, "post": False, "run_id": None, name: value})())
+
+
 def test_the_record_status_and_report_say_the_model(world, monkeypatch):
     monkeypatch.delenv(auto.MODEL_VAR, raising=False)
     auto.cmd_on(args())

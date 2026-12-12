@@ -31,7 +31,7 @@ The coder, the tester and the reviewer never `cd`: they name the worktree (file 
 | Deployer | Sonnet | runs `saani deploy --dry-run`, reports the risks (the issues and commits in the range), reads a deploy log and says what a failure means; never deploys, never touches keys: the main session, which sees the owner, runs `saani deploy` or `saani merge --deploy` after the owner asks and taps their SSH agent |
 
 An auto run picks the coder's and the reviewer's model (and effort) per issue from the Size row of its At a glance table (docs/SAANI.md), by
-the one table in `skills/auto/SKILL.md`: S, coder Sonnet at low effort and reviewer Sonnet; M, coder Sonnet and reviewer Opus; L, coder Opus and
+the one table in `skills/auto/SKILL.md`: S, coder Haiku at low effort (a trial, judged after 10 S issues by review rounds per S issue; more rounds, back to Sonnet) and reviewer Sonnet; M, coder Sonnet and reviewer Opus; L, coder Opus and
 reviewer Opus at high effort. The main session passes it when it starts the subagent, which overrides the `model:` line for that task only; the
 `agents/` models stay the defaults, and an issue with no size keeps them (coder Sonnet, reviewer Opus). `saani kpis` shows cost and review rounds
 per size and model, so the table is tuned from numbers.
@@ -84,7 +84,7 @@ is docs/DESIGN-SYNC.md.
 to keep its turn open until the coders are done. It also warns when Claude Code does not trust the main folder yet: open Claude Code there
 once and accept the dialog. The session's model is `saani auto away --model <model>` (`/saani:auto away --model <model>`), else `[auto] model` of
 `saani.toml` (`sonnet`, `opus`, `haiku` or a full `claude-...` id), else none: no `--model` is passed and the machine's default runs. The
-model is recorded in the run's record and shown by `saani auto status` and `saani auto report` ("the machine's default" when none). The mechanics (the command by hand, the trust check, the process id) are in docs/SAANI.md, "An auto run".
+model is recorded in the run's record and shown by `saani auto status` and `saani auto report` ("the machine's default" when none). The effort and the auto-compact window work the same way: `--effort <level>` (`low`, `medium`, `high`, `xhigh`, `max`) and `--autocompact <auto|tokens>` (100000 or more), else `[auto] effort` and `[auto] autocompact`, else not passed. The mechanics (the command by hand, the trust check, the process id) are in docs/SAANI.md, "An auto run".
 
 The ceiling setting is not enough (#111): `claude -p` also exits as soon as a turn ends with no tool call, and a session that says "I am
 waiting for the coder" ends exactly like that. So while an issue is in flight the session waits in a Bash call that returns: `saani auto

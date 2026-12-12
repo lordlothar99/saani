@@ -55,6 +55,27 @@ def test_auto_model_is_an_alias_or_a_full_id_and_empty_means_none():
             config.from_toml({**base, "auto": {"model": bad}}, ".")
 
 
+def test_auto_effort_is_one_of_five_levels_and_empty_means_none():
+    base = {"project": {"repo": "acme/webshop"}}
+    assert config.from_toml(base, ".").effort == ""
+    for good in ("low", "medium", "high", "xhigh", "max"):
+        assert config.from_toml({**base, "auto": {"effort": good}}, ".").effort == good
+    assert config.from_toml({**base, "auto": {"effort": ""}}, ".").effort == ""
+    for bad in ("Medium", "extreme", "1", 3, True, ["low"]):
+        with pytest.raises(SystemExit, match=r"saani.toml: \[auto\] effort must be low, medium, high, xhigh, max"):
+            config.from_toml({**base, "auto": {"effort": bad}}, ".")
+
+
+def test_auto_autocompact_is_auto_or_at_least_100000_and_empty_means_none():
+    base = {"project": {"repo": "acme/webshop"}}
+    assert config.from_toml(base, ".").autocompact == ""
+    for given, kept in (("auto", "auto"), ("400000", "400000"), (400000, "400000"), ("100000", "100000"), ("", "")):
+        assert config.from_toml({**base, "auto": {"autocompact": given}}, ".").autocompact == kept
+    for bad in ("99999", 99999, 0, -1, "Auto", "400k", "4e5", "1.5", True, ["auto"], 1.5e5):
+        with pytest.raises(SystemExit, match=r"saani.toml: \[auto\] autocompact must be `auto` or a whole number of tokens, 100000 or more"):
+            config.from_toml({**base, "auto": {"autocompact": bad}}, ".")
+
+
 def test_auto_reference_clones_are_read_and_validated(tmp_path, git):
     base = {"project": {"repo": "acme/webshop"}, "worktrees": {"folder": "../webshop-wt"}}
     main, upstream = tmp_path / "webshop", tmp_path / "upstream-lib"

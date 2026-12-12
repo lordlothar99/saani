@@ -376,7 +376,7 @@ def cmd_auto(args):
     action = getattr(args, "action", None)
     for name, only in (("folder", ("on", "away", "watch")), ("deploy", ("on", "away", "watch")), ("here", ("on",)), ("check", ("status",)),
                        ("pr", ("report",)), ("post", ("report",)), ("reason", ("report",)), ("run_id", ("off",)), ("wait", ("pick",)), ("keep_on", ("away", "watch")),
-                       ("model", ("away", "watch")), ("minutes", ("wait",))):
+                       ("model", ("away", "watch")), ("effort", ("away", "watch")), ("autocompact", ("away", "watch")), ("minutes", ("wait",))):
         given = getattr(args, name, None)
         if given is not None and given is not False and action not in only:
             raise SystemExit(f"saani auto: --{name.removesuffix('_id').replace('_', '-')} belongs to "
@@ -1441,6 +1441,10 @@ def add_parsers(sub):
                    help="away: the run stays on and keeps taking newly eligible issues when its list is empty (ends after [auto] keep_on_quiet_minutes of quiet)")
     p.add_argument("--model", default=None, metavar="MODEL",
                    help="away: the model of the run's main session (sonnet, opus, haiku or a full id `claude-...`), over [auto] model; watch: given by `away`")
+    p.add_argument("--effort", default=None, metavar="LEVEL",
+                   help="away: the effort of the run's main session (low, medium, high, xhigh, max), over [auto] effort; watch: given by `away`")
+    p.add_argument("--autocompact", default=None, metavar="WINDOW",
+                   help="away: the auto-compact window of the run's main session (auto, or 100000 tokens or more), over [auto] autocompact; watch: given by `away`")
     p.add_argument("--wait", type=float, default=None, metavar="MINUTES",
                    help="pick: block up to MINUTES until an issue is eligible or a stop rule is reached (JSON)")
     p.add_argument("--here", action="store_true", help="on: the interactive sub-mode: the run's record, the guard left in present mode")
