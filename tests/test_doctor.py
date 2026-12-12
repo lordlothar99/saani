@@ -191,8 +191,12 @@ def test_the_doctor_reads_the_issues_once_and_stops_when_gh_fails(monkeypatch):
     assert not [c for col in fp.read_board()["board"] for c in col["cards"]]       # the page keeps drawing an empty board
 
 
-def card(n, place="todo", glance=None, state="OPEN", labels=()):
-    return {"number": n, "title": f"t{n}", "place": place, "state": state, "labels": list(labels), "glance": glance if glance is not None else {}}
+TODO = {"name": "Todo", "category": "planned"}
+
+
+def card(n, place="todo", glance=None, state="OPEN", labels=(), status=TODO):
+    return {"number": n, "title": f"t{n}", "place": place, "state": state, "labels": list(labels), "glance": glance if glance is not None else {},
+            "status": status}
 
 
 YES = {"auto": {"fit": "yes", "why": ""}}
@@ -232,6 +236,36 @@ def test_without_statuses_the_backlog_is_eligible_too_but_never_an_idea_or_an_ow
     assert [w["number"] for w in doctor.unreadable(board, statuses_on=True)] == [5]        # with statuses: Todo only (Backlog is the owner's "not now")
 
 
+def test_with_statuses_an_issue_with_no_status_is_not_warned_about_as_the_pick_leaves_it():
+    board = [{"id": "ready", "cards": [card(1, status=None), card(2), card(3, place="backlog", status=None)]}]
+    assert [w["number"] for w in doctor.unreadable(board, statuses_on=True)] == [2]       # `choose`: "no status (Backlog)"
+    assert [w["number"] for w in doctor.unreadable(board, statuses_on=False)] == [1, 2, 3]
+
+
+def test_the_warning_says_what_the_run_does_unless_something_else_holds_it_back():
+    said = doctor.unreadable([{"id": "ready", "cards": [card(1)]}])[0]["warning"]
+    assert "unless something else holds it back" in said and "an auto run takes it" in said
+
+
+def test_an_auto_row_left_as_the_templates_text_is_no_fit_and_is_warned_about():
+    from saani import glance
+    body = "## At a glance\n| Field | Value |\n|---|---|\n| Auto | ✅ Yes / 🟡 Partly: ... / ⛔ No: ... |\n"
+    parsed = glance.parse(body)
+    assert parsed["auto"]["fit"] is None
+    got = doctor.unreadable([{"id": "ready", "cards": [card(1, glance=parsed)]}])
+    assert "Auto value cannot be read" in got[0]["warning"]
+    assert glance.parse(body.replace("✅ Yes / 🟡 Partly: ... / ⛔ No: ...", "🟡 Partly: x"))["auto"]["fit"] == "partly"
+
+
+def test_the_pick_and_the_doctor_share_the_answer_to_the_repo_has_statuses(monkeypatch):
+    from saani import status
+    assert status.has_statuses() is False                       # conftest: the invented repo has none
+    status._cache["acme/webshop"] = [{"id": "1", "name": "Todo", "category": "planned"}]
+    assert status.has_statuses() is True
+    monkeypatch.setattr(status, "enabled", lambda: False)
+    assert status.has_statuses() is False
+
+
 def test_the_warning_is_printed_after_the_list_and_never_changes_the_exit_code(monkeypatch, capsys):
     warnings = doctor.unreadable([{"id": "ready", "cards": [card(3)]}])
     clean = doctor.Rows()
@@ -249,3 +283,33 @@ def test_collect_carries_the_warnings_of_the_same_read(monkeypatch):
     monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": [{"id": "ready", "cards": [card(8)]}], "off": []})
     rows = doctor.read()                                  # `collect` is stubbed for every test by the conftest
     assert list(rows) == [] and [w["number"] for w in rows.warnings] == [8]
+
+
+def test_read_decides_the_statuses_as_the_pick_does_not_from_the_listed_issues(monkeypatch):
+    from saani import board_server, status
+    monkeypatch.setattr(doctor, "probe", lambda repo: None)
+    board = [{"id": "ready", "cards": [card(8, status=None), card(9)]}]
+    monkeypatch.setattr(board_server, "read_board", lambda strict=False: {"board": board, "off": [], "iss": {"board": [issue(8)]}})
+    assert [w["number"] for w in doctor.read().warnings] == [8, 9]                      # no statuses in the repo: both
+    status._cache["acme/webshop"] = [{"id": "1", "name": "Todo", "category": "planned"}]  # statuses on, though no listed issue carries one
+    assert [w["number"] for w in doctor.read().warnings] == [9]
+
+
+def test_the_warnings_follow_a_non_empty_profile_list_and_the_exit_code_is_the_profile_s(monkeypatch, capsys):
+    rows = doctor.Rows([{"number": 7, "title": "t", "place": "citadel", "name": "The Citadel", "confidence": "probable", "problems": ["p"]}])
+    rows.warnings = doctor.unreadable([{"id": "ready", "cards": [card(3)]}])
+    monkeypatch.setattr(doctor, "collect", lambda: rows)
+    assert doctor.cmd_doctor(type("A", (), {"json": False})()) == 1
+    out = capsys.readouterr().out
+    assert out.index("1 issue with an incorrect profile:") < out.index("1 warning (not a profile problem):") < out.index("#3 t3:")
+
+
+def test_the_help_and_the_texts_about_the_doctor_say_it_prints_warnings():
+    import argparse
+    sub = argparse.ArgumentParser().add_subparsers()
+    doctor.add_parsers(sub)
+    assert "warnings" in sub.choices["doctor"].format_help().replace("\n", " ")
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for rel in ("docs/USAGE.md", "skills/doctor/SKILL.md"):
+        assert "warning" in (root / rel).read_text(encoding="utf-8")

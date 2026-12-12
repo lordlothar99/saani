@@ -42,14 +42,15 @@ def issue_numbers(text):
 
 def parse(body):
     """What the table of an issue body says. Keys that are not in the table are absent:
-    auto {fit: yes|partly|no, why}, deploy (text or None), needs_owner {kind: answer|act|none, what}, blocked_by {issues, date, text},
+    auto {fit: yes|partly|no (None when the value is unreadable, or names several of ✅ / 🟡 / ⛔: the template's text), why}, deploy (text or None), needs_owner {kind: answer|act|none, what}, blocked_by {issues, date, text},
     parent (issue number or None), size (S, M, L or None)."""
     rows = {ROWS[k]: v for k, v in table(body).items() if k in ROWS}
     out = {}
     if "auto" in rows:
         v = rows["auto"]
-        fit = next((name for mark, name in FITS if mark in v), None) or next(
-            (name for word, name in (("yes", "yes"), ("partly", "partly"), ("no", "no")) if v.lower().startswith(word)), None)
+        marks = [name for mark, name in FITS if mark in v]
+        fit = None if len(marks) > 1 else (marks[0] if marks else next(      # several marks: the template left as it is, no fit (like SIZE)
+            (name for word, name in (("yes", "yes"), ("partly", "partly"), ("no", "no")) if v.lower().startswith(word)), None))
         out["auto"] = {"fit": fit, "why": v.split(":", 1)[1].strip() if ":" in v else re.sub(r"^[✅🟡⛔]\s*(yes|partly|no)?\s*", "", v, flags=re.I).strip(" ():")}
     if "deploy" in rows:
         out["deploy"] = None if rows["deploy"].lower().startswith("none") or rows["deploy"].lower() in NONE else rows["deploy"]

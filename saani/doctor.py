@@ -12,8 +12,9 @@ those into plain words, with the contradictions the owner named:
   - any other signal the place of the issue does not accept (the resolver's own contradiction, said as signal and place).
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
-Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
-has no row Saani reads, no Auto row, or an Auto value it cannot read; and one (`link_conflicts`) for an issue whose Parent or Blocked by row
+Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo with a status; without statuses in the repo also Backlog)
+whose At a glance table has no row Saani reads, no Auto row, or an Auto value it cannot read (the run takes it unless something else holds
+it back, flagged "no At a glance", and the release pull request gives `refs`); and one (`link_conflicts`) for an issue whose Parent or Blocked by row
 contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code. After them, the drift between the releases
 and the milestones (`releases`, saani/milestones.py), text only; only the owner's `--fix-milestones` makes its safe moves (`--fix`, the
 auto run's step, never changes a milestone).
@@ -108,12 +109,14 @@ class Rows(list):
 
 def unreadable(board, statuses_on=True, c=None):
     """The warnings for the open issues an auto run could take (`auto.choose`) whose At a glance table has no row Saani reads, no Auto row, or
-    an Auto value it cannot read: [{number, title, warning}] by number. Those are the issues in Todo; when the repo has no statuses
-    (`statuses_on` False) `choose` applies no filter, so also those in Backlog; never an issue labelled idea, answer or act (`choose` leaves
-    them). Saani reads the issue's facts from that table (docs/SAANI.md, "The issue contract"); without the Auto row the issue is still
-    eligible (the move to Todo is the gate), flagged "no At a glance", and the release pull request says `refs`, not `Closes`; the warning adds
-    what else is missing (no Size row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
-    is the board's columns (each card carries `glance`)."""
+    an Auto value it cannot read (also one that names several of the fits: the template's text): [{number, title, warning}] by number.
+    Those are the issues in Todo; `statuses_on` is `status.has_statuses()`, the pick's own answer to "the repo has statuses": then only an
+    issue that carries a status (`choose` leaves one with none), when the repo has none `choose` applies no filter, so also those in
+    Backlog; never an issue labelled idea, answer or act (`choose` leaves them). Saani reads the issue's facts from that table (docs/SAANI.md,
+    "The issue contract"); the warning says what the run does with the issue: unless something else holds it back (no Type, a blocker, the
+    owner) it takes it, flagged "no At a glance", and the release pull request says `refs`, not `Closes`; it adds what else is missing (no Size
+    row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
+    is the board's columns (each card carries `glance` and its `status`)."""
     lab = {**config.Config().labels, **((c or profile.cfg()).labels or {})}
     skip = {lab["idea"], lab["answer"], lab["act"]}
     places = ("todo",) if statuses_on else ("todo", "backlog")
@@ -122,6 +125,8 @@ def unreadable(board, statuses_on=True, c=None):
         for card in column["cards"]:
             if card.get("place") not in places or card.get("state", "OPEN") != "OPEN" or skip & set(card.get("labels") or []):
                 continue
+            if statuses_on and not card.get("status"):
+                continue                                  # `choose` leaves an issue with no status ("no status (Backlog)"), whatever the map says
             g = card.get("glance") or {}
             if "auto" in g and (g["auto"] or {}).get("fit"):
                 continue
@@ -181,11 +186,12 @@ def collect():
 def read():
     """The board's issues read once from GitHub, like the map (a gh failure stops the command): the issues with an incorrect profile, and
     the warnings of the same read (`unreadable` and `link_conflicts`, by issue number)."""
-    from . import board_server
+    from . import board_server, status
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    rows.warnings = sorted(unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", []))) + link_conflicts(got["board"]),
+    # the pick's own answer to "the repo has statuses" (status.available, read once), not a guess from the listed issues
+    rows.warnings = sorted(unreadable(got["board"], status.has_statuses(strict=True)) + link_conflicts(got["board"]),
                            key=lambda w: w["number"])
     return rows
 
@@ -240,9 +246,12 @@ def releases(fix=False, dry=False):
 
 
 def add_parsers(sub):
-    p = sub.add_parser("doctor", help="list the issues whose profile is incorrect (read-only unless --fix): the issue, its probable place and each contradiction; "
-                                      "exit code 1 when one is not correct. With issue numbers or --why: where each one's path went wrong, from its "
-                                      "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
+    text = ("list the issues whose profile is incorrect (read-only unless --fix): the issue, its probable place and each contradiction; "
+            "exit code 1 when one is not correct. After the list, warnings that never change the exit code: an issue an auto "
+            "run could take whose At a glance table Saani cannot read, an At a glance link that contradicts GitHub's own, "
+            "and the drift between releases and milestones. With issue numbers or --why: where each one's path went wrong, from its "
+            "history. --fix: set the labels and the status right (--dry-run prints it, writes nothing)")
+    p = sub.add_parser("doctor", help=text, description=text)
     p.add_argument("numbers", nargs="*", type=int, metavar="N", help="only these issues (default: every issue with an incorrect profile)")
     p.add_argument("--json", action="store_true", help="print the list as JSON")
     p.add_argument("--why", action="store_true", help="say where each issue's path went wrong (its timeline, comments and git)")
