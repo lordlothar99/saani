@@ -814,7 +814,7 @@ Criteria verdicts: the reviewer of an issue's worktree also hands back each acce
 field `Criteria` (`<n> met, <n> not met, <n> uncertain`, or `none` for an issue without acceptance criteria; another value is refused) and
 the text (`--body-file`) with the verdict of each criterion. That comment is the verdict, not the start of a review: it records no
 `Reviewed commit` and no `Diff hash` (the key `Criteria` is read in any case), so the review cache and the review rounds counted per
-issue (`saani kpis`) see one record per review. It prints no `reviewer model:` line and does not read the issue a second time. A second `Criteria`
+issue (`saani kpis`) see one record per review. It prints no `reviewer model:` line and makes no `issue_state` read of its own (the status reads of `post`, the machine line and the status advance, are as for every comment). A second `Criteria`
 key (in any case) is refused: the comment records exactly the reviewer's one line. Who reads the verdicts today: the owner, and the auto
 skill, which sends an unmet criterion back to the coder before landing; `saani land` does not read them. `saani/review.py` `criteria_of`
 (the verdict of the latest review only: None when a review started after the last verdict) is there for a later check, wired into nothing.

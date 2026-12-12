@@ -265,6 +265,11 @@ def cmd_comment(args):
     if body_file is not None and args.text is not None:
         raise SystemExit("give --text or --body-file, not both")
     text = read_body_file(body_file) if body_file is not None else args.text
+    if args.kind == "review":
+        from . import review
+        given = [p.partition("=")[0].strip() for p in args.field or [] if p.partition("=")[0].strip().lower() == review.CRITERIA.lower()]
+        if len(given) > 1:        # counted before parse_fields folds a repeated key: nothing is posted
+            raise SystemExit(f"more than one --field {review.CRITERIA} ({', '.join(given)}): give the reviewer's one line")
     fields = parse_fields(args.field)
     worktree = getattr(args, "worktree", None)
     if worktree and args.kind != "review":
@@ -272,7 +277,7 @@ def cmd_comment(args):
     if args.kind == "review":
         fields = review_fields(fields, args.issue, worktree)
     post(args.issue, args.kind, fields, text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
-    if args.kind == "review" and "Criteria" not in fields:      # a verdict is not the start of a review: no model line, no second read of the issue
+    if args.kind == "review" and review.CRITERIA not in fields:      # a verdict is not the start of a review: no model line, no second read of the issue
         from . import review
         print(review.model_line(review.worktree_of(args.issue, worktree), issue_state(args.issue)[0]))
     return 0

@@ -198,6 +198,17 @@ def test_two_criteria_keys_are_refused_whatever_the_case():
             comments.review_fields(fields, 5, None)
 
 
+@pytest.mark.parametrize("pairs", [["Criteria=garbage", "Criteria=1 met, 0 not met, 0 uncertain"],
+                                   ["Criteria=none", "criteria=none"]])
+def test_a_repeated_criteria_key_is_refused_through_the_command(pairs, monkeypatch):
+    posted = []
+    monkeypatch.setattr(comments, "post", lambda *a, **k: posted.append(a))
+    args = SimpleNamespace(issue=5, kind="review", field=pairs, text="", worktree=None, dry_run=True)
+    with pytest.raises(SystemExit, match="more than one"):
+        comments.cmd_comment(args)
+    assert posted == []
+
+
 def test_a_newer_review_without_a_verdict_gives_no_verdict():
     start = comments.render("review", {review.COMMIT: "0123456789ab", review.DIGEST: "0123456789abcdef"})
     verdict = comments.render("review", {review.CRITERIA: "3 met, 0 not met, 0 uncertain"})

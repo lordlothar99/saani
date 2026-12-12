@@ -88,10 +88,10 @@ def criteria_of(bodies):
         if not lines or not lines[0].startswith(heading) or len(lines) < 4:
             continue
         row = lambda s: [x.strip() for x in re.split(r"(?<!\\)\|", s.strip().strip("|"))]  # noqa: E731
-        fields = {k.lower(): v for k, v in zip(row(lines[1]), row(lines[3]))}
-        value = fields.get(CRITERIA.lower(), "")
+        fields = dict(zip(row(lines[1]), row(lines[3])))
+        value = {k.lower(): v for k, v in fields.items()}.get(CRITERIA.lower(), "")
         m = _COUNTS.fullmatch(value)
-        if re.fullmatch(r"[0-9a-f]{7,40}", fields.get(COMMIT.lower(), "")):
+        if re.fullmatch(r"[0-9a-f]{7,40}", fields.get(COMMIT, "")):     # as `records` reads it
             found = None                                    # a review started: no verdict yet
         if m:
             found = dict(zip(("met", "not met", "uncertain"), map(int, m.groups())))
