@@ -156,7 +156,33 @@ def test_an_eval_session_runs_with_no_mcp_server_the_user_s_settings_only_and_th
     for rule in ("WebFetch", "WebSearch", "Bash(gh *)", "Bash(git push*)", "Bash(git remote*)", "Bash(curl *)", "Bash(Invoke-WebRequest*)",
                  "Bash(saani land*)", "Bash(saani comment*)", "PowerShell(gh *)", "PowerShell(git push*)"):
         assert rule in coder and rule in reviewer, rule
-    assert "Edit" not in coder and {"Edit", "Write", "Bash(git commit*)"} <= set(reviewer)
+    assert "Edit" not in coder and {"Edit", "Write", "Bash(git commit*)", "PowerShell(git commit*)"} <= set(reviewer)
+
+
+def test_every_shell_deny_rule_has_its_twin_in_the_other_shell():
+    fenced = [pathlib.PureWindowsPath("C:/w/webshop"), pathlib.PurePosixPath("/srv/claude/projects")]
+    for role in ("coder", "reviewer"):
+        deny = ev.session_settings(role, fenced)["permissions"]["deny"]
+        bash = {r[5:-1] for r in deny if r.startswith("Bash(")}
+        power = {r[11:-1] for r in deny if r.startswith("PowerShell(")}
+        assert bash == power and bash, role
+        assert {"git fetch*", "git pull*", "git clone*", "git * remote*", "ssh *", "scp *", "gh", "wget *", "curl.exe *",
+                "saani land*", "saani eval*"} <= bash
+        assert len(deny) == len(set(deny))
+
+
+def test_a_session_is_kept_out_of_the_folders_that_hold_the_original_change():
+    """Claude Code's rule syntax for an absolute path: `//` and the path with forward slashes, a Windows drive as `/c`."""
+    assert ev.rule_path(pathlib.PureWindowsPath("C:/work/projects/webshop")) == "//c/work/projects/webshop"
+    assert ev.rule_path("C:\\w\\webshop\\") == "//c/w/webshop" and ev.rule_path("/srv/work/webshop") == "//srv/work/webshop"
+    assert ev.command_spellings("C:\\w\\webshop") == ["C:/w/webshop", "c:/w/webshop", "/c/w/webshop"]
+    deny = ev.session_settings("coder", [pathlib.PureWindowsPath("C:/w/webshop")])["permissions"]["deny"]
+    for rule in ("Read(//c/w/webshop/**)", "Edit(//c/w/webshop/**)", "Bash(git -C C:/w/webshop *)", "PowerShell(git -C c:/w/webshop/*)",
+                 "Bash(git -C /c/w/webshop *)", 'Bash(git -C "C:/w/webshop"*)', "Bash(cd C:/w/webshop)", "PowerShell(cd /c/w/webshop *)"):
+        assert rule in deny, rule
+    # a folder is never denied as a bare prefix: the eval repositories beside it (webshop-eval) stay open to their own session
+    assert not any(r.endswith("webshop*)") for r in deny if "webshop" in r and '"' not in r)
+    assert not any(("Read(" in r or "Edit(" in r) and "webshop-eval" in r for r in deny)
 
 
 def test_an_eval_session_s_environment_has_gh_signed_out_and_no_push_to_github(tmp_path):
@@ -282,8 +308,14 @@ def test_a_replay_applies_the_original_test_files_after_the_candidate_s_change(l
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env[auto.WAIT_VAR] == "0"
     argv = {model: a for model, a in zip([c[0] for c in calls], [c[3] for c in calls])}
     assert argv["opus"][argv["opus"].index("--effort") + 1] == ev.REVIEWER_EFFORT                # the judge's effort, pinned
-    assert argv["sonnet"][argv["sonnet"].index("--settings") + 1].endswith("coder-settings.json")
-    assert argv["opus"][argv["opus"].index("--settings") + 1].endswith("reviewer-settings.json")
+    coder_settings = pathlib.Path(argv["sonnet"][argv["sonnet"].index("--settings") + 1])
+    assert coder_settings.name == "12-coder.json" and not config.holds_path(pathlib.Path(got["worktree"]), coder_settings)
+    assert argv["opus"][argv["opus"].index("--settings") + 1].endswith("12-reviewer.json")
+    deny = json.loads(coder_settings.read_text(encoding="utf-8"))["permissions"]["deny"]
+    root_rule, claude_rule = ev.rule_path(landed["root"]), ev.rule_path(cost.claude_dir() / "projects")
+    assert f"Read({root_rule}/**)" in deny and f"Read({claude_rule}/**)" in deny and f"Edit({root_rule}/**)" in deny
+    assert not any(ev.rule_path(got["worktree"]) in r for r in deny)                # its own repository stays open
+    assert "outside this repository" in calls[0][1] and "outside this repository" in calls[1][1]
     assert float(argv["sonnet"][argv["sonnet"].index("--max-budget-usd") + 1]) == 50.0             # the budget left, Claude Code's cap
     assert float(argv["opus"][argv["opus"].index("--max-budget-usd") + 1]) == 48.0
     assert got["reviewer_models"] == ["claude-opus-5-5"] and result["reviewer_effort"] == ev.REVIEWER_EFFORT
@@ -291,6 +323,18 @@ def test_a_replay_applies_the_original_test_files_after_the_candidate_s_change(l
     assert wt.parent.parent == ev.eval_dir() and "branch" not in got
     saved = json.loads((landed["root"] / "build" / "saani-eval-t1.json").read_text(encoding="utf-8"))
     assert saved["issues"][0]["hidden_tests"] == "pass" and (landed["root"] / "build" / "saani-eval-t1.md").is_file()
+
+
+def test_a_later_issue_is_kept_out_of_the_earlier_issues_repositories_and_of_the_other_runs(landed):
+    """A later issue's base can hold an earlier one's change, so each issue's sessions are fenced off the other repositories."""
+    run(landed, run_id="t0")
+    item = landed["data"]["issues"][0]
+    result, _ = run(landed, issues=[item, dict(item, number=15)])
+    deny = json.loads((ev.eval_dir() / "t1" / ev.SETTINGS / "15-coder.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+    for other in (ev.eval_dir() / "t1" / "12", ev.eval_dir() / "t0"):
+        assert f"Read({ev.rule_path(other)}/**)" in deny, other
+    assert not any(ev.rule_path(ev.eval_dir() / "t1" / "15") in r for r in deny)
+    assert result["finished"] is True
 
 
 def test_an_unmet_criterion_goes_back_to_the_coder_with_the_findings(landed):
@@ -374,6 +418,19 @@ def test_an_eval_repository_is_its_own_and_holds_only_the_base_commit(landed):
     assert core.git("cat-file", "-e", f"{landed['first']}:tests/test_util.py", cwd=wt, check=False).returncode != 0
     assert core.git("branch", "--list") == branches and all(not core.same_path(p, wt) for p, _ in core.worktrees())
     assert core.same_path(core.git("rev-parse", "--absolute-git-dir", cwd=wt), wt / ".git")         # its own .git, no worktree link
+
+
+def test_the_base_is_fetched_by_its_id_under_protocol_v0_too(landed, tmp_path, monkeypatch):
+    """The base is no branch tip: protocol v2 gives it anyway, v0 only when the main checkout's upload-pack allows any id (`--upload-pack`,
+    since a `-c` on the fetch does not reach it)."""
+    for k, v in {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.version", "GIT_CONFIG_VALUE_0": "0"}.items():
+        monkeypatch.setenv(k, v)
+    wt = tmp_path / "v0" / "12"
+    ev.make_repo(wt, landed["base"], landed["root"])
+    assert core.git("rev-parse", "HEAD", cwd=wt) == landed["base"] and core.git("rev-list", "--all", "--count", cwd=wt) == "1"
+    monkeypatch.setattr(ev, "UPLOAD_PACK", "git upload-pack")                   # the check is real: v0 refuses it without the option
+    with pytest.raises(SystemExit, match="not our ref|unadvertised|not valid"):
+        ev.make_repo(tmp_path / "v0" / "13", landed["base"], landed["root"])
 
 
 def test_the_auto_machinery_never_sees_an_eval_repository_and_clean_removes_only_the_eval_s_run_folders(landed):

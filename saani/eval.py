@@ -14,7 +14,8 @@ repository of its own, `<name>-eval/<id>/<n>` beside the main checkout: `git ini
 checkout (no remote, no other branch, none of the original change's objects). It is no worktree of the project and lies outside the
 workers' worktrees folder: `saani auto pick`, its overlap check, `saani status`, `saani prune`, the doctor and the cost of `saani kpis`
 never see it. Saani's guard does not apply to its sessions (no auto run is registered): they run with no MCP server, the user's
-settings only, deny rules for the web, gh, pushes and remotes, gh signed out and git unable to push. The guard's allowlist does not
+settings only, deny rules for the web, gh, pushes, remotes and the folders that hold the original change, gh signed out and git unable
+to push. The guard's allowlist does not
 know `saani eval`: an auto run is refused it. Standard library only; pure functions first (tests/test_eval.py).
 """
 import datetime
@@ -36,6 +37,10 @@ GH_TIMEOUT = 120
 ISSUE_LIMIT = 1000                # closed issues read by `pick`
 BRANCH = "replay"                 # the branch of an eval repository (its own repository: no branch of the project's)
 MARK = ".saani-eval"              # the file in each run folder `saani eval run` made: `saani eval clean` removes only those folders
+# The main checkout's side of the eval repository's fetch: it may give any commit asked for by its id, whatever protocol version the
+# machine's git speaks (a `-c` on the fetch itself would not reach it; protocol v2 allows it anyway, v0 does not).
+UPLOAD_PACK = "git -c uploadpack.allowAnySHA1InWant=true upload-pack"
+SETTINGS = "settings"           # the folder of a run's session settings files (beside its issues' repositories)
 PROMPT = "Your brief is on standard input: read it whole, then do what it says."
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|specs?)/|(^|/)test_[^/]*$|_test\.[^/.]+$|\.(test|spec)\.[^/]+$")
 CRITERIA_LINE = re.compile(r"Criteria:\s*\**\s*(\d+) met, (\d+) not met, (\d+) uncertain", re.I)
@@ -50,19 +55,18 @@ NO_GH = ".gh-signed-out"          # the gh config folder an eval session gets: e
 TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN")
 PUSH_PREFIXES = ("https://github.com/", "git@github.com:", "ssh://")
 # What an eval session may never do, whatever the user's own settings allow (a deny wins over any allow): the web, GitHub, a push, a
-# remote, the commands of Saani that write to GitHub or land. The reviewer also never edits or commits.
-DENY = ["WebFetch", "WebSearch",
-        "mcp__github", "mcp__plugin_github_github",   # the GitHub MCP server's usual names, should one load despite --strict-mcp-config
-        "Bash(gh)", "Bash(gh *)", "Bash(git push*)", "Bash(git * push*)", "Bash(git remote*)", "Bash(git * remote*)",
-        "Bash(git fetch*)", "Bash(git * fetch*)", "Bash(git pull*)", "Bash(git * pull*)", "Bash(git clone*)", "Bash(git * clone*)",
-        "Bash(curl *)", "Bash(wget *)", "Bash(ssh *)", "Bash(scp *)", "Bash(Invoke-WebRequest*)", "Bash(Invoke-RestMethod*)",
-        "Bash(saani start*)", "Bash(saani land*)", "Bash(saani comment*)", "Bash(saani merge*)", "Bash(saani deploy*)",
-        "Bash(saani release*)", "Bash(saani ci*)", "Bash(saani prune*)", "Bash(saani doctor*)", "Bash(saani auto*)", "Bash(saani eval*)",
-        "Bash(saani status *)",
-        "PowerShell(gh *)", "PowerShell(git push*)", "PowerShell(git * push*)", "PowerShell(git remote*)", "PowerShell(curl *)",
-        "PowerShell(Invoke-WebRequest*)", "PowerShell(Invoke-RestMethod*)", "PowerShell(iwr *)", "PowerShell(irm *)"]
-REVIEWER_DENY = ["Edit", "Write", "NotebookEdit", "Bash(git commit*)", "Bash(git * commit*)", "Bash(git reset*)", "Bash(git * reset*)",
-                 "Bash(git checkout*)", "Bash(git * checkout*)"]
+# remote, the commands of Saani that write to GitHub or land. The reviewer also never edits or commits. Each command pattern is denied in
+# both shells (SHELLS), from one list, so the two cannot drift apart.
+SHELLS = ("Bash", "PowerShell")
+DENY_TOOLS = ["WebFetch", "WebSearch",
+              "mcp__github", "mcp__plugin_github_github"]   # the GitHub MCP server's usual names, should one load despite --strict-mcp-config
+DENY_COMMANDS = ["gh", "gh *", "gh.exe *", "git push*", "git * push*", "git remote*", "git * remote*", "git fetch*", "git * fetch*",
+                 "git pull*", "git * pull*", "git clone*", "git * clone*", "git ls-remote*", "git * ls-remote*",
+                 "curl *", "curl.exe *", "wget *", "ssh *", "scp *", "Invoke-WebRequest*", "Invoke-RestMethod*", "iwr *", "irm *",
+                 "saani start*", "saani land*", "saani comment*", "saani merge*", "saani deploy*", "saani release*", "saani ci*",
+                 "saani prune*", "saani doctor*", "saani auto*", "saani eval*", "saani status *"]
+REVIEWER_TOOLS = ["Edit", "Write", "NotebookEdit"]
+REVIEWER_COMMANDS = ["git commit*", "git * commit*", "git reset*", "git * reset*", "git checkout*", "git * checkout*"]
 
 
 def cfg():
@@ -227,9 +231,52 @@ def model_priced(model):
     return cost.price_of(full) is not None
 
 
-def session_settings(role):
-    """The `--settings` of an eval session: the deny rules (the reviewer's also deny editing and committing)."""
-    return {"permissions": {"deny": DENY + (REVIEWER_DENY if role == "reviewer" else [])}}
+def shell_rules(patterns):
+    """Each command pattern as a deny rule of each shell: `Bash(<p>)` and `PowerShell(<p>)`."""
+    return [f"{shell}({p})" for p in patterns for shell in SHELLS]
+
+
+def rule_path(path):
+    """An absolute path in Claude Code's permission-rule syntax: `//` and the path with forward slashes, a Windows drive as `/c`
+    (`C:\\work\\webshop` -> `//c/work/webshop`)."""
+    text = str(path).replace("\\", "/").rstrip("/")
+    m = re.match(r"^([A-Za-z]):(/.*)?$", text)
+    if m:
+        text = f"/{m.group(1).lower()}{m.group(2) or ''}"
+    return "/" + text if text.startswith("/") else "//" + text
+
+
+def command_spellings(path):
+    """How a shell command may name the folder `path`: with forward slashes, its drive letter in either case, and as Git Bash's `/c/...`
+    (a backslash spelling is not denied: a backslash in a rule is not relied on)."""
+    text = str(path).replace("\\", "/").rstrip("/")
+    m = re.match(r"^([A-Za-z]):(/.*)?$", text)
+    if not m:
+        return [text]
+    rest = m.group(2) or ""
+    return [f"{m.group(1).upper()}:{rest}", f"{m.group(1).lower()}:{rest}", f"/{m.group(1).lower()}{rest}"]
+
+
+def fenced_rules(paths):
+    """The deny rules that keep a session out of the folders `paths`: Read (which Grep and Glob apply too) and Edit (which covers
+    Write) under each, and `git -C <folder>` and `cd <folder>` in both shells. A folder is matched with what follows its name (a space,
+    a slash, a closing quote), never as a bare prefix: `.../webshop*` would match `.../webshop-eval` too."""
+    rules, commands = [], []
+    for p in paths:
+        rules += [f"Read({rule_path(p)}/**)", f"Edit({rule_path(p)}/**)"]
+        for s in command_spellings(p):
+            commands += [f"git -C {s}", f"git -C {s} *", f"git -C {s}/*", f'git -C "{s}"*', f'git -C "{s}/*',
+                         f"cd {s}", f"cd {s} *", f"cd {s}/*", f'cd "{s}"*', f'cd "{s}/*']
+    return rules + shell_rules(commands)
+
+
+def session_settings(role, fenced=()):
+    """The `--settings` of an eval session: the deny rules (the reviewer's also deny the editing tools and committing), and those that
+    keep it out of the folders `fenced` (the main checkout, the transcripts, the other eval repositories: where the original change is)."""
+    deny = DENY_TOOLS + shell_rules(DENY_COMMANDS)
+    if role == "reviewer":
+        deny += REVIEWER_TOOLS + shell_rules(REVIEWER_COMMANDS)
+    return {"permissions": {"deny": deny + fenced_rules(fenced)}}
 
 
 def session_argv(exe, model, effort, settings_file, max_usd=None):
@@ -382,12 +429,17 @@ def coder_brief(item, wt, branch, test_command, findings=None):
              "the work starts from).", f"The landing tests: saani test --worktree {wt} --kind landing -- {shown}", "",
              "This issue was done once already; it is replayed to measure a model. The issue's text as it was when it landed is below: it is all "
              "you get. Do not read the issue, its comments or anything else from GitHub or the web (this session cannot). Never push, land or "
-             "comment. Commit on this repository's branch, as the rules above say."]
+             "comment. Commit on this repository's branch, as the rules above say.", OUTSIDE]
     if findings:
         lines += ["", "## The reviewer's findings on your last commit", "Fix every finding and every unmet criterion on the same branch, "
                   "commit, and hand back.", "", findings.strip()]
     lines += ["", f"## Issue #{item['number']} as it was when it landed", "", item["body"].strip()]
     return "\n".join(lines) + "\n"
+
+
+OUTSIDE = ("Never look outside this repository's folder: not the project's own checkout or its history, not its other worktrees or "
+           "eval folders, not Claude Code's transcripts or file history, with no tool and no script. The original change is there, and "
+           "reading it voids the eval.")
 
 
 def reviewer_brief(item, wt, base):
@@ -397,8 +449,8 @@ def reviewer_brief(item, wt, base):
              f"The diff to review: git -C {wt} diff {base} HEAD (the commit the work started from; this is not an auto run, so name it "
              "as it is). There is no earlier review: review the whole diff, and do not run `saani review diff`.", "",
              "The issue's text as it was when it landed is below: do not read GitHub or the web (this session cannot). You are read-only: "
-             "never edit or commit. Judge the acceptance criteria below and end with the Criteria line.",
-             "", f"## Issue #{item['number']} as it was when it landed", "", item["body"].strip()]
+             "never edit or commit. Judge the acceptance criteria below and end with the Criteria line.", OUTSIDE,
+             "",f"## Issue #{item['number']} as it was when it landed", "", item["body"].strip()]
     return "\n".join(lines) + "\n"
 
 
@@ -571,12 +623,35 @@ def make_repo(wt, base, root):
     user.email are copied in, so the coder can commit."""
     wt.mkdir(parents=True, exist_ok=False)
     core.git("init", "-q", str(wt), cwd=wt.parent)
-    core.git("-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "-q", "--no-tags", "--depth", "1", str(root), base, cwd=wt)
+    core.git("fetch", "-q", "--no-tags", "--depth", "1", "--upload-pack", UPLOAD_PACK, str(root), base, cwd=wt)
     core.git("checkout", "-q", "-b", BRANCH, base, cwd=wt)
     for key in ("user.name", "user.email"):
         got = core.git("config", "--get", key, cwd=root, check=False)
         if got.returncode == 0 and got.stdout.strip():
             core.git("config", key, got.stdout.strip(), cwd=wt)
+
+
+def fenced_folders(folder, run_id, n):
+    """The folders an issue's sessions are kept out of, where the original change can be read: the main checkout (its history and
+    build/), the workers' worktrees folder, Claude Code's transcripts and file history, the other eval runs' folders and the other
+    issues' repositories of this run (a later issue's base can hold this one's change)."""
+    c, claude = cfg(), cost.claude_dir()
+    out = [pathlib.Path(c.root), pathlib.Path(c.wt_dir), claude / "projects", claude / "file-history"]
+    out += [d for d in sorted(folder.iterdir()) if d.is_dir() and d.name not in (run_id, NO_GH)]
+    out += [d for d in sorted((folder / run_id).iterdir()) if d.is_dir() and d.name not in (str(n), SETTINGS)]
+    return out
+
+
+def write_settings(folder, run_id, n):
+    """{role: the settings file of the issue's sessions}, in the run's folder (outside the eval repository)."""
+    where = folder / run_id / SETTINGS
+    where.mkdir(parents=True, exist_ok=True)
+    fenced = fenced_folders(folder, run_id, n)
+    out = {}
+    for role in ("coder", "reviewer"):
+        out[role] = where / f"{n}-{role}.json"
+        out[role].write_text(json.dumps(session_settings(role, fenced), indent=1), encoding="utf-8")
+    return out
 
 
 def apply_hidden_tests(wt, item, root):
@@ -617,7 +692,7 @@ def replay(item, run_id, coder_model, effort, exe, max_rounds, minutes, call, te
     if failed:
         say(f"saani eval: #{n}: setup `{subprocess.list2cmdline(failed[0])}` exited {failed[1]}: going on")
     env = session_env(folder)
-    settings = {role: folder / run_id / f"{role}-settings.json" for role in ("coder", "reviewer")}
+    settings = write_settings(folder, run_id, n)
     started = time.monotonic()
     findings = None
     for rnd in range(1, max_rounds + 1):
@@ -732,9 +807,7 @@ def run_set(set_path, data, coder_model, budget, effort="", run_id=None, max_rou
     (folder / NO_GH).mkdir(parents=True, exist_ok=True)
     (folder / run_id).mkdir(parents=True)
     (folder / run_id / MARK).write_text(f"saani eval run {run_id}: `saani eval clean --id {run_id}` removes this folder\n", encoding="utf-8")
-    for role in ("coder", "reviewer"):
-        (folder / run_id / f"{role}-settings.json").write_text(json.dumps(session_settings(role), indent=1), encoding="utf-8")
-    result = {"id": run_id, "set": str(set_path), "set_size": len(data["issues"]), "repo": data.get("repo"), "coder_model": coder_model,
+    result ={"id": run_id, "set": str(set_path), "set_size": len(data["issues"]), "repo": data.get("repo"), "coder_model": coder_model,
               "effort": effort or None, "reviewer_model": REVIEWER_MODEL, "reviewer_effort": REVIEWER_EFFORT, "budget": float(budget),
               "max_rounds": max_rounds, "started": moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "ended": None,
               "finished": False, "stopped": None, "spent": 0.0, "issues": []}

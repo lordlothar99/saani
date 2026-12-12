@@ -1146,9 +1146,12 @@ fetches the integration branch).
   landed commit and its landing time are its last own commit's; each test file is taken at the last of its own commits that touched it.
 - **How it replays.** `saani eval run --set FILE --coder-model M [--effort E] --budget USD`, per issue, in the set's order: a repository
   of its own, `<name>-eval/<id>/<n>` beside the main checkout: `git init`, then only the base commit fetched from the main checkout
-  (`git fetch --depth 1 <main checkout> <base>`, with `uploadpack.allowAnySHA1InWant` given on that command only), checked out on the
+  (`git fetch --depth 1 --upload-pack "git -c uploadpack.allowAnySHA1InWant=true upload-pack" <main checkout> <base>`: the main
+  checkout's side gives a commit that is no branch tip, under any protocol version, and no config file is changed), checked out on the
   branch `replay` (`[worktrees] setup` runs in it). It is no worktree of the project: it has no remote, shares no ref, branch or stash
-  with the project's repository and holds none of the original change's objects. A headless coder runs in it, `claude -p` through the
+  with the project's repository and holds none of the original change's objects. It has no tags and no history either: a project whose
+  tests or setup read them (`git describe`, setuptools-scm and the like) fails its hidden tests or its setup for every candidate, so
+  an eval does not suit it. A headless coder runs in it, `claude -p` through the
   runner function (`saani/runner.py`, the argv an away run uses, with the eval's own flags added: below), on the candidate model and
   effort, briefed (on its standard input) with `agents/coder.md` and the issue as it was at landing; then the reviewer, always on
   **opus at effort high** (the fixed judge: every candidate is reviewed by the same model at the same effort, passed explicitly), with
@@ -1160,7 +1163,9 @@ fetches the integration branch).
   show <commit>:<path>`, each at the last of the issue's own commits that touched it; one that commit deleted is removed), and the
   landing tests (`[tests] landing`) run in the eval repository through the project's test queue, as `saani test --kind landing --fresh`
   runs them, with the sessions' environment (below: this is code the candidate wrote). Pass or fail is recorded per issue. A test file
-  the landing took from another issue merged into its branch can fail for that reason alone: read a failure before judging the model.
+  can hold another issue's change and fail for that reason alone: one merged into the landing's branch, or one that landed between the
+  issue's own commits (the issue changed a test file, another issue changed it, then a follow-up commit of the issue changed it again:
+  the follow-up's version carries the other's change). Read a failure before judging the model.
 - **What it scores.** Per issue and in total (`build/saani-eval-<id>.md`, and `.json`; `--json` prints the JSON; `saani eval report --id
   ID` again): hidden tests pass or fail, the criteria met / not met / uncertain (the reviewer's `Criteria:` line), the review rounds, the
   cost (estimate, `saani/cost.py`, from the sessions' own transcripts: coder and reviewer), the wall time, the lines changed, and beside
@@ -1178,10 +1183,19 @@ fetches the integration branch).
   worktrees folder's, so `saani kpis` does not count their cost. The map's list of live sessions may show an eval's session (its folder
   name holds the project's), with no issue. A `[worktrees] folder` that holds the eval folder (or the reverse) is refused.
 - **Guardrails, not a sandbox.** Saani's guard does not apply to an eval's sessions: no auto run is registered for them. What applies is:
-  - deny rules (`--settings`, a file in the run's folder): the web (`WebFetch`, `WebSearch`, `curl`, `wget`, `Invoke-WebRequest`,
-    `Invoke-RestMethod`), the GitHub MCP server under its usual names, `gh`, `git push`, `git remote`, `git fetch`, `git pull`, `git clone`, `ssh`, `scp`, and the commands of Saani
-    that land, merge, deploy, release, comment or start a run; the reviewer is also denied editing and committing. A deny wins over any
-    allow, the user's own included;
+  - deny rules (`--settings`, a file per issue and role in the run's `settings/` folder): the web (`WebFetch`, `WebSearch`, `curl`,
+    `curl.exe`, `wget`, `Invoke-WebRequest`, `Invoke-RestMethod`), the GitHub MCP server under its usual names, `gh`, `git push`, `git
+    remote`, `git fetch`, `git pull`, `git clone`, `git ls-remote`, `ssh`, `scp`, and the commands of Saani that land, merge, deploy,
+    release, comment or start a run; each command in both shells (`Bash(...)` and `PowerShell(...)`, from one list). The reviewer is
+    also denied the editing tools (Edit, Write, NotebookEdit) and `git commit`, `git reset` and `git checkout` in both shells. A deny
+    wins over any allow, the user's own included;
+  - deny rules for the folders that hold the original change: the main checkout (its history and `build/`), the workers' worktrees
+    folder, Claude Code's transcripts and file history (`<config>/projects`, `<config>/file-history`), the other eval runs' folders and
+    the other issues' repositories of the same run (a later issue's base can hold an earlier one's change): `Read` (which Grep and Glob
+    apply too) and `Edit` (which covers Write) under each, in Claude Code's path syntax (`//` and the path with forward slashes, a
+    Windows drive as `/c`: `Read(//c/w/webshop/**)`), and `git -C <folder>` and `cd <folder>` in both shells, spelled `C:/...`,
+    `c:/...` and `/c/...`, quoted or not, followed by a space, a slash or a closing quote (never a bare prefix: that would fence off the
+    eval repositories beside it too);
   - no MCP server (`--strict-mcp-config` with no `--mcp-config`), so no GitHub tool;
   - the user's settings only (`--setting-sources user`): the project's allow list (`.claude/settings.json` of the base commit) does not
     load;
@@ -1190,9 +1204,13 @@ fetches the integration branch).
   - git unable to push: no remote, no credential helper and no password prompt, and every push URL under `https://github.com/`,
     `git@github.com:` or `ssh://` rewritten to a folder that does not exist (`GIT_CONFIG_COUNT`, `pushInsteadOf`);
   - a history that holds only the base commit, so the original change cannot be read from it;
-  - the briefs: never push, land or comment, never read GitHub or the web.
-  These are guardrails: a session that sets out to get past them might. The guard's allowlist does not know `saani eval`, so an auto
-  run is refused all of it.
+  - the briefs: never push, land or comment, never read GitHub or the web, never look outside the eval repository.
+
+  These are guardrails, not a sandbox: a session that sets out to get past them can. What remains open: a tool that is not denied
+  can still reach the network or the disk, so a public repository can still be fetched (by `python`, `node` or any program that speaks
+  HTTP), and the main checkout can still be read by a script, by `git --git-dir=...`, by a relative path (`git -C ../webshop`) or a
+  backslash spelling of it. The score of a session that did so is void; the transcripts in `<config>/projects` show what each session
+  ran. The guard's allowlist does not know `saani eval`, so an auto run is refused all of it.
 - **Clean.** `saani eval clean [--id ID] [--dry-run]` removes the eval's run folders (each holds the `.saani-eval` mark `saani eval run`
   wrote) and their repositories, nothing else: no branch, no worktree and no other folder. The reports and briefs in `build/` stay.
 
