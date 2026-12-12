@@ -376,7 +376,7 @@ def test_read_issues_takes_the_decision_from_the_comments(monkeypatch):
              "comments": [{"body": comments.render("progress", {"Decision": "go right"}), "authorAssociation": "COLLABORATOR"},
                           {"body": comments.render("progress", {"Decision": "spoof"}), "authorAssociation": "NONE"}]}]
     monkeypatch.setattr(auto, "gh", lambda *a: json.dumps(rows))
-    monkeypatch.setattr(auto, "read_types_and_statuses", lambda: ({}, {}))
+    monkeypatch.setattr(auto, "read_listing", lambda: ({}, {}, {}))
     assert [i["decision"] for i in auto.read_issues()] == ["go left", None, None, "go right"]
 
 

@@ -13,13 +13,14 @@ those into plain words, with the contradictions the owner named:
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
 Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
-has no row Saani reads, no Auto row, or an Auto value it cannot read; it never changes the list or the exit code.
+has no row Saani reads, no Auto row, or an Auto value it cannot read; and one (`link_conflicts`) for an issue whose Parent or Blocked by row
+contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code.
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
 import subprocess
 
-from . import config, profile
+from . import config, glance, profile
 
 STATUS_NAME = {"done": "Done", "closed": "Not planned or Duplicate", "started": "In progress", "review": "In review"}
 
@@ -109,7 +110,7 @@ def unreadable(board, statuses_on=True, c=None):
     (`statuses_on` False) `choose` applies no filter, so also those in Backlog; never an issue labelled idea, answer or act (`choose` leaves
     them). Saani reads the issue's facts from that table (docs/SAANI.md, "The issue contract"); without the Auto row the issue is still
     eligible (the move to Todo is the gate), flagged "no At a glance", and the release pull request says `refs`, not `Closes`; the warning adds
-    what else is missing (no Size row: the default models; no Blocked by row: no blockers read). A warning, never a refusal. Pure: `board`
+    what else is missing (no Size row: the default models; no Blocked by row: only GitHub's own blockers are read). A warning, never a refusal. Pure: `board`
     is the board's columns (each card carries `glance`)."""
     lab = {**config.Config().labels, **((c or profile.cfg()).labels or {})}
     skip = {lab["idea"], lab["answer"], lab["act"]}
@@ -124,10 +125,27 @@ def unreadable(board, statuses_on=True, c=None):
                 continue
             why = ("it has no At a glance row Saani reads" if not g else "its At a glance table has no Auto row" if "auto" not in g
                    else "its Auto value cannot be read")
-            more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: no blockers read")) if row not in g]
+            more = [t for row, t in (("size", "no Size row: the default models"), ("blocked_by", "no Blocked by row: only GitHub's own blockers are read")) if row not in g]
             out.append({"number": card["number"], "title": card.get("title", ""),
                         "warning": f"{why}: unless something else holds it back (no Type, a blocker, the owner), an auto run takes it, flagged \"no At a glance\", and the release pull request gives it `refs`, "
                                    f"not `Closes`" + "".join(f"; {t}" for t in more)})
+    return sorted(out, key=lambda w: w["number"])
+
+
+def link_conflicts(board):
+    """The warnings for the open issues whose At a glance rows and GitHub's own links (sub-issue parent, issue dependencies; saani/native.py,
+    #188) disagree: [{number, title, warning}] by number, one per disagreement (`glance.conflicts`: the Parent row names another issue than
+    GitHub's parent; the Blocked by row names open issues and GitHub has open blockers, and the sets differ). A row or a native link alone
+    is no disagreement. A warning, never a refusal: the pick and the map use GitHub's parent, and the union of the blockers. Pure: `board`
+    is the board's columns (each card carries `glance`, the rows, and `native`)."""
+    cards = [card for column in board for card in column["cards"]]
+    open_numbers = {c["number"] for c in cards if c.get("state", "OPEN") == "OPEN"}
+    out = []
+    for card in cards:
+        if card.get("state", "OPEN") != "OPEN":
+            continue
+        out += [{"number": card["number"], "title": card.get("title", ""), "warning": text}
+                for text in glance.conflicts(card.get("glance"), card.get("native"), open_numbers)]
     return sorted(out, key=lambda w: w["number"])
 
 
@@ -160,12 +178,13 @@ def collect():
 
 def read():
     """The board's issues read once from GitHub, like the map (a gh failure stops the command): the issues with an incorrect profile, and
-    the warnings (`unreadable`) of the same read."""
+    the warnings of the same read (`unreadable` and `link_conflicts`, by issue number)."""
     from . import board_server
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    rows.warnings = unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", [])))
+    rows.warnings = sorted(unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", []))) + link_conflicts(got["board"]),
+                           key=lambda w: w["number"])
     return rows
 
 
