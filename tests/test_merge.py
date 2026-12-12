@@ -329,15 +329,24 @@ class CloseGh(FakeGh):
         self.labels = {5: ["in-main", "infra"], 6: ["in-dev"], 8: ["in-dev"], 9: ["in-main"]}
         self.states = {5: "OPEN", 6: "OPEN", 8: "OPEN", 9: "CLOSED"}
         glance = "## At a glance\n| Field | Value |\n|---|---|\n| Auto | {} |\n"
-        self.bodies = {6: glance.format("✅ Yes"), 8: glance.format("🟡 Partly") + "| Needs the owner | Yes |\n"}   # #8: work left
+        self.bodies = {5: glance.format("✅ Yes"), 6: glance.format("✅ Yes"),
+                       8: glance.format("🟡 Partly") + "| Needs the owner | Yes |\n"}   # #8: work left
+        self.glance = glance
         self.subs = {}                                                   # n -> sub_issues_summary
+        self.fails = {}                                                  # n -> the SystemExit text of a read of that issue
+        self.listed = [5]                                                # the open in-main issues
         self.pr["body"] = "Notes\n\nrefs #6, #8\n"
 
     def json(self, *cmd):
         if cmd[:3] == ("gh", "issue", "list"):
-            return [{"number": 5}]
+            return [{"number": n} for n in self.listed]
         if cmd[:2] == ("gh", "api") and "/issues/" in cmd[2]:
-            return self.subs.get(int(cmd[2].rsplit("/", 1)[1]))
+            n = int(cmd[2].rsplit("/", 1)[1])
+            if n in self.fails:
+                raise SystemExit(self.fails[n])
+            return self.subs.get(n)
+        if cmd[:3] == ("gh", "issue", "view") and int(cmd[3]) in self.fails:
+            raise SystemExit(self.fails[int(cmd[3])])
         if cmd[:3] == ("gh", "issue", "view"):
             n = int(cmd[3])
             if cmd[-1] == "body":
@@ -352,6 +361,7 @@ def closing(world, monkeypatch, cfg):
     cfg.version_file = "pkg/__init__.py"
     cfg.close_on_release = True
     monkeypatch.setattr(merge.notes, "release_after_merge", lambda n, sha: "v1.2.0")
+    monkeypatch.setattr(merge.notes, "release_due", lambda before, after: True)       # the merge changes the version: a release will be made
     return world
 
 
@@ -369,7 +379,40 @@ def test_a_release_closes_the_open_issues_it_carries(closing, capsys):
     out = capsys.readouterr().out
     assert "#6: closed as completed" in out
     assert ("gh", "issue", "edit", "8", "--repo", "acme/webshop", "--remove-label", "in-dev") in written     # released: in-dev off, no close
-    assert not any(c[:4] == ("gh", "issue", "comment", "8") for c in written)
+    assert "#8: in-dev removed, left open (work left for the owner)" in out
+    stage = [c for c in written if c[:4] == ("gh", "issue", "comment", "8")]
+    assert len(stage) == 1 and "saani:stage" in stage[0][-1] and "labels=-in-dev" in stage[0][-1]       # the label change is recorded
+
+
+def test_a_left_open_issue_that_already_carried_in_main_loses_it_too(closing, capsys):
+    closing.gh.labels[8] = ["in-main"]                                # the relabel after the merge had swapped in-dev for in-main
+    assert merge.run_command(args()) == 0
+    assert ("gh", "issue", "edit", "8", "--repo", "acme/webshop", "--remove-label", "in-main") in closing.gh.written
+    assert 8 not in closed(closing)
+    assert "#8: in-main removed, left open" in capsys.readouterr().out
+
+
+def test_an_in_main_issue_with_work_left_is_not_closed_either(closing):
+    closing.gh.bodies[5] = closing.gh.glance.format("🟡 Partly")
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == [6]
+    assert ("gh", "issue", "edit", "5", "--repo", "acme/webshop", "--remove-label", "in-main") in closing.gh.written
+
+
+def test_a_number_gh_cannot_find_is_skipped_and_the_others_still_close(closing, capsys):
+    closing.gh.pr["body"] = "Notes\n\nrefs #6, #8, #77\n"
+    closing.gh.fails[77] = "failed: gh issue view 77\nGraphQL: Could not resolve to an issue or pull request with the number of 77."
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == [5, 6]
+    assert "warning: #77 skipped, it cannot be found" in capsys.readouterr().out
+
+
+def test_an_outage_reading_one_issue_keeps_it_open_and_stops_nothing(closing, capsys):
+    closing.gh.fails[6] = "failed: gh issue view 6\nHTTP 502: Bad Gateway"
+    assert merge.run_command(args()) == 0
+    assert closed(closing) == [5]                                     # #6 is not closed; #5 is; the milestone step still ran
+    assert "warning: could not read #6" in capsys.readouterr().out
+    assert closing.gh.milestones == [{"number": 1, "title": "v1.2.0", "state": "closed"}]
 
 
 def test_a_refs_issue_with_an_open_sub_issue_stays_open_even_with_auto_yes(closing):
@@ -389,6 +432,7 @@ def test_a_dry_run_prints_the_same_split_before_the_merge(closing, capsys):
     out = capsys.readouterr().out
     assert "dry-run: closed by the release (refs, nothing left, close_on_release): #6" in out
     assert "dry-run: stay open for the owner (refs): #8" in out
+    assert "dry-run: #8: in-main removed, left open (work left for the owner)" in out
 
 
 def test_after_the_merge_the_summary_is_the_same_split(closing, capsys):
@@ -396,6 +440,42 @@ def test_after_the_merge_the_summary_is_the_same_split(closing, capsys):
     out = capsys.readouterr().out
     assert "closed by the release (refs, nothing left, close_on_release): #6" in out
     assert "stay open for the owner (refs): #8" in out and "(refs): #6" not in out
+
+
+def test_the_summary_says_closed_by_the_release_only_when_a_release_will_be_made(closing, monkeypatch, capsys):
+    monkeypatch.setattr(merge.notes, "release_due", lambda before, after: False)      # the version is not changed
+    ci.print_closing({"body": "refs #6, #8"}, 7, run=closing.gh)
+    out = capsys.readouterr().out
+    assert "closed by the release" not in out and "stay open for the owner (refs): #6, #8" in out
+
+
+def test_no_release_is_due_without_a_version_file_or_with_a_deploy(closing, cfg):
+    assert ci.release_due({}) is True
+    cfg.version_file = ""
+    assert ci.release_due({}) is False
+    cfg.version_file, cfg.deploy_command = "pkg/__init__.py", ["deploy-prod"]
+    assert ci.release_due({}) is False
+
+
+def test_a_release_is_due_when_the_version_changes_and_has_no_release_yet(cfg, monkeypatch):
+    cfg.version_file = "pkg/__init__.py"
+    versions = {"main": '__version__ = "1.1.0"', "dev": '__version__ = "1.2.0"'}
+    monkeypatch.setattr(merge.notes, "file_at", lambda ref, path: versions[ref])
+    monkeypatch.setattr(merge.notes, "release_exists", lambda tag: tag == "v9.9.9")
+    assert merge.notes.release_due("main", "dev") is True
+    assert merge.notes.release_due("dev", "dev") is False                 # the version does not change
+    versions["dev"] = '__version__ = "9.9.9"'
+    assert merge.notes.release_due("main", "dev") is False                # that release exists already
+
+
+def test_a_missing_number_is_skipped_and_an_outage_counts_as_staying_open_in_the_summary(closing, capsys):
+    closing.gh.fails[77] = "failed: gh issue view 77\nHTTP 404: Not Found"
+    closing.gh.fails[6] = "failed: gh issue view 6\nHTTP 502: Bad Gateway"
+    ci.print_closing({"body": "refs #6, #8, #77"}, 7, run=closing.gh)          # nothing raises
+    out = capsys.readouterr().out
+    assert "warning: #77 skipped, it cannot be found" in out and "warning: could not read #6" in out
+    assert "stay open for the owner (refs): #6, #8" in out and "#77" not in out.split("stay open")[1]
+    assert "closed by the release" not in out
 
 
 def test_without_the_setting_every_refs_issue_stays_open_as_before(closing, cfg, capsys):

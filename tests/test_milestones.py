@@ -23,6 +23,7 @@ class Io:
         self.issues = dict(issues or {})
         self.prs = dict(prs or {})                                       # pull request -> {body, base}
         self.pr_reads = []
+        self.comments = {}                                               # issue -> its comments' bodies
         self.titles = dict(titles or {})                                 # issue -> title (default "Issue n")
         self.written = []
         self.refuse = None
@@ -44,6 +45,10 @@ class Io:
             return "\n".join(json.dumps({"number": n, "title": self.title(n)}) for n, (s, t) in sorted(self.issues.items()) if t == title and s == "OPEN")
         if "/issues?state=all" in url:
             return "\n".join(json.dumps({"number": n, "state": s.lower(), "title": self.title(n), "milestone": t}) for n, (s, t) in self.issues.items())
+        if "/comments?" in url:                                          # the comments of an issue: ids of those starting with the prefix
+            n = int(re.search(r"/issues/(\d+)/comments", url).group(1))
+            prefix = re.search(r'startswith\("([^"]*)"\)', cmd[-1]).group(1)
+            return "\n".join(str(i) for i, b in enumerate(self.comments.get(n, [])) if b.startswith(prefix))
         if "/pulls/" in cmd[2] and cmd[1] == "api":                      # one REST read per release pull request: its body and base
             number = int(cmd[2].rsplit("/", 1)[1])
             self.pr_reads.append(number)
@@ -119,6 +124,9 @@ def test_a_release_closed_the_keywords_of_its_commits_and_of_its_pull_requests_i
     assert milestones.release_issues(messages, bodies, "main") == {1, 2, 8}
     # close_on_release without a deploy: the release closes what the description names with refs too, as `saani merge` does
     assert milestones.release_issues(messages, bodies, "main", refs_close=True) == {1, 2, 4, 8}
+    # with `credit`: only the refs issues the release really closed
+    assert milestones.release_issues(messages, bodies, "main", refs_close=True, credit=lambda n: False) == {1, 2, 8}
+    assert milestones.release_issues(messages, bodies, "main", refs_close=True, credit=lambda n: n == 4) == {1, 2, 4, 8}
 
 
 def test_an_issue_landed_in_the_last_release_that_closed_it():
@@ -355,6 +363,7 @@ def test_with_close_on_release_and_no_deploy_a_refs_issue_counts_as_closed_by_th
     """`saani merge` closes the issues the release pull request names with refs (close_on_release): the doctor agrees."""
     io = drifted()
     io.issues[4] = ("CLOSED", "Later")                                  # PR #51 names it with refs; the release closed it
+    io.comments[4] = ["Released in v1.2.0 (pull request #51). The release is this project's deploy, so the issue is closed."]
     milestones.doctor(io=io, git=git_with(RANGES))
     assert "#4 was closed" not in capsys.readouterr().out
     released.close_on_release = True
@@ -373,6 +382,19 @@ def test_with_close_on_release_a_refs_issue_left_open_with_work_left_is_not_expe
     milestones.doctor(io=io, git=git_with(RANGES))
     out = capsys.readouterr().out
     assert "#4" not in out.replace("#40", "")
+
+
+def test_a_refs_issue_left_open_by_the_release_and_closed_by_hand_later_is_no_drift(released, capsys):
+    """The release left #4 open (no "Released in" comment); the owner closed it by hand afterwards: not in the release's milestone, no finding."""
+    released.close_on_release = True
+    io = drifted()
+    io.issues[4] = ("CLOSED", "Later")
+    io.comments[4] = ["Released in v1.1.0 (pull request #50). ..."]       # an older release's comment is no proof for v1.2.0
+    milestones.doctor(io=io, git=git_with(RANGES))
+    out = capsys.readouterr().out
+    assert "#4 was closed" not in out
+    milestones.doctor(fix=True, io=io, git=git_with(RANGES))
+    assert io.issues[4] == ("CLOSED", "Later")                           # --fix-milestones never moves it
 
 
 def test_the_doctor_fix_makes_the_safe_moves_and_a_dry_run_only_prints_them(released, capsys):

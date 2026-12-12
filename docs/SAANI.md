@@ -1041,8 +1041,11 @@ release: it prints "no release: v<x> already exists". With `[release] close_on_r
 deploy), a release the merge just made also closes the issues it carries: the open ones the pull request names with `refs #n` and the open ones
 labelled `in-main` (left by an earlier merge), each as completed, without `in-dev` and `in-main`, with a comment naming the version. A `refs`
 issue with work left (the rule of `Closes` / `refs` in the release pull request: Auto Partly, an owner part, an open sub-issue, no At a
-glance) is left open: no close, no milestone, its stage labels removed. The merge (and `--dry-run`) prints one line for the refs issues the
-release closes and one for those that stay open; the doctor does not expect an open issue in the release's milestone. No release, no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
+glance) is left open: no close, no milestone, its stage labels removed (a line and a stage comment say so). The merge (and `--dry-run`)
+prints one line for the refs issues the release closes (only when it will make a release: `version_file` set and its version changed) and
+one for those that stay open; a number gh cannot find is skipped with a warning, an issue it cannot read stays open (warned), and neither
+stops the other closes or the later steps. The `in-main` issues get the same check. The doctor does not expect an open issue, nor one the
+release did not close, in the release's milestone. No release, no close. A tag is never moved or deleted. If the release step fails for any reason, the merge
 stays done: `saani merge` prints a `next:` line with the `saani release create <version> --target <sha> --from-pr <N>` to run by hand, and
 exits 1; with `--deploy` the deploy still runs and the `next:` line is printed again as the last line. The version is read from the first
 line that starts with `version` or `__version__` (the key quoted or not, then `=` or `:` and a quoted value: `__version__ = "1.2.0"`,
@@ -1080,8 +1083,9 @@ can receive an issue (saani/milestones.py).
   holding open issues. What X closed is read from git: the commits between its tag and the final release before it (by version, the tags
   fetched first), a closing keyword in their messages, and the description of each pull request into production that the range's
   first-parent merge commits name ("Merge pull request #N", so a pull request merged into the integration branch is never read), one REST
-  call per pull request: its `Closes #n`, and with `close_on_release` and no `[deploy] command` also its `refs #n` (the release closes
-  those too, as `saani merge` does). A pull request that cannot be read is skipped and named. Only final releases (a pre-release such as
+  call per pull request: its `Closes #n`, and with `close_on_release` and no `[deploy] command` also the `refs #n` issues that release
+  really closed (`saani merge` leaves the comment "Released in v<version> ..." on each; a refs issue it left open with work left, and
+  the owner closed by hand later, is not credited to the release and never moved into its milestone; read only for the closed refs candidates). A pull request that cannot be read is skipped and named. Only final releases (a pre-release such as
   `v1.3.0-rc.1` needs no milestone) from `[release] milestones_from` (a tag like `v1.2.3`, compared by version; empty: every release) are
   checked, so a project with older history starts the rule at one release. `saani doctor --fix` only reports this (an auto run reports it
   and never moves a milestone); the owner's **`saani doctor --fix-milestones`** (no issue numbers; `--dry-run` prints the moves and writes
