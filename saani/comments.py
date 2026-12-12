@@ -240,7 +240,10 @@ def review_fields(fields, issue, worktree):
     fields as they are (a review comment without a record). A `Criteria` field (the verdict counts of the acceptance criteria, key in any case) is checked, and
     that comment records no commit and no diff hash."""
     from . import review
-    for key in [k for k in fields if k.lower() == review.CRITERIA.lower()]:
+    keys = [k for k in fields if k.lower() == review.CRITERIA.lower()]
+    if len(keys) > 1:
+        raise SystemExit(f"more than one --field {review.CRITERIA} ({', '.join(keys)}): give the reviewer's one line")
+    for key in keys:
         review.check_criteria(fields[key])
         fields = {(review.CRITERIA if k == key else k): v for k, v in fields.items()}
         return fields                    # the verdict, not the start of a review: it records no commit and no diff hash
@@ -269,7 +272,7 @@ def cmd_comment(args):
     if args.kind == "review":
         fields = review_fields(fields, args.issue, worktree)
     post(args.issue, args.kind, fields, text or "", Direct(args.dry_run), cmd=f"comment {args.kind}")
-    if args.kind == "review":
+    if args.kind == "review" and "Criteria" not in fields:      # a verdict is not the start of a review: no model line, no second read of the issue
         from . import review
         print(review.model_line(review.worktree_of(args.issue, worktree), issue_state(args.issue)[0]))
     return 0

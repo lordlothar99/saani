@@ -151,7 +151,8 @@ The project's own rules (its CLAUDE.md, its saani.toml) win where they differ fr
    - **Criteria.** The reviewer also hands back each acceptance criterion of the issue as met, not met or uncertain. Record them when it is
      back: `saani comment <n> review --worktree <worktree> --field Criteria="<n> met, <n> not met, <n> uncertain" --body-file <worktree>/build/criteria-<n>.md`
      (the verdict of each criterion, written with the Write tool; it records no reviewed commit, so the review rounds stay one per review)
-     (`none` for an issue without criteria; no new flag). A criterion **not met** is a finding like a defect: it goes back to the same
+     (`none` for an issue without criteria, as the reviewer's closing line says; post exactly that one line, once, one `Criteria` key; the
+     verdict comment prints no `reviewer model:` line; no new flag). A criterion **not met** is a finding like a defect: it goes back to the same
      coder and the issue does not land (`saani land`) until a re-review finds it met. One **uncertain** is said in the hand-back and the
      run's report (what would settle it); it does not stop the landing. You never tick the boxes of the issue body (the guard refuses it).
    - Then `saani land --worktree <path>` (posts On dev). Landings are one at a time, the lock does it. A conflict at landing goes back to
