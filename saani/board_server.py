@@ -48,7 +48,7 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, core, doctor, glance, profile, progress, queue
+from . import config, core, doctor, glance, native, profile, progress, queue
 from . import status as issue_status
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -469,8 +469,8 @@ def pr_row(raw, titles, last_run=None):
 def lifecycle(issue, open_numbers, today=None):
     """What the issue's At a glance table adds to its card: the auto fit (marked as read from the table), whether an open issue or a
     date still blocks it, and whether it is a tracking issue (an epic, the live checks) drawn as an anchor, not a task."""
-    g = issue.get("glance") or {}
-    out = {"blocked": glance.is_blocked(g, open_numbers, today or datetime.date.today().isoformat()),
+    g = glance.merge(issue.get("glance"), issue.get("native"))     # the rows and GitHub's own links (saani/native.py, #188)
+    out = {"blocked":glance.is_blocked(g, open_numbers, today or datetime.date.today().isoformat()),
            "anchor": bool(re.search(r"\(epic\)|^live checks", issue.get("title", ""), re.I))}
     fit = (g.get("auto") or {}).get("fit")
     if fit:
@@ -904,32 +904,28 @@ def tests():
 
 
 def issue_types(state, since=None):
-    """({issue number: its GitHub issue Type (Bug, Task, Feature...)}, {issue number: its GitHub status {name, category}}) of the open or
-    the closed issues. `gh issue list --json` has neither field (#38, saani/status.py), so both are read from one REST listing; an issue
-    without them, or a refused call, is simply not in the dicts."""
-    url = f"repos/{cfg().repo}/issues?state={state}&per_page=100" + (f"&since={since}T00:00:00Z" if since else "")
-    rows = run("gh", "api", *(["--paginate"] if state == "open" else []), url, "--jq",
-               r'.[] | select(.pull_request | not) | "\(.number)\t\(.type.name // "")\t\(.status.name // "")\t\(.status.category // "")"', timeout=60)
-    types, statuses = {}, {}
-    for line in rows.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].isdigit():
-            continue
-        if parts[1]:
-            types[int(parts[0])] = parts[1]
-        if len(parts) > 3 and parts[2]:
-            statuses[int(parts[0])] = {"name": parts[2], "category": parts[3] or None}
-    return types, statuses
+    """({issue number: its GitHub issue Type (Bug, Task, Feature...)}, {issue number: its GitHub status {name, category}}, {issue number:
+    GitHub's own parent and open blockers {blocked_by, parent}}) of the open or the closed issues. `gh issue list --json` has none of these
+    fields (#38, saani/status.py; the parent and blockers need gh 2.94, #188), so all are read from one REST listing; an issue without
+    them, or a refused call, is simply not in the dicts. The native links are read for the open issues only: one more call per issue with a
+    native blocker."""
+    repo = cfg().repo
+    url = f"repos/{repo}/issues?state={state}&per_page=100" + (f"&since={since}T00:00:00Z" if since else "")
+    rows = run("gh", "api", *(["--paginate"] if state == "open" else []), url, "--jq", native.LISTING_JQ, timeout=60)
+    types, statuses, links = native.parse_listing(rows, repo)
+    if state != "open":
+        links = {}
+    return types, statuses, native.read_native(links, repo, lambda *a: run("gh", *a, timeout=60))
 
 
 def gh_issues(*filters):
     rows = run("gh", "issue", "list", "--repo", cfg().repo, *filters, "--json", "number,title,labels,milestone,state,stateReason,updatedAt,body", timeout=60)
     state = filters[filters.index("--state") + 1] if "--state" in filters else "open"
     since = next(iter(re.findall(r"closed:>=(\d{4}-\d{2}-\d{2})", " ".join(filters))), None)
-    types, statuses = issue_types(state, since)
+    types, statuses, links = issue_types(state, since)
     return [{"number": r["number"], "title": r["title"][:120], "state": r.get("state", "OPEN"), "state_reason": r.get("stateReason"),
              "type": types.get(r["number"]),
-             "status": statuses.get(r["number"]),
+             "status": statuses.get(r["number"]), "native": links.get(r["number"]),
              "labels": [x["name"] for x in r.get("labels", [])], "milestone": (r.get("milestone") or {}).get("title"),
              "glance": glance.parse(r.get("body"))}                  # the body itself stays here: the panel asks for it on demand
             for r in json.loads(rows or "[]")]

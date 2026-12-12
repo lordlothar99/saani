@@ -608,18 +608,21 @@ read, and what a missing one does (never a refusal: the feature is lost, quietly
 | Fact | Where it is written | Read by | When it is missing |
 |---|---|---|---|
 | Fit for an auto run | At a glance, row **Auto** (✅ Yes, 🟡 Partly, ⛔ No) | `saani/glance.py`, `saani/auto.py` `choose`; `saani/notes.py` `closes` | No table, no row or an unreadable value: the issue stays eligible (the owner's move to Todo is the gate) and is flagged "no At a glance"; the release pull request says `refs`, not `Closes` |
-| Blocked by | row **Blocked by** (`#n`, a date) | `glance.is_blocked` in `choose`; the map (`board_server`: the card says what blocks it) | Nothing is read: no blocker holds the issue back |
+| Blocked by | GitHub's own **blocked by** links (issue dependencies), and the row **Blocked by** (`#n`, a date) | `saani/native.py` reads GitHub's, `glance.merge` joins them with the row in one place; `glance.is_blocked` in `choose`; the map (`board_server`: the card says what blocks it) | Both count: an issue is blocked while any issue GitHub lists as its open blocker, or the row names, is open (a blocker already on dev or main counts as done); a date in the row holds it until then. Neither: no blocker holds the issue back. `saani doctor` warns when the row names open issues and GitHub's open blockers are other ones |
 | Needs the owner | row **Needs the owner** (No, Answer, Act) | `choose`; `notes.closes`; the kanban (`board_server.kanban_why`: the badge on a Backlog or Todo card) | The issue is not held for the owner; `refs` instead of `Closes` when Auto is not Yes |
 | Size | row **Size** (S, M, L) | `glance.size_of`, `saani auto pick` | No size: the run's default models (coder sonnet, reviewer opus) |
 | Deploy | row **Deploy** (None, what to deploy, `⛔ Do not deploy: why`) | `glance.deploy_blocked`, `saani/deploy.py`; the deployer agent | A row that does not start with "⛔", "Do not deploy" or "Don't deploy" never blocks; "⛔ Do not deploy" refuses the deploy of the issue. No row: nothing blocks |
-| Parent | row **Parent** (`#n`) | `glance.parse` only: nothing uses it today (the map does not show it) | Nothing changes. The native GitHub sub-issue link is what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`) |
+| Parent | GitHub's own sub-issue parent, else the row **Parent** (`#n`) | `saani/native.py`, `glance.merge` (GitHub's parent wins, the row is the fallback); nothing acts on the parent yet (the map does not show it) | Nothing changes. The native sub-issue link is also what counts, for `Closes` against `refs` (`notes.closes`, from GitHub's `sub_issues_summary`). `saani doctor` warns when the row names another issue than GitHub's parent |
 | The files it touches | paths between backticks anywhere in the body (`saani/core.py`; a folder such as `docs/` does not count) | `auto.issue_paths`, the overlap check of `choose` | An issue that names no path never waits on overlap |
 | The result | section `## Result`, one sentence | `saani/notes.py` (the release notes) | The release notes use the issue's title alone |
 | The acceptance criteria | section `## Acceptance criteria`, a checklist | the reviewer (agents/reviewer.md; `saani/review.py` `criteria_of`): the per-issue review checks each criterion (met, not met, uncertain) and records the verdicts in the review comment's `Criteria` field; release mode checks them again on the release pull request | An issue with none: the review says so (`Criteria=none`) and goes on; nothing is checked against it |
 
 The rows are found by their name, in the first table under a heading "At a glance". `saani doctor` warns about an open issue an auto run
 could take (Todo; also Backlog when the repo has no statuses) whose table has no row Saani reads, no Auto row, or an unreadable Auto value,
-and says what the run does without it. The planner (agents/planner.md) reads the project's own templates, writes the issue in that shape with these facts always
+and says what the run does without it; it also warns when a Parent or Blocked by row contradicts GitHub's own link (a different parent; open
+blockers in the row and on GitHub that are not the same issues). GitHub's links are read from the REST listing the pick and the map already
+make (`parent_issue_url`, `issue_dependencies_summary`), so a pick makes no more GitHub calls than before, except one per issue that has a
+native blocker (`dependencies/blocked_by`; only its open blockers count); no gh version is needed. The planner (agents/planner.md) reads the project's own templates, writes the issue in that shape with these facts always
 present, and puts the plan's steps in the section the template gives them (Saani's templates call it Way). Mapping a project's own row and
 section names in `saani.toml` is not done: it waits for a project that needs it.
 

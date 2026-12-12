@@ -13,13 +13,14 @@ those into plain words, with the contradictions the owner named:
 The board (saani/board_server.py `build_board`) puts them on every card (`problems`), so the map and the kanban show each such issue at its
 probable place with a warning badge; this command and `saani status` read the same list.
 Beside the list, a warning (`unreadable`) for each issue an auto run could take (Todo; without statuses also Backlog) whose At a glance table
-has no row Saani reads, no Auto row, or an Auto value it cannot read; it never changes the list or the exit code.
+has no row Saani reads, no Auto row, or an Auto value it cannot read; and one (`link_conflicts`) for an issue whose Parent or Blocked by row
+contradicts GitHub's own parent or blockers (#188); neither changes the list or the exit code.
 Pure functions (tests/test_doctor.py); only `collect` and the command read GitHub.
 """
 import json
 import subprocess
 
-from . import config, profile
+from . import config, glance, profile
 
 STATUS_NAME = {"done": "Done", "closed": "Not planned or Duplicate", "started": "In progress", "review": "In review"}
 
@@ -131,6 +132,23 @@ def unreadable(board, statuses_on=True, c=None):
     return sorted(out, key=lambda w: w["number"])
 
 
+def link_conflicts(board):
+    """The warnings for the open issues whose At a glance rows and GitHub's own links (sub-issue parent, issue dependencies; saani/native.py,
+    #188) disagree: [{number, title, warning}] by number, one per disagreement (`glance.conflicts`: the Parent row names another issue than
+    GitHub's parent; the Blocked by row names open issues and GitHub has open blockers, and the sets differ). A row or a native link alone
+    is no disagreement. A warning, never a refusal: the pick and the map use GitHub's parent, and the union of the blockers. Pure: `board`
+    is the board's columns (each card carries `glance`, the rows, and `native`)."""
+    cards = [card for column in board for card in column["cards"]]
+    open_numbers = {c["number"] for c in cards if c.get("state", "OPEN") == "OPEN"}
+    out = []
+    for card in cards:
+        if card.get("state", "OPEN") != "OPEN":
+            continue
+        out += [{"number": card["number"], "title": card.get("title", ""), "warning": text}
+                for text in glance.conflicts(card.get("glance"), card.get("native"), open_numbers)]
+    return sorted(out, key=lambda w: w["number"])
+
+
 def render_warnings(warnings):
     """The warnings as the command prints them (empty text for none)."""
     if not warnings:
@@ -165,7 +183,8 @@ def read():
     probe(board_server.cfg().repo)
     got = board_server.read_board(strict=True)
     rows = Rows(scan(got["board"], got["off"]))
-    rows.warnings = unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", [])))
+    rows.warnings = sorted(unreadable(got["board"], board_server.has_statuses((got.get("iss") or {}).get("board", []))) + link_conflicts(got["board"]),
+                           key=lambda w: w["number"])
     return rows
 
 
