@@ -1050,9 +1050,10 @@ can receive an issue (saani/milestones.py).
   merge; a read that fails only warns) refuse with the fix: rename it to the next, unreleased version, or move its issues to another
   milestone and close it.
 - **`saani doctor`** ends its text output with the drift between the releases and the milestones, a warning (never a refusal; `--json` and
-  the exit code are unchanged): a release with no milestone of its name; a closed issue whose `Closes` landed in release X (the release
-  pull request's merge commit is in X's commits and not in the release before it, by version; git reads the tags, fetched first) whose
-  milestone is not X; a release's milestone still open; an open milestone named after an existing release that holds open issues; a
+  the exit code are unchanged): a release with no milestone of its name; a closed issue whose `Closes` landed in release X whose
+  milestone is not X (what X closed is read from git: the commits between its tag and the tag before it, by version, with the tags fetched
+  first; a closing keyword in their messages, and in the description of each pull request into production that their merge commits name,
+  "Merge pull request #N", read with one REST call per pull request); a release's milestone still open; an open milestone named after an existing release that holds open issues; a
   release's closed milestone holding open issues. Only the releases from `[release] milestones_from` (a tag, compared by version; empty:
   every release) are checked, so a project with older history starts the rule at one release. `saani doctor --fix` (no issue numbers)
   makes the safe moves: the missing milestone renamed from the one open milestone that holds only issues closed in that release, else

@@ -17,11 +17,12 @@ def ms(*rows):
 class Io:
     """The milestone step's io over a fake repository: its milestones, releases, issues {n: (STATE, milestone title)}, merged pull requests."""
 
-    def __init__(self, milestones=(), releases=(), issues=None, prs=(), titles=None):
+    def __init__(self, milestones=(), releases=(), issues=None, prs=None, titles=None):
         self.milestones = [dict(m) for m in milestones]
         self.releases = list(releases)
         self.issues = dict(issues or {})
-        self.prs = list(prs)
+        self.prs = dict(prs or {})                                       # pull request -> {body, base}
+        self.pr_reads = []
         self.titles = dict(titles or {})                                 # issue -> title (default "Issue n")
         self.written = []
         self.refuse = None
@@ -33,7 +34,7 @@ class Io:
         return next(m["title"] for m in self.milestones if m["number"] == number)
 
     def read(self, *cmd):
-        url = cmd[3]
+        url = cmd[3] if len(cmd) > 3 else ""
         if "/milestones?" in url:
             return "\n".join(json.dumps(m) for m in self.milestones)
         if "/releases?" in url:
@@ -43,6 +44,12 @@ class Io:
             return "\n".join(json.dumps({"number": n, "title": self.title(n)}) for n, (s, t) in sorted(self.issues.items()) if t == title and s == "OPEN")
         if "/issues?state=all" in url:
             return "\n".join(json.dumps({"number": n, "state": s.lower(), "title": self.title(n), "milestone": t}) for n, (s, t) in self.issues.items())
+        if "/pulls/" in cmd[2] and cmd[1] == "api":                      # one REST read per release pull request: its body and base
+            number = int(cmd[2].rsplit("/", 1)[1])
+            self.pr_reads.append(number)
+            if number not in self.prs:
+                raise SystemExit(f"failed: gh api {cmd[2]}\nHTTP 404: Not Found")
+            return json.dumps(self.prs[number])
         raise AssertionError(cmd)
 
     def json(self, *cmd):
@@ -50,8 +57,6 @@ class Io:
             state, title = self.issues[int(cmd[3])]
             kind = "pull" if int(cmd[3]) >= 100 else "issues"
             return {"state": state, "milestone": {"title": title} if title else None, "url": f"https://github.com/acme/webshop/{kind}/{cmd[3]}"}
-        if cmd[:3] == ("gh", "pr", "list"):
-            return self.prs
         raise AssertionError(cmd)
 
     def write(self, *cmd):
@@ -94,13 +99,18 @@ def test_the_checked_releases_start_at_milestones_from_by_version():
     assert milestones.checked_tags(tags) == ["nightly", "v1.4.3", "v1.4.4", "v1.9.0", "v1.10.0"]
 
 
-def test_an_issue_landed_in_the_release_whose_commits_hold_its_pull_request_s_merge():
-    prs = [{"number": 20, "body": "Closes #1\nrefs #2", "commits": [], "mergeCommit": {"oid": "a1"}},
-           {"number": 21, "body": "", "commits": [{"oid": "c", "messageHeadline": "x", "messageBody": "Fixes #3"}], "mergeCommit": {"oid": "b1"}},
-           {"number": 22, "body": "Closes #1", "commits": [], "mergeCommit": {"oid": "c1"}},
-           {"number": 23, "body": "Closes #4", "commits": [], "mergeCommit": {"oid": "zz"}}]      # not released yet
-    ranges = [("v1.0.0", {"a1", "x"}), ("v1.1.0", {"b1", "c1"})]
-    assert milestones.landings(prs, ranges) == {1: "v1.1.0", 3: "v1.1.0"}                          # the last release counts; refs is not a close
+def test_a_release_closed_the_keywords_of_its_commits_and_of_its_pull_requests_into_production():
+    subjects = ["Merge pull request #20 from acme/dev", "Merge remote-tracking branch 'origin/dev' into feat/3-x", "Cart total (refs #3)",
+                "Merge pull request #21 from acme/feat-9"]
+    assert milestones.merged_prs(subjects) == [20, 21]
+    messages = ["Merge pull request #20 from acme/dev\n\nRelease v1.1.0", "Cart total\n\nrefs #3", "Import\n\nFixes #8"]
+    bodies = {20: {"body": "Notes: closes the door\n\nCloses #1\nCloses #2\nrefs #4", "base": "main"},
+              21: {"body": "Closes #9", "base": "dev"}}                                  # into dev: GitHub closes nothing at its merge
+    assert milestones.release_issues(messages, bodies, "main") == {1, 2, 8}
+
+
+def test_an_issue_landed_in_the_last_release_that_closed_it():
+    assert milestones.landings([("v1.0.0", {1, 2}), ("v1.1.0", {1, 3})]) == {1: "v1.1.0", 2: "v1.0.0", 3: "v1.1.0"}
 
 
 def test_drift_finds_each_case():
@@ -253,27 +263,41 @@ def test_a_failing_milestone_step_of_release_create_says_the_release_is_done(rel
 
 # ---------------------------------------------------------------- saani doctor
 
-def git_with(ranges):
-    """git over named ranges: `rev-list refs/tags/<tag> [^refs/tags/<prev>]` gives the commits of `ranges[tag]`."""
+def git_with(ranges, seen=None):
+    """git over named ranges: `log --format=... refs/tags/<tag> [^refs/tags/<prev>]` gives the commit messages of `ranges[tag]`."""
     def git(*a):
+        if seen is not None:
+            seen.append(a)
         if a[0] == "fetch":
             return ""
-        tag = a[1].removeprefix("refs/tags/")
-        return "\n".join(ranges[tag]) if tag in ranges else None
+        tag = a[2].removeprefix("refs/tags/")
+        return "".join(f"{m.splitlines()[0]}\x1f{m}\x1e\n" for m in ranges[tag]) if tag in ranges else None
     return git
 
 
+RANGES = {"v1.0.0": [], "v1.1.0": ["Merge pull request #50 from acme/dev\n\nRelease v1.1.0", "Cart (refs #1)\n\nrefs #1"],
+          "v1.2.0": ["Merge pull request #51 from acme/dev\n\nRelease v1.2.0"]}
+
+
 def drifted():
-    prs = [{"number": 50, "body": "Closes #1\nCloses #2", "commits": [], "mergeCommit": {"oid": "m1"}},
-           {"number": 51, "body": "Closes #3", "commits": [], "mergeCommit": {"oid": "m2"}}]
+    prs = {50: {"body": "Closes #1\nCloses #2", "base": "main"}, 51: {"body": "Closes #3\nrefs #4", "base": "main"}}
     return Io(ms((1, "v1.1.0", "open"), (2, "Later", "open")), ["v1.0.0", "v1.1.0", "v1.2.0"],
               {1: ("CLOSED", "v1.1.0"), 2: ("CLOSED", "Later"), 3: ("CLOSED", None), 4: ("OPEN", "Later")}, prs)
+
+
+def test_the_doctor_reads_each_release_range_from_git_and_only_its_pull_requests_bodies(released):
+    released.milestones_from = "v1.1.0"
+    io, seen = drifted(), []
+    milestones.doctor(io=io, git=git_with(RANGES, seen))
+    logs = [a for a in seen if a[0] == "log"]
+    assert [a[2:] for a in logs] == [("refs/tags/v1.1.0", "^refs/tags/v1.0.0"), ("refs/tags/v1.2.0", "^refs/tags/v1.1.0")]
+    assert io.pr_reads == [50, 51]                                       # one REST read per release pull request, nothing else
 
 
 def test_the_doctor_reports_the_drift_as_a_warning(released, capsys):
     released.milestones_from = "v1.1.0"
     io = drifted()
-    milestones.doctor(io=io, git=git_with({"v1.1.0": ["m1", "x"], "v1.2.0": ["m2"]}))
+    milestones.doctor(io=io, git=git_with(RANGES))
     out = capsys.readouterr().out
     assert "releases and milestones (the releases from v1.1.0): 4 warnings" in out
     assert "the release v1.2.0 has no milestone v1.2.0" in out and "#2 was closed in v1.1.0" in out and "#3 was closed in v1.2.0" in out
@@ -282,7 +306,7 @@ def test_the_doctor_reports_the_drift_as_a_warning(released, capsys):
 
 def test_the_doctor_fix_makes_the_safe_moves_and_a_dry_run_only_prints_them(released, capsys):
     io = drifted()
-    git = git_with({"v1.0.0": [], "v1.1.0": ["m1"], "v1.2.0": ["m2"]})
+    git = git_with(RANGES)
     milestones.doctor(fix=True, dry=True, io=io, git=git)
     assert io.written == [] and "would create the milestone v1.2.0" in capsys.readouterr().out
     milestones.doctor(fix=True, io=io, git=git)
@@ -294,9 +318,17 @@ def test_the_doctor_fix_makes_the_safe_moves_and_a_dry_run_only_prints_them(rele
 
 
 def test_a_tag_git_cannot_read_is_said_and_its_issues_are_not_checked(released, capsys):
-    milestones.doctor(io=drifted(), git=git_with({"v1.0.0": [], "v1.1.0": ["m1"]}))
+    milestones.doctor(io=drifted(), git=git_with({k: v for k, v in RANGES.items() if k != "v1.2.0"}))
     out = capsys.readouterr().out
     assert "git could not read the release v1.2.0" in out and "#3 was closed" not in out
+
+
+def test_a_release_pull_request_that_cannot_be_read_says_not_checked_and_why(released, capsys):
+    io = drifted()
+    del io.prs[51]
+    milestones.doctor(io=io, git=git_with(RANGES))
+    out = capsys.readouterr().out
+    assert "releases and milestones: not checked, GitHub or git could not be read: failed: gh api repos/acme/webshop/pulls/51" in out
 
 
 def test_without_a_version_file_the_doctor_says_it_checks_nothing(capsys):

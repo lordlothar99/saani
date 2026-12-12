@@ -18,7 +18,6 @@ import re
 from . import config
 
 NO_VERSION = "no milestone step: [release] version_file is not set (no version, no milestone to name)"
-PR_LIMIT = 300                       # the merged pull requests into production the doctor reads
 
 
 def cfg():
@@ -120,22 +119,33 @@ def checked_tags(tags, since=""):
     return [t for t in order if version_key(t) and version_key(t) >= low]
 
 
-def landings(prs, ranges):
-    """{issue: tag}: the release each issue closed by a pull request into production (`Closes #n` in its body or a commit, ci.closes_named)
-    landed in. `prs`: [{number, body, commits, mergeCommit}]; `ranges`: [(tag, {commit shas})] in version order, each the commits of the
-    release that the one before lacks. An issue closed by several pull requests counts the last release; a pull request in no range (not
-    released yet, or before `milestones_from`) counts nothing."""
+MERGED_PR = re.compile(r"^Merge pull request #(\d+)\b")
+
+
+def merged_prs(subjects):
+    """The pull requests the merge commits of a release name ("Merge pull request #N from ..."), sorted."""
+    return sorted({int(m.group(1)) for s in subjects for m in [MERGED_PR.match(s or "")] if m})
+
+
+def release_issues(messages, bodies, production):
+    """The issues a release closed: a closing keyword (`Closes #n`, ci.CLOSING_KEYWORD) in one of its commits' messages (GitHub closes those
+    when the commit reaches the default branch), or in the description of a pull request into `production` that its merge commits name.
+    `bodies`: {N: {body, base}}; a pull request into another branch closes nothing at its merge."""
     from . import ci
-    order = [t for t, _ in ranges]
+    found = {int(n) for text in messages for n in ci.CLOSING_KEYWORD.findall(text or "")}
+    for n, pr in bodies.items():
+        if (pr or {}).get("base") == production:
+            found |= {int(x) for x in ci.CLOSING_KEYWORD.findall(pr.get("body") or "")}
+    return found - set(bodies)
+
+
+def landings(found):
+    """{issue: tag}: the release each issue closed. `found`: [(tag, {issues it closed})] in version order; an issue closed in several
+    releases (reopened, closed again) counts the last."""
     out = {}
-    for pr in prs or []:
-        oid = (pr.get("mergeCommit") or {}).get("oid") or ""
-        tag = next((t for t, shas in ranges if oid in shas), None) if oid else None
-        if tag is None:
-            continue
-        for n in ci.closes_named(pr):
-            if n != pr.get("number") and (n not in out or order.index(tag) > order.index(out[n])):
-                out[n] = tag
+    for tag, issues in found:
+        for n in issues:
+            out[n] = tag
     return out
 
 
@@ -316,27 +326,37 @@ def after_release(io, tag, numbers, only_closed=False, dry=False):
     return left
 
 
-def release_ranges(tags, since, git):
-    """([(tag, {commit shas})] for the checked releases in version order, each the commits the release before it lacks; [the tags git could
-    not read]). `git(*args)` gives the output or None; the tags are fetched first."""
+def read_pr(io, number):
+    """{body, base} of pull request `number`: one REST call (never GraphQL's `commits`, which a big repository cannot afford)."""
+    return json.loads(io.read("gh", "api", f"repos/{cfg().repo}/pulls/{number}", "--jq", "{body, base: .base.ref}") or "{}")
+
+
+def release_contents(io, tags, since, git):
+    """([(tag, {issues it closed})] for the checked releases in version order; [the tags git could not read]). What git already knows: the
+    commits between each release's tag and the tag before it (by version), their messages, and the pull requests their merge commits name,
+    whose descriptions only are read from GitHub (`read_pr`). `git(*args)` gives the output or None; the tags are fetched first. A
+    pull request that cannot be read stops the check (SystemExit)."""
+    c = cfg()
     order = sorted(set(tags), key=version_key)
     checked = set(checked_tags(tags, since))
     git("fetch", "--quiet", "--tags", "origin")
-    ranges, unread = [], []
+    found, unread = [], []
     for i, tag in enumerate(order):
         if tag not in checked:
             continue
-        out = git("rev-list", f"refs/tags/{tag}", f"^refs/tags/{order[i - 1]}") if i else git("rev-list", f"refs/tags/{tag}")
+        out = git("log", "--format=%s%x1f%B%x1e", f"refs/tags/{tag}", *([f"^refs/tags/{order[i - 1]}"] if i else []))
         if out is None:
             unread.append(tag)
             continue
-        ranges.append((tag, set(out.split())))
-    return ranges, unread
+        commits = [r.strip("\n").split("\x1f", 1) for r in out.split("\x1e") if r.strip()]
+        bodies = {n: read_pr(io, n) for n in merged_prs(s for s, *_ in commits)}
+        found.append((tag, release_issues([m[-1] for m in commits], bodies, c.production)))
+    return found, unread
 
 
 def read_drift(io, git=None):
     """(findings, milestones, unread) as GitHub and git give them now: the releases, the milestones, every issue's state and milestone (one
-    paginated REST listing), the merged pull requests into production, and the commits of each checked release."""
+    paginated REST listing), and what each checked release closed (`release_contents`)."""
     from . import notes
     c = cfg()
     tags = read_releases(io)
@@ -344,10 +364,8 @@ def read_drift(io, git=None):
     raw = io.read("gh", "api", "--paginate", f"repos/{c.repo}/issues?state=all&per_page=100", "--jq",
                   ".[] | select(.pull_request | not) | {number, state, title, milestone: .milestone.title}")
     issues = {i["number"]: {"state": i.get("state"), "milestone": i.get("milestone"), "title": i.get("title")} for i in lines(raw)}
-    prs = io.json("gh", "pr", "list", "--repo", c.repo, "--base", c.production, "--state", "merged", "--limit", str(PR_LIMIT),
-                  "--json", "number,body,commits,mergeCommit") or []
-    ranges, unread = release_ranges(tags, c.milestones_from, git or notes.git)
-    return drift(tags, known, issues, landings(prs, ranges), c.milestones_from), known, unread
+    found, unread = release_contents(io, tags, c.milestones_from, git or notes.git)
+    return drift(tags, known, issues, landings(found), c.milestones_from), known, unread
 
 
 def doctor(fix=False, dry=False, io=None, git=None):
