@@ -216,6 +216,8 @@ def test_a_replay_applies_the_original_test_files_after_the_candidate_s_change(l
     assert [c[0] for c in calls] == ["sonnet", "opus"]           # the candidate codes, the fixed reviewer judges
     assert "Issue #12 as it was when it landed" in calls[0][1] and "the sum of the lines" in calls[0][1]
     assert "gh is signed out" in calls[0][1] and f"diff {landed['base']}...HEAD" in calls[1][1]
+    wt_shown = pathlib.Path(got["worktree"]).as_posix()                # forward slashes, as the agents' rules ask
+    assert f"saani test --worktree {wt_shown} --kind landing -- python -c pass" in calls[0][1] and f"git -C {wt_shown} diff" in calls[1][1]
     env = calls[0][2]
     assert "GH_TOKEN" not in env and env["GH_CONFIG_DIR"].endswith(ev.NO_GH) and env["GIT_CONFIG_KEY_0"] == "remote.origin.pushurl"
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env[auto.WAIT_VAR] == "0"

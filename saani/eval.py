@@ -311,7 +311,10 @@ def agent_text(role):
 
 
 def coder_brief(item, wt, branch, test_command, findings=None):
-    shown = " ".join(test_command) if test_command else "(none configured)"
+    """The coder's brief: the plugin's coder rules, then the task. Paths with forward slashes and the landing command as saani.toml
+    writes it (`{python}` as `python`), as those rules ask."""
+    wt = pathlib.PurePath(wt).as_posix()
+    shown = " ".join("python" if p == "{python}" else p for p in test_command) if test_command else "(none configured)"
     lines = [agent_text("coder"), "", "---", "", "# Your task: an eval replay (docs/SAANI.md, Eval)",
              f"Issue #{item['number']}: {item['title']}", f"Worktree: {wt} (branch {branch}).",
              f"The landing tests: saani test --worktree {wt} --kind landing -- {shown}", "",
@@ -327,6 +330,7 @@ def coder_brief(item, wt, branch, test_command, findings=None):
 
 
 def reviewer_brief(item, wt, base):
+    wt = pathlib.PurePath(wt).as_posix()
     lines = [agent_text("reviewer"), "", "---", "", "# Your review: an eval replay (docs/SAANI.md, Eval)",
              f"Issue #{item['number']}: {item['title']}", f"Worktree: {wt}.",
              f"The diff to review: git -C {wt} diff {base}...HEAD (the commit the work started from; this is not an auto run, so name it "
@@ -530,7 +534,7 @@ def replay(item, run_id, coder_model, effort, exe, max_rounds, minutes, call, te
         for role in ("coder", "reviewer"):
             if role == "coder":
                 model, level = coder_model, effort
-                brief = coder_brief(item, wt, branch, cfg().command("landing"), findings)
+                brief = coder_brief(item, wt, branch, cfg().landing, findings)
             else:
                 model, level = REVIEWER_MODEL, ""
                 brief = reviewer_brief(item, wt, item["base"])
