@@ -87,7 +87,7 @@ def criteria_of(bodies):
         if not lines or not lines[0].startswith(heading) or len(lines) < 4:
             continue
         row = lambda s: [x.strip() for x in re.split(r"(?<!\\)\|", s.strip().strip("|"))]  # noqa: E731
-        value = dict(zip(row(lines[1]), row(lines[3]))).get(CRITERIA, "")
+        value = {k.lower(): v for k, v in zip(row(lines[1]), row(lines[3]))}.get(CRITERIA.lower(), "")
         m = _COUNTS.fullmatch(value)
         if m:
             found = dict(zip(("met", "not met", "uncertain"), map(int, m.groups())))
