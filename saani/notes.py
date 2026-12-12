@@ -459,6 +459,16 @@ def pr_notes(number):
     return render(heading, issues, list(cfg().types)) if issues else f"## {heading}\n\nThe pull request names no issue.\n"
 
 
+def release_due(before_ref, after_ref):
+    """True when `[release] version_file` holds another version at `after_ref` than at `before_ref` and that version has no release yet:
+    what `release_after_merge` will make. Reads GitHub; a failure raises."""
+    c = cfg()
+    if not c.version_file:
+        return False
+    before, after = version_of(file_at(before_ref, c.version_file)), version_of(file_at(after_ref, c.version_file))
+    return after is not None and before != after and not release_exists(tag_of(after))
+
+
 def release_after_merge(number, merge_sha):
     """After the merge of pull request `number` into production (merge commit `merge_sha`): when `[release] version_file` changed its
     version, the GitHub release v<version> on the merge commit, with the notes of the pull request's issues. Prints what it did, returns
