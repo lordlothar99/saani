@@ -1793,7 +1793,7 @@
    "name": "Planner",
    "kind": "planned",
    "model": "Sonnet",
-   "what": "writes the plan in GitHub: body, Type, sub-issues, questions",
+   "what": "writes the issue as a target state in GitHub, in the project's own template: body, Type, sub-issues, questions",
    "file": "planned: .claude/agents/planner.md",
    "runs": 0,
    "running": []

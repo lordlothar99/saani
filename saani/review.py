@@ -64,6 +64,38 @@ def records(bodies):
     return found
 
 
+CRITERIA = "Criteria"
+NO_CRITERIA = "none"
+_COUNTS = re.compile(r"(\d+) met, (\d+) not met, (\d+) uncertain")
+
+
+def check_criteria(value):
+    """The `Criteria` field of a review comment: the verdict counts, `<n> met, <n> not met, <n> uncertain` (the verdict of each criterion
+    is the comment's text), or `none` for an issue without acceptance criteria. Anything else stops the command."""
+    if value == NO_CRITERIA or _COUNTS.fullmatch(value or ""):
+        return value
+    raise SystemExit(f"--field {CRITERIA}={value!r}: use '<n> met, <n> not met, <n> uncertain' or '{NO_CRITERIA}'")
+
+
+def criteria_of(bodies):
+    """The latest review's verdict counts, {"met": n, "not met": n, "uncertain": n}, from the `Criteria` field of the `In review` comments
+    (oldest first); {} when the latest has `none`, None when no review carries the field."""
+    heading = comments.KINDS["review"][0]
+    found = None
+    for body in bodies:
+        lines = body.splitlines()
+        if not lines or not lines[0].startswith(heading) or len(lines) < 4:
+            continue
+        row = lambda s: [x.strip() for x in re.split(r"(?<!\\)\|", s.strip().strip("|"))]  # noqa: E731
+        value = {k.lower(): v for k, v in zip(row(lines[1]), row(lines[3]))}.get(CRITERIA.lower(), "")
+        m = _COUNTS.fullmatch(value)
+        if m:
+            found = dict(zip(("met", "not met", "uncertain"), map(int, m.groups())))
+        elif value == NO_CRITERIA:
+            found = {}
+    return found
+
+
 def always_whole(files):
     """The files among `files` that a re-review reads whole: those the project's `[review] always_whole` globs name."""
     return [f for f in files if any(fnmatch.fnmatchcase(f, pat) for pat in cfg().review_whole)]

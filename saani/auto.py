@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import config, core, glance, profile, queue, status
+from . import config, core, glance, native, profile, queue, status
 
 MACHINE_PARALLEL = 2      # the most a machine-sized run (`[auto] parallel = 0`, the default) keeps in flight; a fixed n goes up to config.MAX_PARALLEL
 GB_PER_ISSUE = 4          # the free memory below which a run drops to 1 issue; each running issue gives this much back
@@ -150,7 +150,7 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
     eligible, skipped, named = [], [], {}
     for i in sorted(issues, key=order_key):
         n, have, flags = i["number"], set(i.get("labels") or []), []
-        g = glance.parse(i.get("body"))
+        g = glance.merge(glance.parse(i.get("body")), i.get("native"))        # the rows and GitHub's own links, merged in one place
         fit = (g.get("auto") or {}).get("fit")
         reason = None
         # the place of the issue, from the one resolver (saani/profile.py): on dev or main by its place, or by a signal that contradicts it
@@ -175,8 +175,9 @@ def choose(issues, started, running, today, labels=None, types=None, only=None, 
         elif fit == "no":
             reason = "Auto: no"
         elif glance.is_blocked(g, open_numbers, today):
-            still = [b for b in (g.get("blocked_by") or {}).get("issues", []) if b in open_numbers]
-            reason = "blocked by " + (", ".join(f"#{b}" for b in still) or "a date")
+            bb = g.get("blocked_by") or {}
+            still = [f"#{b}" for b in bb.get("issues", []) if b in open_numbers] + list(bb.get("other") or [])
+            reason = "blocked by " + ", ".join(still) if still else "blockers unreadable" if bb.get("unreadable") else "blocked by a date"
         elif (g.get("needs_owner") or {}).get("kind", "none") != "none":
             reason = "needs the owner: " + g["needs_owner"]["kind"]
         elif i.get("type") not in types:
@@ -229,19 +230,18 @@ def read_types():
 def read_types_and_statuses():
     """({number: Type}, {number: {name, category}}) of the open issues, from one REST listing: `gh issue list` has neither field (#38,
     saani/status.py)."""
-    out = gh("api", "--paginate", f"repos/{cfg().repo}/issues?state=open&per_page=100", "--jq",
-             r'.[] | select(.pull_request | not) | "\(.number)\t\(.type.name // "")\t\(.status.name // "")\t\(.status.category // "")"')
-    types, statuses = {}, {}
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 2 or not parts[0].isdigit():
-            continue
-        n = int(parts[0])
-        if parts[1]:
-            types[n] = parts[1]
-        if len(parts) > 3 and parts[2]:
-            statuses[n] = {"name": parts[2], "category": parts[3] or None}
-    return types, statuses
+    return read_listing()[:2]
+
+
+def read_listing():
+    """(types, statuses, native) of the open issues from the one REST listing: `native` is GitHub's own parent and open blockers per issue
+    ({number: {blocked_by, other, unreadable, parent}}, saani/native.py, #188): `other` the open blockers in another repository
+    ("owner/name#n"), `unreadable` True when the blockers call failed or answered something unexpected (the issue is held, never free).
+    The calls: that listing, plus one per issue with a native blocker."""
+    repo = cfg().repo
+    out = gh("api", "--paginate", f"repos/{repo}/issues?state=open&per_page=100", "--jq", native.LISTING_JQ)
+    types, statuses, links = native.parse_listing(out, repo)
+    return types, statuses, native.read_native(links, repo, gh)
 
 
 def read_issues():
@@ -251,11 +251,11 @@ def read_issues():
                              "number,title,labels,milestone,body,comments") or "[]")
     except json.JSONDecodeError:
         raise SystemExit("saani auto pick: gh issue list gave an answer that is not JSON")
-    types, statuses = read_types_and_statuses()
+    types, statuses, links = read_listing()
     from . import comments
     return [{"number": r["number"], "title": r["title"], "labels": [x["name"] for x in r.get("labels", [])],
              "milestone": (r.get("milestone") or {}).get("title"), "body": r.get("body") or "", "type": types.get(r["number"]),
-             "status": statuses.get(r["number"]),
+             "status": statuses.get(r["number"]), "native": links.get(r["number"]),
              "decision": comments.decision_of(comments.trusted_bodies(r.get("comments")))}
             for r in rows]
 

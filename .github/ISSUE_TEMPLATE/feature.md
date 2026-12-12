@@ -29,6 +29,9 @@ One sentence the owner can check.
 |---|---|
 | | |
 
+## Way
+1. The approach, in steps.
+
 ## Decisions for the owner
 <!-- only if any -->
 | Question | Options | Recommendation |

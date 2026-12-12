@@ -28,5 +28,8 @@ One sentence the owner can check once it is fixed.
 - [ ] The wrong behaviour is gone
 - [ ] A test fails before the fix and passes after
 
+## Way
+1. The approach, in steps.
+
 ## Links
 - 

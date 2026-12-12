@@ -77,7 +77,7 @@ The full setup (commit trailers, fewer approvals, every requirement): [docs/INST
 | [The design](docs/SAANI.md) | principles, landing rules, test tiers, CI placement, the guard, KPIs |
 
 ## Status
-On `dev` after v1.6.0 (`saani --version` prints the release). Saani is developed with itself: this repo has its own [saani.toml](saani.toml), every
+On `dev` after v1.7.0 (`saani --version` prints the release). Saani is developed with itself: this repo has its own [saani.toml](saani.toml), every
 change goes through `saani start` and `saani land`, and its releases are made by `saani merge`. The roadmap is in the issues.
 Developed and used on Windows; macOS and Linux are not tested yet.
 

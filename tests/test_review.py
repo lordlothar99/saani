@@ -163,6 +163,33 @@ def test_a_worktree_is_for_the_review_kind_only():
         comments.cmd_comment(args)
 
 
+def test_a_criteria_comment_is_the_verdict_and_records_no_review(branch, monkeypatch):
+    """One review = one record (kpis counts review rounds with review.records): the verdict comment adds none, so it counts once."""
+    monkeypatch.setattr(review, "base_ref", lambda: "dev")
+    start = comments.render("review", comments.review_fields({}, 5, None))
+    fields = comments.review_fields({"criteria": "2 met, 1 not met, 0 uncertain"}, 5, None)     # any case of the key
+    assert fields == {review.CRITERIA: "2 met, 1 not met, 0 uncertain"}
+    verdict = comments.render("review", fields, "1. met (a.py:1)\n2. not met (no test)")
+    assert len(review.records([start, verdict])) == 1                   # the round count stays 1 for one review
+    assert review.criteria_of([start, verdict]) == {"met": 2, "not met": 1, "uncertain": 0}
+    assert review.criteria_of([comments.render("review", {"criteria": "1 met, 0 not met, 0 uncertain"})]) == {"met": 1, "not met": 0, "uncertain": 0}
+    assert comments.review_fields({review.CRITERIA: "none"}, 6, None) == {review.CRITERIA: "none"}
+    for bad in ("all met", "2 met", ""):
+        for key in (review.CRITERIA, "criteria"):
+            with pytest.raises(SystemExit, match="Criteria"):
+                comments.review_fields({key: bad}, 5, None)
+
+
+def test_the_latest_review_with_criteria_counts():
+    one = comments.render("review", {review.CRITERIA: "1 met, 1 not met, 0 uncertain"})
+    two = comments.render("review", {review.CRITERIA: "2 met, 0 not met, 0 uncertain"})
+    plain = comments.render("review", {"Who": "reviewer"})
+    none = comments.render("review", {review.CRITERIA: "none"})
+    assert review.criteria_of([one, two, plain]) == {"met": 2, "not met": 0, "uncertain": 0}
+    assert review.criteria_of([one, none]) == {}
+    assert review.criteria_of([plain, "### ▶ Started"]) is None
+
+
 def test_review_diff_refuses_when_the_issue_has_no_worktree(branch):
     with pytest.raises(SystemExit, match="no worktree"):
         review.cmd_review_diff(SimpleNamespace(issue=6, worktree=None, base="dev"))
