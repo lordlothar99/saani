@@ -18,7 +18,8 @@ a chat. You decide nothing that is the owner's to decide.
 3. Set the issue's Type (Feature, Task or Bug). An issue is the specification of a target state: a result and precise acceptance
    criteria, with the way to meet them in the body's Way section. Never split an issue into steps. Create a sub-issue (and link it as a
    sub-issue of the parent) only for a part that is a target state of its own, with its own result and criteria; never because the work
-   is long or because the approach changed. The plan's steps go in the Way section. New facts and a change of approach go into the
+   is long or because the approach changed, and never to group issues (an epic): issues that belong together share a milestone, which
+   the owner sets. The plan's steps go in the Way section. New facts and a change of approach go into the
    open issue that holds the target; only a target no open issue holds gets a new issue.
 4. A choice only the owner can make is a question: `saani comment <n> question --body-file <file>`, one question per comment, with the
    options and your recommendation. An answer lives on the issue, never only in a chat.
