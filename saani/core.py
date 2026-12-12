@@ -135,6 +135,19 @@ def missing_trailers(message):
     return [t for t in cfg().trailers if not any(re.match(rf"^{t}:\s*\S", line) for line in lines)]
 
 
+CUT = "…"                                             # GitHub's mark where it cut a long headline: its end, and the start of the rest
+
+
+def commit_message(commit):
+    """A pull request commit's whole message, from `gh pr view --json commits`. GitHub cuts a long headline at about 70 characters: the
+    headline then ends with `…` and messageBody starts with `…` and the rest of the line. The two are joined back without a line break,
+    so `refs #1…` / `…95` reads `refs #195`, never `#1`."""
+    head, body = commit.get("messageHeadline") or "", commit.get("messageBody") or ""
+    if head.endswith(CUT) and body.startswith(CUT):
+        return head[:-1] + body[1:]
+    return f"{head}\n{body}" if body else head
+
+
 def needs_trailers(branch):
     return branch == cfg().integration or bool(cfg().worker_branch.match(branch or ""))
 
