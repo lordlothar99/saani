@@ -532,8 +532,8 @@ def kanban_why(card):
     if fit in ("no", "partly"):
         out.append({"text": f"Auto: {fit}", "kind": "warn"})
     if card.get("blocked"):
-        by = ", ".join(f"#{n}" for n in card.get("blocked_by") or [])
-        out.append({"text": f"blocked by {by}" if by else "blocked", "kind": "warn"})
+        by = ", ".join([f"#{n}" for n in card.get("blocked_by") or []] + list(card.get("blocked_other") or []))
+        out.append({"text": f"blocked by {by}" if by else "blockers unreadable" if card.get("blocked_unreadable") else "blocked", "kind": "warn"})
     if card.get("need") or ((card.get("glance") or {}).get("needs_owner") or {}).get("kind") in ("answer", "act"):
         out.append({"text": "needs the owner", "kind": "warn"})
     if not card.get("type"):
@@ -909,7 +909,8 @@ def tests():
 
 def issue_types(state, since=None):
     """({issue number: its GitHub issue Type (Bug, Task, Feature...)}, {issue number: its GitHub status {name, category}}, {issue number:
-    GitHub's own parent and open blockers {blocked_by, parent}}) of the open or the closed issues. `gh issue list --json` has none of these
+    GitHub's own parent and open blockers {blocked_by, other (open blockers in another repository, "owner/name#n"), unreadable (the blockers
+    call failed, `run` gave "", or the answer was odd: the issue is held, never free), parent}}) of the open or the closed issues. `gh issue list --json` has none of these
     fields (#38, saani/status.py; the parent and blockers need gh 2.94, #188), so all are read from one REST listing; an issue without
     them, or a refused call, is simply not in the dicts. The native links are read for the open issues only: one more call per issue with a
     native blocker."""

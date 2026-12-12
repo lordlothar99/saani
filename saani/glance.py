@@ -72,9 +72,10 @@ def parse(body):
 
 
 def merge(parsed, native):
-    """`parsed` (what `parse` says: the rows) with GitHub's own links (`native`: {blocked_by: [open blocker numbers], parent: number or None},
-    saani/native.py, #188) laid over it, in this one place. Blockers: the union of the native open blockers and the Blocked by row's issues
-    (the row's date and text stay). Parent: the native parent, else the Parent row. Without `native` the rows alone, as `parse` gave them."""
+    """`parsed` (what `parse` says: the rows) with GitHub's own links (`native`: {blocked_by: [open blocker numbers], other: ["owner/name#n"]
+    open blockers in another repository, unreadable: bool, parent: number or None}, saani/native.py, #188) laid over it, in this one place.
+    Blockers: the union of the native open blockers and the Blocked by row's issues (the row's date and text stay); `other` and
+    `unreadable` are copied into `blocked_by` and hold the issue (`is_blocked`). Parent: the native parent, else the Parent row. Without `native` the rows alone, as `parse` gave them."""
     out = dict(parsed or {})
     native = native or {}
     if native.get("blocked_by") or native.get("other") or native.get("unreadable"):

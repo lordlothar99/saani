@@ -38,21 +38,27 @@ def parse_listing(out, repo):
 def open_blockers(out, repo):
     """(numbers of the open blockers in `repo`, ["owner/name#n"] of the open blockers in another repository) from the answer of
     `dependencies/blocked_by` read with `BLOCKERS_JQ`; a closed one is left out. A line of another shape (an answer that was not a list:
-    the jq says `!`) raises ValueError: the blockers are unreadable."""
-    found, other = [], []
+    the jq says `!`), a state that is not open or closed, a missing repository URL, or no line at all (the caller only asks when GitHub's
+    count says there are blockers; a reader that turns a gh error into "" must not make that "no blockers") raises ValueError: the
+    blockers are unreadable."""
+    found, other, lines = [], [], 0
     for line in (out or "").splitlines():
         if not line.strip():
             continue
+        lines += 1
         number, state, url = (line.split("\t") + ["", ""])[:3]
-        if not number.isdigit() or not state:
-            raise ValueError(f"unexpected blocker line {line!r}")
-        if state.strip().lower() != "open":
-            continue
+        state = state.strip().lower()
         m = re.search(r"/repos/([^/]+/[^/]+)$", url.strip())
-        if not m or m.group(1).lower() == (repo or "").lower():
+        if not number.isdigit() or state not in ("open", "closed") or not m:
+            raise ValueError(f"unexpected blocker line {line!r}")
+        if state == "closed":
+            continue
+        if m.group(1).lower() == (repo or "").lower():
             found.append(int(number))
         else:
             other.append(f"{m.group(1)}#{number}")
+    if not lines:
+        raise ValueError("no blocker line although GitHub counts blockers")
     return found, other
 
 

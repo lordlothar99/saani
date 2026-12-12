@@ -51,5 +51,24 @@ def test_an_open_blocker_in_another_repository_holds_and_a_closed_one_does_not(m
     assert closed_only[2]["other"] == [] and not glance.is_blocked(glance.merge({}, closed_only[2]), set())
 
 
+@pytest.mark.parametrize("answer", ["", "5\t\thttps://api.github.com/repos/acme/webshop\n", "5\tnull\thttps://api.github.com/repos/acme/webshop\n",
+                                    "5\tmerged\thttps://api.github.com/repos/acme/webshop\n", "5\topen\n", "5\topen\t\n"])
+def test_an_empty_or_odd_blocker_line_is_unreadable_not_closed_or_local(monkeypatch, answer):
+    assert listing_with(answer, monkeypatch)[2]["unreadable"] is True
+
+
+def test_the_map_reader_marks_a_failed_call_unreadable(monkeypatch):
+    def fake_run(*args, **kw):                       # board_server.run gives "" on a gh error and never raises
+        return "" if "dependencies/blocked_by" in " ".join(args) else LISTING
+    monkeypatch.setattr(board_server, "run", fake_run)
+    links = board_server.issue_types("open")[2]
+    assert links[2]["unreadable"] is True
+    card = board_server.lifecycle({"title": "x", "glance": {}, "native": links[2]}, set())
+    assert card["blocked"] is True
+    assert board_server.kanban_why({"blocked": True, **card})[0]["text"] == "blockers unreadable"
+    other = {"blocked": True, "blocked_by": [4], "blocked_other": ["other/lib#5"]}
+    assert board_server.kanban_why(other)[0]["text"] == "blocked by #4, other/lib#5"
+
+
 def test_the_jq_only_iterates_an_array():
     assert 'type == "array"' in native.BLOCKERS_JQ and "repository_url" in native.BLOCKERS_JQ

@@ -235,7 +235,9 @@ def read_types_and_statuses():
 
 def read_listing():
     """(types, statuses, native) of the open issues from the one REST listing: `native` is GitHub's own parent and open blockers per issue
-    ({number: {blocked_by, parent}}, saani/native.py, #188). The calls: that listing, plus one per issue with a native blocker."""
+    ({number: {blocked_by, other, unreadable, parent}}, saani/native.py, #188): `other` the open blockers in another repository
+    ("owner/name#n"), `unreadable` True when the blockers call failed or answered something unexpected (the issue is held, never free).
+    The calls: that listing, plus one per issue with a native blocker."""
     repo = cfg().repo
     out = gh("api", "--paginate", f"repos/{repo}/issues?state=open&per_page=100", "--jq", native.LISTING_JQ)
     types, statuses, links = native.parse_listing(out, repo)

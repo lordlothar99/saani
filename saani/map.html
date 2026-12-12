@@ -1410,7 +1410,7 @@ function issuePanel(c) {
     el("span", {class: "tag"}, c.milestone || "No milestone"),
     c.need ? el("span", {class: "tag hot"}, c.need === "answer" ? "Needs your answer" : "Needs you to act") : null,
     PROBLEMS(c).length ? el("span", {class: "tag hot", title: "Its profile is incorrect: it is drawn at its probable place"}, "Incorrect profile") : null,
-    c.blocked ? el("span", {class: "tag hot", title: "The Blocked by row of its At a glance table"}, "Blocked" + ((c.blocked_by || []).length ? " by " + c.blocked_by.map(n => "#" + n).join(", ") : "")) : null,
+    c.blocked ? el("span", {class: "tag hot", title: "The Blocked by row of its At a glance table, or GitHub's own blockers" + (c.blocked_unreadable ? " (GitHub's blockers could not be read: held until they can)" : "")}, "Blocked" + (((c.blocked_by || []).length || (c.blocked_other || []).length) ? " by " + (c.blocked_by || []).map(n => "#" + n).concat(c.blocked_other || []).join(", ") : c.blocked_unreadable ? ": blockers unreadable" : "")) : null,
     (c.labels || []).filter(l => ![LAB("answer"), LAB("act")].includes(l)).map(l => el("span", {class: "tag"}, l)),
     c.staged ? el("span", {class: "tag staged", title: "Moved by hand in the sample data to show this zone"}, "Staged sample") : null);
   const left = el("div", {},
