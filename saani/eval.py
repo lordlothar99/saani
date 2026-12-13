@@ -299,6 +299,46 @@ def minutes_text(seconds):
     return "?" if seconds is None else f"{seconds / 60:.0f} min"
 
 
+FAILED_LINE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)", re.M)
+EXCEPTION_LINE = re.compile(r"^E\s+(?:([A-Za-z_.]*(?:Error|Exit|Exception))\b|(assert)\b)", re.M)
+NAME_ERRORS = ("ImportError", "ModuleNotFoundError", "AttributeError")
+
+
+def failing_ids(text):
+    """The tests (or files, at collection) a pytest output names as failed or in error."""
+    return sorted({m.group(1) for m in FAILED_LINE.finditer(text)})
+
+
+def exception_kinds(text):
+    """{kind: count} of the exceptions the output's `E` lines show (a bare `assert` is an AssertionError)."""
+    kinds = {}
+    for m in EXCEPTION_LINE.finditer(text):
+        kind = m.group(1) or "AssertionError"
+        kinds[kind] = kinds.get(kind, 0) + 1
+    return kinds
+
+
+def hidden_verdict(code, text, control_text):
+    """The verdict of the hidden tests against their control (the same tests on the original landed commit, in the same environment):
+    `pass` when the candidate's failing tests all fail in the control too, `fail (n new)` otherwise, `inconclusive` when what the
+    candidate adds is only ImportError, ModuleNotFoundError or AttributeError (a name the issue does not specify, which the landing's
+    tests use). Returns {"verdict", "new", "control_failures"}."""
+    control = failing_ids(control_text)
+    if code == 0:
+        return {"verdict": "pass", "new": [], "control_failures": control}
+    ids = failing_ids(text)
+    new = [i for i in ids if i not in control]
+    if not ids:
+        return {"verdict": "fail (output not readable)", "new": [], "control_failures": control}
+    if not new:
+        return {"verdict": "pass", "new": [], "control_failures": control}
+    mine, theirs = exception_kinds(text), exception_kinds(control_text)
+    added = {k for k, n in mine.items() if n > theirs.get(k, 0)}
+    if added and added <= set(NAME_ERRORS):
+        return {"verdict": "inconclusive", "new": new, "control_failures": control}
+    return {"verdict": f"fail ({len(new)} new)", "new": new, "control_failures": control}
+
+
 def totals(issues):
     """The totals of the replayed issues: counts, sums and means, beside the original's."""
     done = [i for i in issues if not i.get("error")]
@@ -310,6 +350,7 @@ def totals(issues):
     orig_rounds = [i["original"]["review_rounds"] for i in done if (i.get("original") or {}).get("review_rounds") is not None]
     return {"issues": len(done), "errors": len(issues) - len(done),
             "hidden_tests_pass": sum(1 for i in done if i.get("hidden_tests") == "pass"),
+            "hidden_tests_inconclusive": sum(1 for i in done if str(i.get("hidden_tests")).startswith("inconclusive")),
             "criteria": crit, "cost": round(sum(i["cost"]["total"] for i in issues), 4),
             "cost_coder": round(sum(i["cost"]["coder"] for i in issues), 4),
             "rounds_per_issue": round(sum(i["rounds"] for i in done) / len(done), 2) if done else None,
@@ -354,10 +395,21 @@ def render(result):
                    f"| {money(o.get('cost'), o.get('unpriced'))} | {o.get('review_rounds', '?')} | {o.get('lines', '?')} | {esc(i.get('body_source', '?'))} |")
     if not result["issues"]:
         out.append("| none | | | | | | | | | | |")
+    scored = [i for i in result["issues"] if "control" in i]
+    if scored:
+        out += ["", f"## Hidden tests against the control (retested {result.get('retested') or '?'})",
+                "The control is the landing's tests on the original landed commit, in the same environment: what fails there is the "
+                "environment's, not the candidate's. `inconclusive`: what the candidate adds is only an ImportError or AttributeError.",
+                "| Issue | Verdict | New failures | Failing in the control |", "|---|---|---|---|"]
+        for i in scored:
+            new = i.get("hidden_new_failures") or []
+            shown = ", ".join(new[:5]) + (f", and {len(new) - 5} more" if len(new) > 5 else "")
+            out.append(f"| #{i['number']} | {esc(i['hidden_tests'])} | {esc(shown) or 'none'} | {len(i.get('control_failures') or [])} |")
     k = t["criteria"]
     out += ["", "## Total", "| | Eval | Original |", "|---|---|---|",
             f"| Issues replayed | {t['issues']}" + (f" ({t['errors']} with an error)" if t["errors"] else "") + " | |",
-            f"| Hidden tests passing | {t['hidden_tests_pass']} of {t['issues']} | they landed green |",
+            f"| Hidden tests passing | {t['hidden_tests_pass']} of {t['issues']}"
+            + (f" ({t['hidden_tests_inconclusive']} inconclusive)" if t["hidden_tests_inconclusive"] else "") + " | they landed green |",
             f"| Criteria met / not met / uncertain | {k['met']} / {k['not met']} / {k['uncertain']} | |",
             f"| Cost | {money(t['cost'])} (coder {money(t['cost_coder'])}) | {money(t['original_cost'])} ({t['original_cost_issues']} issues with a transcript) |",
             f"| Review rounds per issue | {t['rounds_per_issue'] if t['rounds_per_issue'] is not None else '?'} "
@@ -393,17 +445,20 @@ def results_path(run_id):
     return build_dir() / f"saani-eval-{run_id}.json"
 
 
-def session_env(folder, environ=None):
+def session_env(folder, environ=None, tests=False):
     """The environment of an eval session and of its hidden tests: an away session's (it waits for its background tasks), with gh
     signed out (an empty config folder, no token variable) and git unable to push to GitHub or to ask for a password (GIT_CONFIG_COUNT:
     no credential helper; origin's push URL and every https://github.com/, git@github.com: and ssh:// push URL rewritten to a folder
-    that does not exist). A guardrail, not a sandbox."""
+    that does not exist). A guardrail, not a sandbox. With `tests` (the hidden tests and their control) origin's push URL is left alone:
+    it would reach every repository the tests make themselves, whose origin is a local folder, and fail their start, land and prune
+    tests whatever the candidate wrote; the eval repository has no origin, and the rewrite of the GitHub URLs stays."""
     from . import auto
     env = auto.away_env(environ)
     for var in TOKEN_VARS:
         env.pop(var, None)
     nowhere = (pathlib.Path(folder) / NO_PUSH).as_posix()
-    pairs = [("credential.helper", ""), ("remote.origin.pushurl", nowhere)] + [(f"url.{nowhere}.pushInsteadOf", p) for p in PUSH_PREFIXES]
+    pairs = ([("credential.helper", "")] + ([] if tests else [("remote.origin.pushurl", nowhere)])
+             + [(f"url.{nowhere}.pushInsteadOf", p) for p in PUSH_PREFIXES])
     env["GH_CONFIG_DIR"] = str(pathlib.Path(folder) / NO_GH)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_COUNT"] = str(len(pairs))
@@ -755,7 +810,7 @@ def replay(item, run_id, coder_model, effort, exe, max_rounds, minutes, call, te
         out["error_tests"] = str(e).splitlines()[0] if str(e) else "git failed"
         return out
     t0 = time.monotonic()
-    code = tests(wt, record / f"{n}-tests.txt", env)
+    code = tests(wt, record / f"{n}-tests.txt", session_env(folder, tests=True))
     out["tests_seconds"] = round(time.monotonic() - t0)
     out["tests_code"] = code
     out["hidden_tests"] = "not run (no landing tests set)" if code is None else "pass" if code == 0 else "fail"
@@ -868,6 +923,73 @@ def cmd_report(args):
     return 0
 
 
+# ---------------------------------------------------------------- retest
+
+def retest(run_id, tests=None, say=print):
+    """Scores an eval's hidden tests again, with no model session and no spending: each replayed issue whose repository still exists
+    gets the original landing's test files over its code and its tests run again in the tests' environment, beside a control (the
+    landing's tests on the original landed commit, once per commit): see `hidden_verdict`. The first verdict stays as `hidden_tests_first`.
+    The result is saved (build/saani-eval-<id>.json and .md) and returned."""
+    try:
+        result = json.loads(results_path(run_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise SystemExit(f"saani eval retest: no readable {results_path(run_id)}")
+    _, data = load_set(result["set"])
+    items = {i["number"]: i for i in data["issues"]}
+    tests = tests or default_tests
+    folder, root = eval_dir(), pathlib.Path(cfg().root)
+    record = build_dir() / f"saani-eval-{run_id}"
+    record.mkdir(parents=True, exist_ok=True)
+    env = session_env(folder, tests=True)
+    controls = {}
+    for got in result["issues"]:
+        n, item = got["number"], items.get(got["number"])
+        wt = pathlib.Path(got.get("worktree") or "")
+        if got.get("error") or item is None or got.get("hidden_tests", "").startswith("not run") or not wt.is_dir():
+            say(f"saani eval retest: #{n}: skipped (no replayed repository left, or its tests never ran)")
+            continue
+        sha = item["landed"]
+        if sha not in controls:
+            ctl = folder / run_id / f"control-{sha[:10]}"
+            log = record / f"control-{sha[:10]}-tests.txt"
+            if not ctl.exists():
+                make_repo(ctl, sha, root)
+                core.run_setup(ctl, say=say)
+            say(f"saani eval retest: control of {sha[:10]}: the landing's tests on the landed commit")
+            code = tests(ctl, log, env)
+            controls[sha] = (code, log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "")
+        if controls[sha][0] is None:
+            say("saani eval retest: no landing tests set: nothing to score")
+            return result
+        try:
+            apply_hidden_tests(wt, item, root)
+        except SystemExit as e:
+            say(f"saani eval retest: #{n}: hidden tests not applied: {str(e).splitlines()[0] if str(e) else 'git failed'}")
+            continue
+        log = record / f"{n}-retest.txt"
+        say(f"saani eval retest: #{n}: the hidden tests again")
+        code = tests(wt, log, env)
+        v = hidden_verdict(code, log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "", controls[sha][1])
+        got.setdefault("hidden_tests_first", got.get("hidden_tests"))
+        got["hidden_tests"], got["tests_code"] = v["verdict"], code
+        got["hidden_new_failures"], got["control_failures"], got["control"] = v["new"], v["control_failures"], sha
+    result["retested"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    save(result)
+    return result
+
+
+def cmd_retest(args):
+    from . import guard
+    if not guard.RUN_ID.fullmatch(args.id or ""):
+        raise SystemExit("saani eval retest: --id ID (the eval's id, letters, digits, - and _ only)")
+    result = retest(args.id)
+    if args.json:
+        print(json.dumps(result, indent=1, ensure_ascii=False))
+    else:
+        print(render(result), end="")
+    return 0
+
+
 # ---------------------------------------------------------------- clean
 
 def cleanable(run_id=None):
@@ -909,7 +1031,7 @@ def cmd_clean(args):
 # ---------------------------------------------------------------- the command
 
 def cmd_eval(args):
-    return {"pick": cmd_pick, "run": cmd_run, "report": cmd_report, "clean": cmd_clean}[args.eval_cmd](args)
+    return {"pick": cmd_pick, "run": cmd_run, "report": cmd_report, "retest": cmd_retest, "clean": cmd_clean}[args.eval_cmd](args)
 
 
 def add_parsers(sub):
@@ -933,6 +1055,10 @@ def add_parsers(sub):
     t.add_argument("--id", required=True)
     t.add_argument("--json", action="store_true")
     t.set_defaults(run=cmd_eval)
+    q = esub.add_parser("retest", help="score the hidden tests of an eval again against a control (the landing's tests on the landed commit): no model session, no spending")
+    q.add_argument("--id", required=True)
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(run=cmd_eval)
     c = esub.add_parser("clean", help="remove the eval's run folders and their repositories (the reports stay)")
     c.add_argument("--id", help="only this eval's")
     c.add_argument("--dry-run", action="store_true", help="print what would go")

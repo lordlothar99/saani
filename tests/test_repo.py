@@ -158,3 +158,12 @@ def test_the_command_and_the_plugin_say_the_same_version():
     plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     r = subprocess.run([sys.executable, "-I", str(ROOT / "saani.py"), "--version"], capture_output=True, text=True, encoding="utf-8")
     assert (r.stdout + r.stderr).strip() == f"saani {plugin['version']}"
+
+
+def test_the_templates_tell_the_planner_s_rule_for_criteria_and_it_is_never_read_as_a_criterion():
+    from saani import eval as ev
+    for name, count in (("feature", 2), ("bug", 2), ("task", 0)):
+        text = (ROOT / ".github" / "ISSUE_TEMPLATE" / f"{name}.md").read_text(encoding="utf-8")
+        assert "One criterion per rule of the Result" in text
+        assert len(ev.criteria_of(text)) == count                      # only the checkbox lines count
+    assert "one criterion per rule" in " ".join((ROOT / "agents" / "planner.md").read_text(encoding="utf-8").split())

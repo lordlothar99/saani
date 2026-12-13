@@ -108,6 +108,7 @@ flowchart TB
 | `saani kpis [--since D] [--until D] [--baseline] [--json]` | The numbers over a window (below). |
 | `saani eval pick --count N [--since DATE]` | The set of an eval (below, Eval): the most recently landed issues that are closed, have a `## Result`, acceptance criteria, `refs #n` commits on `origin/<integration>` and test files among them; written to `build/saani-eval-set-<stamp>.json`, reusable. |
 | `saani eval run --set FILE --coder-model M [--effort E] --budget USD [--id ID] [--max-rounds N] [--minutes M] [--json]` | Replays the set with a candidate coder and the fixed reviewer, within the budget; the report in `build/saani-eval-<id>.md` and `.json` (below, Eval). Spends tokens: the owner's, never an auto run's. |
+| `saani eval retest --id ID [--json]` | The hidden tests of an eval scored again against a control (below, Eval): no model session, no spending. |
 | `saani eval report --id ID [--json]` / `saani eval clean [--id ID] [--dry-run]` | An eval's report again; the eval's run folders and their repositories removed, nothing else (the reports and briefs in `build/` stay). |
 | `saani doctor [--json] [--why] [--fix] [--fix-milestones] [--dry-run] [N ...]` | The issues whose profile is incorrect (below, Issues with an incorrect profile); the list writes nothing, only `--fix` (labels, status, comments) and `--fix-milestones` (milestones) do. Exit code 1 when one is found, 0 when every profile is clean. `saani status --doctor` also says how many there are. With issue numbers or `--why`: where each path went wrong; with `--fix`: the fix, `--dry-run` writes nothing (below, Where an issue's path went wrong). The text output ends with the drift between the releases and the milestones (below, Releases), a warning; only the owner's `--fix-milestones` (no issue numbers, never allowed in an auto run) makes its safe moves. |
 | `saani release pr [--dry-run]` | The one integration -> production pull request, opened or updated: the notes of its issues, `Closes #n` (nothing left for the owner: Auto yes, or Auto no and Needs the owner No) or `refs #n` lines, the milestone `v<version>` (made when missing; each issue it closes moved into it; without `version_file`, the shared milestone, removed when they do not share one); refused unless `[release] version_file` is higher than production's, and while an open milestone carries the name of a release that exists (below, Releases). |
@@ -617,7 +618,9 @@ new content, an edit's text and an agent's prompt are not counted: the guard doe
 
 Issues and comments have one shape. A new issue starts from the template of its Type (`.github/ISSUE_TEMPLATE/`): an **At a glance** table
 (Auto, Deploy, Needs the owner, Blocked by, Parent, Size), then Context, Result, Acceptance criteria, Scope (a Feature), Way (the approach, the
-steps), Decisions for the owner (a Feature) and Links. A
+steps), Decisions for the owner (a Feature) and Links. The reviewer checks the acceptance criteria, not the Result above them, so the
+criteria carry every rule the Result states: a set (which issues, files, states) or values (allowed, refused) are repeated exactly, one
+criterion per rule, each with the test that proves it (the planner and the templates say so). A
 comment starts with one of the kinds in `.github/COMMENT_KINDS.md` (`▶ Started`, `🔎 In review`, `⚙ Progress`, `❓ Question`, `⛔ Blocked`, `✅
 On dev`, `📦 In PR`, `🚀 On main`, `✔ Deployed`, `🔗 Linked`). `saani/glance.py` reads the At a glance table (the auto fit, what is deployed,
 what the owner is asked, what blocks the issue, the size); the map and the auto run read it through that one parser.
@@ -1179,6 +1182,14 @@ fetches the integration branch).
   cost (estimate, `saani/cost.py`, from the sessions' own transcripts: coder and reviewer), the wall time, the lines changed, and beside
   them the original's cost (every session attributed to the issue, all roles) and review rounds and lines. The report names the judge:
   its model and effort, and the model ids its sessions' transcripts show.
+- **Retest, and the control.** The hidden tests run in the sessions' environment without origin's push URL (that rewrite would reach
+  every repository the tests make themselves and fail their start and land tests, whatever the candidate wrote); the rewrite of the
+  GitHub URLs stays. `saani eval retest --id ID` scores an eval's hidden tests again, with no model session and no spending, for each
+  issue whose repository still exists (`saani eval clean` removes them): the landing's tests are also run on the original landed commit
+  (the control, once per commit), and the verdict is `pass` when the candidate fails nothing the control does not fail, `fail (n new)`
+  otherwise, and `inconclusive` when what it adds is only an ImportError, ModuleNotFoundError or AttributeError (a name the issue does
+  not specify, which the landing's tests use). The first verdict is kept as `hidden_tests_first`; the report adds the new failures and
+  the control's failures per issue.
 - **Its cost, and the budget.** Each issue costs a coder and a reviewer session per round. Before each session (coder and reviewer, every
   round) the run adds up what it spent, this issue's sessions included; once that reaches `--budget`, it stops there and the report says
   where (`#<n>, before its reviewer session of round 1: ...`). The issue keeps what it has: with no review done its hidden tests are not
