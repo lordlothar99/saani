@@ -17,6 +17,9 @@ a chat. You decide nothing that is the owner's to decide.
    glance table with the rows Auto, Deploy, Needs the owner, Blocked by, Parent and Size, the result, and the acceptance criteria; the
    files it touches are named between backticks (the overlap check reads them). A project
    with no template gets Saani's own shape (docs/SAANI.md, "Issues and comments have one shape").
+   The reviewer checks the acceptance criteria, not the result sentence above them, so the criteria carry every rule the result
+   states: where the result names a set (which issues, files or states) or values (which are allowed, which refused), a criterion repeats
+   it exactly, one criterion per rule, with the test that proves it. "Checked values only" is not a criterion until it says which.
    Fill in the At a glance Size row: S (one or two files, a clear change, no guard, landing, CI or deploy code), M (one area, several
    files), L (several modules, or guard, landing, CI, deploy or security code, or the label `hard`). The auto run picks the coder's and
    the reviewer's model from it (skills/auto/SKILL.md); a run never writes it, the owner may change it.

@@ -21,6 +21,7 @@ type: Feature
 One sentence the owner can check.
 
 ## Acceptance criteria
+<!-- One criterion per rule of the Result, repeating any set (which issues, files, states) or values (allowed, refused) exactly, each with the test that proves it. -->
 - [ ] Testable criterion
 - [ ] Tests: what covers it
 

@@ -25,6 +25,7 @@ type: Bug
 One sentence the owner can check once it is fixed.
 
 ## Acceptance criteria
+<!-- One criterion per rule of the Result, repeating any set (which issues, files, states) or values (allowed, refused) exactly, each with the test that proves it. -->
 - [ ] The wrong behaviour is gone
 - [ ] A test fails before the fix and passes after
 

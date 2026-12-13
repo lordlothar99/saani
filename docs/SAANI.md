@@ -618,7 +618,9 @@ new content, an edit's text and an agent's prompt are not counted: the guard doe
 
 Issues and comments have one shape. A new issue starts from the template of its Type (`.github/ISSUE_TEMPLATE/`): an **At a glance** table
 (Auto, Deploy, Needs the owner, Blocked by, Parent, Size), then Context, Result, Acceptance criteria, Scope (a Feature), Way (the approach, the
-steps), Decisions for the owner (a Feature) and Links. A
+steps), Decisions for the owner (a Feature) and Links. The reviewer checks the acceptance criteria, not the Result above them, so the
+criteria carry every rule the Result states: a set (which issues, files, states) or values (allowed, refused) are repeated exactly, one
+criterion per rule, each with the test that proves it (the planner and the templates say so). A
 comment starts with one of the kinds in `.github/COMMENT_KINDS.md` (`▶ Started`, `🔎 In review`, `⚙ Progress`, `❓ Question`, `⛔ Blocked`, `✅
 On dev`, `📦 In PR`, `🚀 On main`, `✔ Deployed`, `🔗 Linked`). `saani/glance.py` reads the At a glance table (the auto fit, what is deployed,
 what the owner is asked, what blocks the issue, the size); the map and the auto run read it through that one parser.
