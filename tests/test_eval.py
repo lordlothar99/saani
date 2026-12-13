@@ -197,6 +197,64 @@ def test_an_eval_session_s_environment_has_gh_signed_out_and_no_push_to_github(t
                      (f"url.{nowhere}.pushInsteadOf", "ssh://")]
 
 
+def test_the_hidden_tests_environment_leaves_origin_s_push_url_alone_and_still_refuses_github(tmp_path):
+    env = ev.session_env(tmp_path, {"PATH": "p"}, tests=True)
+    nowhere = (tmp_path / ev.NO_PUSH).as_posix()
+    pairs = [(env[f"GIT_CONFIG_KEY_{k}"], env[f"GIT_CONFIG_VALUE_{k}"]) for k in range(int(env["GIT_CONFIG_COUNT"]))]
+    assert ("remote.origin.pushurl", nowhere) not in pairs and ("credential.helper", "") in pairs
+    assert [p for k, p in pairs if k.endswith(".pushInsteadOf")] == ["https://github.com/", "git@github.com:", "ssh://"]
+    assert ev.session_env(tmp_path, {"PATH": "p"})["GIT_CONFIG_KEY_1"] == "remote.origin.pushurl"      # the sessions' stays
+
+
+CONTROL = """FAILED tests/test_core.py::test_start_pushes
+FAILED tests/test_core.py::test_land
+E   SystemExit: cannot claim #7
+E   SystemExit: cannot claim #8
+"""
+
+
+def test_the_verdict_is_read_against_the_control():
+    # nothing but what the control fails: pass, whatever the exit code
+    same = ev.hidden_verdict(1, CONTROL, CONTROL)
+    assert same["verdict"] == "pass" and same["new"] == [] and len(same["control_failures"]) == 2
+    assert ev.hidden_verdict(0, "", CONTROL)["verdict"] == "pass"
+    # a new failing test that is a wrong value: fail
+    wrong = ev.hidden_verdict(1, CONTROL + "FAILED tests/test_x.py::test_a\nE   assert 1 == 2\n", CONTROL)
+    assert wrong["verdict"] == "fail (1 new)" and wrong["new"] == ["tests/test_x.py::test_a"]
+    # new failures that are only a name the candidate lacks: inconclusive
+    names = ev.hidden_verdict(1, CONTROL + "ERROR tests/test_native.py\nE   ImportError: cannot import name 'native'\n", CONTROL)
+    assert names["verdict"] == "inconclusive" and names["new"] == ["tests/test_native.py"]
+    mixed = ev.hidden_verdict(1, CONTROL + "ERROR tests/a.py\nE   ImportError: x\nFAILED tests/b.py::t\nE   assert 1 == 2\n", CONTROL)
+    assert mixed["verdict"] == "fail (2 new)"
+    assert ev.hidden_verdict(1, "no list at all", CONTROL)["verdict"] == "fail (output not readable)"
+
+
+def test_a_retest_scores_the_replays_again_against_a_control_and_spends_nothing(landed):
+    (landed["root"] / "build").mkdir(exist_ok=True)
+    (landed["root"] / "build" / "set.json").write_text(json.dumps(landed["data"]), encoding="utf-8")
+    result, _ = run(landed)
+    first = result["issues"][0]["hidden_tests"]
+    seen = []
+
+    def tests(wt, log, env):
+        seen.append((pathlib.Path(wt).name, env))
+        failing = "FAILED tests/test_core.py::test_start\nE   SystemExit: x\n"
+        log.write_text(failing + ("FAILED tests/test_new.py::t\nE   assert 1 == 2\n" if not pathlib.Path(wt).name.startswith("control") else ""))
+        return 1
+    got = ev.retest("t1", tests=tests, say=lambda s: None)
+    [issue] = got["issues"]
+    assert issue["hidden_tests"] == "fail (1 new)" and issue["hidden_tests_first"] == first and issue["hidden_new_failures"] == ["tests/test_new.py::t"]
+    assert len(issue["control_failures"]) == 1 and [n.startswith("control") for n, _ in seen] == [True, False]
+    assert all(("remote.origin.pushurl" not in env.values()) for _, env in seen)
+    assert json.loads((landed["root"] / "build" / "saani-eval-t1.json").read_text(encoding="utf-8"))["retested"]
+    assert "## Hidden tests against the control" in (landed["root"] / "build" / "saani-eval-t1.md").read_text(encoding="utf-8")
+    # a repository that is gone is skipped and said
+    assert core.force_remove_folder(pathlib.Path(issue["worktree"]))
+    said = []
+    ev.retest("t1", tests=tests, say=said.append)
+    assert any("skipped" in s for s in said)
+
+
 # ---------------------------------------------------------------- pick, run, report and clean on a real repository (fake runner)
 
 def commit(root, message, files=(), delete=()):
@@ -293,7 +351,7 @@ def test_a_replay_applies_the_original_test_files_after_the_candidate_s_change(l
     [got] = result["issues"]
     # the landing's version (not the candidate's, nor the later issue's), each file at its own last commit; the deletion too
     assert [s[:3] for s in seen] == [("original v2\n", False, "util v1\n")]
-    assert seen[0][3] == calls[0][2]                                                # the candidate's code runs with the sessions' env
+    assert seen[0][3] == ev.session_env(ev.eval_dir(), tests=True)          # the tests' env: the sessions' without origin's push URL
     assert "GH_TOKEN" not in seen[0][3] and seen[0][3]["GIT_TERMINAL_PROMPT"] == "0"
     assert got["hidden_tests"] == "pass" and got["criteria"] == {"met": 2, "not met": 0, "uncertain": 0} and got["rounds"] == 1
     assert got["cost"]["coder"] == 2.0 and got["cost"]["reviewer"] == 4.0 and got["cost"]["total"] == 6.0
